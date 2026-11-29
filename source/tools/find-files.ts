@@ -139,7 +139,10 @@ export const findFilesTool: ToolDefinition = {
 
     // On Windows, always use the Node.js fallback since Unix find is not available.
     // On Unix, try native find first for speed, fall back to Node.js if not found.
-    if (platform() !== "win32") {
+    // Native `find -iname` uses locale-dependent case folding (failing on non-ASCII under LC_ALL=C),
+    // so route explicit ignore_case=true with non-ASCII patterns through the JS regex path for parity.
+    const skipNativeForUnicodeCase = ignoreCase === true && /[^\x00-\x7f]/.test(pattern);
+    if (platform() !== "win32" && !skipNativeForUnicodeCase) {
       try {
         const result = await nativeFind(pattern, searchPath, ignoreCase === true);
         if (result.stdout) {

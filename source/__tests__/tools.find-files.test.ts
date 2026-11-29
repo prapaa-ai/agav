@@ -310,5 +310,29 @@ for (const backend of ["native", "fallback"] as const) {
         backend === "native" ? [lower] : [upper, lower].sort(),
       );
     });
+
+    it("matches non-ASCII case-insensitively when ignore_case is true even under LC_ALL=C", async () => {
+      const upperUnicode = await file("src/É.md");
+      const prevLcAll = process.env.LC_ALL;
+      process.env.LC_ALL = "C";
+      try {
+        const dirResult = await findFilesTool.execute({
+          pattern: "é.md",
+          path: directory,
+          ignore_case: true,
+        });
+        expect(dirResult).toEqual({ output: upperUnicode, isError: false });
+
+        const directResult = await findFilesTool.execute({
+          pattern: "é.md",
+          path: upperUnicode,
+          ignore_case: true,
+        });
+        expect(directResult).toEqual({ output: upperUnicode, isError: false });
+      } finally {
+        if (prevLcAll === undefined) delete process.env.LC_ALL;
+        else process.env.LC_ALL = prevLcAll;
+      }
+    });
   });
 }
