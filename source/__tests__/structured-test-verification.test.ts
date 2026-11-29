@@ -213,11 +213,17 @@ FAIL\tgotest\t0.026s
 FAIL`);
     const result = await testRunnerTool.execute({ framework: "go" });
     expect(result.isError).toBe(true);
-    expect(result.verification).toMatchObject({ status: "failed", passed: 1, failed: 3 });
+    // Totals stay top-level (#984): the parent is 1 failed, indented subtests
+    // are listed by name but must not inflate the counters.
+    expect(result.verification).toMatchObject({ status: "failed", passed: 0, failed: 1 });
     expect(result.output).toContain("TestFoo/Subtest2");
     expect(result.output).toContain("TestFoo/Subtest3");
     expect(result.output).toContain("TestFoo");
-    expect(result.output).toContain("kaboom");
+    // Each subtest keeps its own diagnostic: Subtest2 logged `boom`,
+    // Subtest3 logged `kaboom` — a sibling's error must not leak over.
+    expect(result.output).toMatch(/TestFoo\/Subtest2[\s\S]{0,60}?boom/);
+    expect(result.output).toMatch(/TestFoo\/Subtest3[\s\S]{0,60}?kaboom/);
+    expect(result.output).not.toMatch(/TestFoo\/Subtest2[\s\S]{0,60}?kaboom/);
   });
   it.each([
     ["vitest", " Test Files  9 passed (9)\n Tests  2 passed (2)", 2],
