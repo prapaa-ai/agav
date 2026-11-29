@@ -12,6 +12,7 @@ interface NotebookCell {
   cell_type: string;
   source: NotebookText;
   outputs?: Array<{ text?: NotebookText; output_type?: string; data?: Record<string, NotebookText> }>;
+  execution_count?: number | null;
 }
 
 interface Notebook {
@@ -163,9 +164,13 @@ export const editNotebookTool: ToolDefinition = {
         cell.cell_type = String(input.cell_type);
       }
 
-      // Drop cached outputs after code edits so the notebook never shows results from stale source.
+      // Reset execution state on edited code cells and remove code-only fields on markdown cells.
       if (cell.cell_type === "code") {
         cell.outputs = [];
+        cell.execution_count = null;
+      } else if (cell.cell_type === "markdown") {
+        delete cell.outputs;
+        delete cell.execution_count;
       }
 
       await writeFile(filePath, JSON.stringify(nb, null, 1), "utf-8");
