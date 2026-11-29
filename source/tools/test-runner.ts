@@ -213,9 +213,15 @@ function parseCargoTest(output: string): TestResults {
     failed += parseInt(summaryMatch[2]!, 10);
   }
 
-  const failSection = output.split("failures:").slice(1);
-  if (failSection.length > 0) {
-    const lines = failSection[0]!.split("\n");
+  if (failed > 0) {
+    for (const match of output.matchAll(/^test (.+) \.\.\. FAILED$/gm)) {
+      failures.push({ test: match[1]!, error: "Test failed" });
+    }
+  }
+
+  if (failures.length === 0) {
+    const [, failSection] = output.split("failures:", 2);
+    const lines = failSection?.split("\n") ?? [];
     for (const line of lines) {
       const match = line.match(/^\s{4}(\S+)/);
       if (match && match[1] && !match[1].startsWith("---")) {

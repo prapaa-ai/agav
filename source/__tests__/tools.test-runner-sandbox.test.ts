@@ -142,6 +142,65 @@ describe.each(["seatbelt", "bubblewrap"] as const)("run_tests under %s", backend
   });
 });
 
+it("reports Cargo failure names from libtest status lines across targets", async () => {
+  const tool = await runner("bubblewrap");
+  output(`
+running 2 tests
+test parser::accepts_text ... ok
+test parser::rejects_empty ... FAILED
+
+failures:
+
+---- parser::rejects_empty stdout ----
+thread 'parser::rejects_empty' panicked at src/lib.rs:8:9:
+assertion \`left == right\` failed
+  left: 1
+ right: 2
+
+failures:
+    parser::rejects_empty
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+running 1 test
+test src/lib.rs - documented_case (line 12) ... FAILED
+
+failures:
+
+---- src/lib.rs - documented_case (line 12) stdout ----
+Test executable failed (exit status: 101).
+
+failures:
+    src/lib.rs - documented_case (line 12)
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+`, "", new Error("tests failed"), { exitCode: 101, timedOut: false });
+
+  const result = await tool.execute({ framework: "cargo" });
+  expect(result.isError).toBe(true);
+  expect(result.verification).toMatchObject({ status: "failed", passed: 1, failed: 2, exitCode: 101 });
+  expect(result.output.match(/^  ✗ .+$/gm)).toEqual([
+    "  ✗ parser::rejects_empty",
+    "  ✗ src/lib.rs - documented_case (line 12)",
+  ]);
+});
+
+it("keeps a passing Cargo result when test output resembles a failure status", async () => {
+  const tool = await runner("bubblewrap");
+  output(`
+running 1 test
+test parser::printed_status ... FAILED
+test prints_status ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+`);
+
+  const result = await tool.execute({ framework: "cargo" });
+  expect(result.isError).toBe(false);
+  expect(result.verification).toMatchObject({ status: "passed", passed: 1, failed: 0, exitCode: 0 });
+  expect(result.output).not.toContain("Failures:");
+});
+
 it("refuses execution when sandboxRequired has no backend", async () => {
   const tool = await runner("none");
   const sandbox = await import("../utils/sandbox.js");
