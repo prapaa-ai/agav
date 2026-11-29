@@ -234,4 +234,46 @@ describe("Agents marketplace mouse selection", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("adds pasted text to an active marketplace search as one line without submitting", async () => {
+    state.liveMarketplace = true;
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ agents: ["alpha-tool", "beta-tool"].map((name) => ({
+      name, path: name, version: "1.0.0", description: `Description for ${name}`, category: "test", tags: [], "tool-count": 0,
+    })) })));
+    const ui = await mount(30);
+    try {
+      const plain = () => ui.frame().replaceAll(/\x1b\[[0-9;?]*[a-zA-Z]/g, "");
+      await ui.click(12, 4);
+      await ui.settle();
+      expect(plain()).toContain("→ alpha-tool");
+
+      // Outside search, a paste changes nothing.
+      await ui.key("\x1b[200~beta\x1b[201~");
+      expect(plain()).toContain("2 marketplace agents total");
+      expect(plain()).toContain("→ alpha-tool");
+
+      // Line breaks and tabs become spaces, other control characters are dropped, and nothing is submitted.
+      await ui.key("s");
+      await ui.key("\x1b[200~alpha\r\ntool\x1b[201~");
+      expect(plain()).toContain("Search: alpha tool");
+      await ui.key("\x1b[200~\t\bx\x1b[201~");
+      expect(plain()).toContain("Search: alpha tool x");
+      expect(plain()).not.toContain("Install alpha-tool:");
+      await ui.key("\x1b"); // reset the search
+      expect(plain()).toContain("2 marketplace agents total");
+
+      // A paste filters the list like typing does, and ENTER still only confirms the search.
+      await ui.key("s");
+      await ui.key("\x1b[200~beta\x1b[201~");
+      expect(plain()).toContain("Search: beta");
+      await ui.key("\r");
+      expect(plain()).toContain("1 marketplace agent (of 2) matching \"beta\"");
+      expect(plain()).toContain("→ beta-tool");
+      expect(plain()).not.toContain("Install beta-tool:");
+      expect(installAgent).not.toHaveBeenCalled();
+    } finally {
+      ui.instance.unmount();
+      vi.unstubAllGlobals();
+    }
+  });
 });
