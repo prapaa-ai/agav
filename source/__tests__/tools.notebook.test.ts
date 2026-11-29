@@ -184,7 +184,10 @@ describe("read_notebook execution count", () => {
       include_execution_count: true,
     });
     expect(result.isError).toBe(false);
-    expect(result.output).not.toContain("(execution count:)");
+    expect(result.output).not.toContain("(execution count:");
+    expect(result.output).toContain("--- Cell 1 [markdown] ---");
+    expect(result.output).toContain("--- Cell 2 [markdown] ---");
+    expect(result.output).toContain("--- Cell 3 [raw] ---");
     expect(mockRead).toHaveBeenCalledTimes(1);
   });
 
