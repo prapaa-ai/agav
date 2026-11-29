@@ -688,4 +688,46 @@ describe("commands/model", () => {
     expect(context.setModel).toHaveBeenCalledWith("qwen2.5:7b");
     expect(messageText(result)).toBe("Model changed to: qwen2.5:7b");
   });
+
+  it("omits Ollama size on narrow terminals so provider tag and active marker stay visible", async () => {
+    globalThis.fetch = vi.fn(async (input: any) => {
+      const url = String(input);
+      if (url.includes("/api/tags")) {
+        return {
+          ok: true,
+          json: async () => ({
+            models: [{ name: "llama3.2", size: 5046586573 }],
+          }),
+        } as any;
+      }
+      if (url.includes("api.anthropic.com")) {
+        return { ok: true, json: async () => ({ data: [{ id: "claude-demo" }] }) } as any;
+      }
+      throw new Error("unreachable");
+    }) as any;
+
+    const context = createContext({
+      provider: "anthropic",
+      model: "claude-demo",
+      anthropicApiKey: "test-anthropic",
+    });
+    const stdin = Object.assign(new EventEmitter(), {
+      isRaw: false, setRawMode: vi.fn(), resume: vi.fn(), pause: vi.fn(),
+    });
+    const writes: string[] = [];
+    // width = columns - 1 = 23: "    llama3.2 [ollama]" (21) fits, but "    llama3.2 (4.7 GiB) [ollama]" (31) does not.
+    const stdout = { rows: 24, columns: 24, write: vi.fn((chunk: string) => { writes.push(chunk); }) };
+    vi.spyOn(process, "stdin", "get").mockReturnValue(stdin as unknown as typeof process.stdin);
+    vi.spyOn(process, "stdout", "get").mockReturnValue(stdout as unknown as typeof process.stdout);
+
+    const pending = modelCommand.execute("", context);
+    await vi.waitFor(() => expect(stdin.listenerCount("data")).toBe(1));
+
+    const rendered = writes.join("");
+    expect(rendered).toContain("llama3.2 [ollama]");
+    expect(rendered).not.toContain("(4.7 GiB)");
+
+    stdin.emit("data", Buffer.from("\x1b"));
+    await pending;
+  });
 });

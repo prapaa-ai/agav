@@ -9,6 +9,18 @@ import { extendSelection, getSelectedText, type SelectionRange } from "../ink/se
 import { writeClipboard, type ClipboardResult } from "../ink/termio/clipboard.js";
 import { CURSOR_HOME, decreset, decset, DISABLE_MOUSE_TRACKING, ENABLE_MOUSE_TRACKING, ERASE_DISPLAY } from "../ink/termio/dec.js";
 
+/** Format an on-disk model size in bytes using compact IEC units (e.g. "4.7 GiB"). */
+function formatModelSize(bytes: number): string {
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let value = bytes;
+  let unitIdx = 0;
+  while (value >= 1024 && unitIdx < units.length - 1) {
+    value /= 1024;
+    unitIdx++;
+  }
+  return unitIdx === 0 ? `${Math.round(value)} B` : `${value.toFixed(1)} ${units[unitIdx]}`;
+}
+
 export interface FetchedModel {
   id: string;
   provider: string;
@@ -323,17 +335,7 @@ function pickModel(
     firstModelRow = lines.length;
     visibleModels = filtered.slice(scrollStart, scrollEnd);
 
-/** Format an on-disk model size in bytes using compact IEC units (e.g. "4.7 GiB"). */
-function formatModelSize(bytes: number): string {
-  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
-  let value = bytes;
-  let unitIdx = 0;
-  while (value >= 1024 && unitIdx < units.length - 1) {
-    value /= 1024;
-    unitIdx++;
-  }
-  return unitIdx === 0 ? `${Math.round(value)} B` : `${value.toFixed(1)} ${units[unitIdx]}`;
-}
+    const width = Math.max(1, (process.stdout.columns || 80) - 1);
 
     for (let i = scrollStart; i < scrollEnd; i++) {
       const m = filtered[i]!;
@@ -342,10 +344,13 @@ function formatModelSize(bytes: number): string {
       const providerTag = m.provider !== currentProvider ? ` [${m.provider}]` : "";
       const contextTag = m.contextWindow ? ` (${formatContextWindow(m.contextWindow)} ctx)` : "";
       const sizeTag = m.sizeBytes ? ` (${formatModelSize(m.sizeBytes)})` : "";
+      const prefix = isSel ? "  ❯ " : "    ";
+      const suffix = isSel ? " " : "";
+      const showSize = Boolean(sizeTag)
+        && `${prefix}${m.id}${contextTag}${sizeTag}${providerTag}${active}${suffix}`.length <= width;
+      const rowText = `${prefix}${m.id}${contextTag}${showSize ? sizeTag : ""}${providerTag}${active}${suffix}`;
 
-      lines.push(isSel
-        ? `\x1b[46;30m  ❯ ${m.id}${contextTag}${sizeTag}${providerTag}${active} \x1b[0m`
-        : `\x1b[2m    ${m.id}${contextTag}${sizeTag}${providerTag}${active}\x1b[0m`);
+      lines.push(isSel ? `\x1b[46;30m${rowText}\x1b[0m` : `\x1b[2m${rowText}\x1b[0m`);
     }
 
     for (let i = scrollEnd - scrollStart; i < pageSize; i++) {
@@ -357,7 +362,6 @@ function formatModelSize(bytes: number): string {
     }
 
     // Keep terminal coordinates aligned with the picker rows, including on narrow screens.
-    const width = Math.max(1, (process.stdout.columns || 80) - 1);
     const frame = lines.map(line => sliceAnsi(line, 0, width));
     visibleLines = frame.map(stripVTControlCharacters);
     const painted = frame.map((line, y) => {
