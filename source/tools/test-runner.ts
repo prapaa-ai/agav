@@ -184,6 +184,34 @@ export function parseGoTest(output: string): TestResults {
   const isGoStatusLine = (l: string) =>
     /^(?:=== (?:RUN|PAUSE|CONT|NAME)\b|--- (?:PASS|FAIL|SKIP):)/.test(l.trim());
 
+  // Attribute diagnostics to the active test/subtest so failing siblings never borrow each other's errors.
+  const diagnosticsByTest = new Map<string, string>();
+  let activeTest: string | undefined;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    const runMatch = trimmed.match(/^=== (?:RUN|CONT|NAME)\s+(\S+)/);
+    if (runMatch) {
+      activeTest = runMatch[1];
+      continue;
+    }
+    if (/^=== PAUSE\b/.test(trimmed) || /^--- (?:PASS|SKIP):/.test(trimmed)) {
+      activeTest = undefined;
+      continue;
+    }
+    const failStatusMatch = trimmed.match(/^--- FAIL:\s+(\S+)/);
+    if (failStatusMatch) {
+      activeTest = failStatusMatch[1];
+      continue;
+    }
+    if (/^(?:FAIL|PASS|ok\s|\?\s)/.test(trimmed)) {
+      activeTest = undefined;
+      continue;
+    }
+    if (activeTest && trimmed.length > 0) {
+      diagnosticsByTest.set(activeTest, line);
+    }
+  }
+
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
     if (line.startsWith("--- PASS")) passed++;
@@ -192,16 +220,21 @@ export function parseGoTest(output: string): TestResults {
     const nameMatch = line.match(/^\s*--- FAIL:\s+(\S+)/);
     if (nameMatch) {
       const testName = nameMatch[1] ?? "unknown";
-      let errLine: string | undefined;
-      let chars = 0;
-      for (let j = i - 1; j >= 0 && chars < 200; j--) {
-        const candidate = lines[j]!;
-        chars += candidate.length + 1;
-        if (candidate.trim().length > 0 && !isGoStatusLine(candidate)) {
-          errLine = candidate;
-          break;
+      let errLine = diagnosticsByTest.get(testName);
+
+      // Only fall back to scanning preceding lines for top-level tests; subtests must not borrow a sibling's diagnostic.
+      if (!errLine && !testName.includes("/")) {
+        let chars = 0;
+        for (let j = i - 1; j >= 0 && chars < 200; j--) {
+          const candidate = lines[j]!;
+          chars += candidate.length + 1;
+          if (candidate.trim().length > 0 && !isGoStatusLine(candidate)) {
+            errLine = candidate;
+            break;
+          }
         }
       }
+
       failures.push({
         test: testName,
         error: errLine ?? "Test failed",

@@ -48,4 +48,31 @@ describe("tools/test-runner — parseGoTest", () => {
       { test: "TestSuite/group/edge_case", error: "Test failed" },
     ]);
   });
+
+  it("attributes distinct diagnostics to failing sibling subtests without cross-contamination", () => {
+    const output = [
+      "=== RUN   TestFoo",
+      "=== RUN   TestFoo/A",
+      "    foo_test.go:7: first",
+      "=== RUN   TestFoo/B",
+      "    foo_test.go:8: second",
+      "=== RUN   TestFoo/C",
+      "--- FAIL: TestFoo (0.01s)",
+      "    --- FAIL: TestFoo/A (0.00s)",
+      "    --- FAIL: TestFoo/B (0.00s)",
+      "    --- FAIL: TestFoo/C (0.00s)",
+      "FAIL",
+    ].join("\n");
+
+    const results = parseGoTest(output);
+
+    expect(results.passed).toBe(0);
+    expect(results.failed).toBe(1);
+    const byName = Object.fromEntries(results.failures.map((f) => [f.test, f.error]));
+    expect(byName["TestFoo/A"]).toContain("foo_test.go:7: first");
+    expect(byName["TestFoo/A"]).not.toContain("second");
+    expect(byName["TestFoo/B"]).toContain("foo_test.go:8: second");
+    expect(byName["TestFoo/B"]).not.toContain("first");
+    expect(byName["TestFoo/C"]).toBe("Test failed");
+  });
 });
