@@ -215,9 +215,19 @@ export function parseArgs(argv: string[]) {
       }
       flags.model = val;
     } else if (arg === "--effort") {
-      flags.effort = argv[++i] ?? "";
+      const nextArg = argv[i + 1];
+      if (!nextArg?.trim() || nextArg.trim().startsWith("-")) {
+        process.stderr.write("Error: --effort requires an effort level.\n");
+        process.exit(1);
+      }
+      flags.effort = argv[++i]!;
     } else if (arg.startsWith("--effort=")) {
-      flags.effort = arg.slice("--effort=".length);
+      const val = arg.slice("--effort=".length);
+      if (!val.trim() || val.trim().startsWith("-")) {
+        process.stderr.write("Error: --effort requires an effort level.\n");
+        process.exit(1);
+      }
+      flags.effort = val;
     } else if (arg === "--auto-accept" || arg === "-y") {
       flags.autoAccept = true;
     } else if (arg === "--stream") {

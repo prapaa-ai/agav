@@ -42,6 +42,13 @@ describe("CLI argument parsing", () => {
     expect(flags2.effort).toBe("minimal");
   });
 
+  it("keeps non-flag effort values for downstream effort validation and leaves standalone help/version unchanged", () => {
+    expect(parseArgs(["--effort", "turbo"]).effort).toBe("turbo");
+    expect(parseArgs(["--effort=turbo"]).effort).toBe("turbo");
+    expect(parseArgs(["--version"]).version).toBe(true);
+    expect(parseArgs(["--help"]).help).toBe(true);
+  });
+
   it.each([
     { option: "--provider", field: "provider", value: "ollama=extra" },
     { option: "--model", field: "model", value: "=model=variant" },
@@ -118,6 +125,18 @@ describe("CLI argument parsing", () => {
     { argv: ["--provider", "   "], expected: "--provider" },
     { argv: ["-p", "   "], expected: "-p" },
     { argv: ["--provider=   "], expected: "--provider" },
+    { argv: ["--effort"], expected: "--effort" },
+    { argv: ["--effort", ""], expected: "--effort" },
+    { argv: ["--effort", "   "], expected: "--effort" },
+    { argv: ["--effort", "--version"], expected: "--effort" },
+    { argv: ["--effort", "-v"], expected: "--effort" },
+    { argv: ["--effort", "--help"], expected: "--effort" },
+    { argv: ["--effort", "--"], expected: "--effort" },
+    { argv: ["--effort="], expected: "--effort" },
+    { argv: ["--effort=   "], expected: "--effort" },
+    { argv: ["--effort=--version"], expected: "--effort" },
+    { argv: ["--effort=-h"], expected: "--effort" },
+    { argv: ["--effort=--"], expected: "--effort" },
   ])("exits nonzero with an option-specific error for $argv", ({ argv, expected }) => {
     const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     const exitSpy = vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
