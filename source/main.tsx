@@ -711,6 +711,7 @@ export async function main() {
     $ agav update                  Update to the latest version
     $ agav agents [command]        Manage service agents
     $ agav skills [command]        Manage skills
+    $ agav sessions show <id-or-prefix>  Show saved session metadata
     $ agav sessions delete <id>    Delete a saved session (alias: rm)
     $ agav mcp auth <name>         Sign in to an OAuth-protected MCP server
     $ agav mcp logout <name>       Remove cached MCP OAuth credentials

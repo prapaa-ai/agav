@@ -1,4 +1,7 @@
 import { listSessions, deleteSession } from "../config/history.js";
+import { stripVTControlCharacters } from "node:util";
+
+const safe = (value: string) => stripVTControlCharacters(value).replace(/[\r\n]+/g, " ").replace(/[\x00-\x1f\x7f-\x9f]/g, "");
 
 /**
  * Handle `agav sessions <command> [args]`
@@ -10,58 +13,57 @@ export async function runSessionsCommand(
   // Reject any flags early (e.g. `agav sessions delete <id> --bogus`)
   for (const arg of args) {
     if (arg.startsWith("-")) {
-      console.error(`\nError: Unknown option '${arg}'\n`);
+      console.error(`\nError: Unknown option '${command === "show" ? safe(arg) : arg}'\n`);
       return 1;
     }
   }
 
   if (!command) {
     console.error("\nUsage: agav sessions <command> [args]");
-    console.error("Commands: delete (alias: rm)\n");
+    console.error("Commands: show, delete (alias: rm)\n");
     return 1;
   }
 
   switch (command) {
+    case "show":
     case "delete":
     case "rm": {
-      if (args.length === 0) {
-        console.error("\nError: No session ID provided.");
-        console.error("Usage: agav sessions delete <session-id>\n");
-        return 1;
-      }
-
       if (args.length > 1) {
-        console.error(`\nError: Unexpected argument '${args[1]}'\n`);
+        console.error(`\nError: Unexpected argument '${command === "show" ? safe(args[1]!) : args[1]}'\n`);
         return 1;
       }
 
-      const id = args[0]!.trim();
+      const id = args[0]?.trim();
       if (!id) {
         console.error("\nError: No session ID provided.");
-        console.error("Usage: agav sessions delete <session-id>\n");
+        console.error(command === "show" ? "Usage: agav sessions show <id-or-prefix>\n" : "Usage: agav sessions delete <session-id>\n");
         return 1;
       }
 
       const sessions = await listSessions();
 
       // Support exact ID match or unique prefix matching
-      const matching = sessions.filter(
-        (s) => s.id === id || s.id.startsWith(id),
-      );
+      const exact = command === "show" ? sessions.find((s) => s.id === id) : undefined;
+      const matching = exact ? [exact] : sessions.filter((s) => s.id.startsWith(id));
 
       if (matching.length === 0) {
-        console.error(`\nError: Session '${id}' not found.\n`);
+        console.error(`\nError: Session '${command === "show" ? safe(id) : id}' not found.\n`);
         return 1;
       }
 
       if (matching.length > 1) {
         console.error(
-          `\nError: Ambiguous session ID prefix '${id}' matches ${matching.length} sessions.\n`,
+          `\nError: Ambiguous session ID prefix '${command === "show" ? safe(id) : id}' matches ${matching.length} sessions.\n`,
         );
         return 1;
       }
 
       const targetId = matching[0]!.id;
+      if (command === "show") {
+        const session = matching[0]!;
+        console.log(`ID: ${safe(session.id)}\nTitle: ${safe(session.title)}\nProvider: ${safe(session.provider)}\nModel: ${safe(session.model)}\nCreated: ${safe(session.createdAt)}\nMessages: ${session.messages.length}`);
+        return 0;
+      }
       const ok = await deleteSession(targetId);
       if (!ok) {
         console.error(`\nError: Failed to delete session '${targetId}'.\n`);
@@ -74,7 +76,7 @@ export async function runSessionsCommand(
 
     default: {
       console.error(`\nError: Unknown sessions command '${command}'.`);
-      console.error("Usage: agav sessions <delete|rm> <session-id>\n");
+      console.error("Usage: agav sessions <show|delete|rm> <session-id>\n");
       return 1;
     }
   }
