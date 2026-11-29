@@ -171,8 +171,13 @@ async function scanDir(dir: string, origin: SkillDefinition["origin"]): Promise<
           origin,
         });
       } catch (err) {
+        if ((err as NodeJS.ErrnoException | null)?.code === "ENOENT") {
+          continue; // directory without SKILL.md — not a skill, stay quiet
+        }
         if (isYAMLError(err)) {
-          console.error(`[skills] skipping ${skillPath}: malformed YAML — ${err.message}`);
+          // err.message embeds the offending source line; #983 forbids
+          // printing file contents, so only the path gets logged.
+          console.error(`[skills] skipping ${skillPath}: malformed YAML`);
         } else if (err instanceof Error) {
           console.error(`[skills] skipping ${skillPath}: ${err.message}`);
         }

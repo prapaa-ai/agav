@@ -257,6 +257,39 @@ Body with invalid YAML.
     errorSpy.mockRestore();
   });
 
+  it("does not leak file contents in the malformed YAML diagnostic", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    await writeSkill(globalSkillsDir, "broken-skill", malformedYaml);
+
+    await loadSkills();
+
+    const calls = errorSpy.mock.calls.map((c) => String(c[0]));
+    expect(calls.some((m) => m.includes("malformed YAML"))).toBe(true);
+    // The YAML parser embeds the offending source line in err.message;
+    // the diagnostic must not echo it back out.
+    expect(calls.some((m) => m.includes("broken-skill") && m.includes("allowed-tools"))).toBe(false);
+    expect(calls.some((m) => m.includes("SKILL.md") && m.includes("allowed-tools"))).toBe(false);
+    errorSpy.mockRestore();
+  });
+
+  it("stays quiet for a directory without SKILL.md", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const notASkill = join(globalSkillsDir, "notes-folder");
+    await mkdir(notASkill, { recursive: true });
+    await writeFile(join(notASkill, "README.txt"), "just notes, no skill");
+
+    const skills = await loadSkills();
+
+    expect(skills.find((s) => s.filePath.includes("notes-folder"))).toBeUndefined();
+    const noise = [...errorSpy.mock.calls, ...warnSpy.mock.calls]
+      .map((c) => String(c[0]))
+      .filter((m) => m.includes("notes-folder"));
+    expect(noise).toEqual([]);
+    errorSpy.mockRestore();
+    warnSpy.mockRestore();
+  });
+
   it("excludes a skill missing the name field", async () => {
     await writeSkill(globalSkillsDir, "no-name", missingName);
 
