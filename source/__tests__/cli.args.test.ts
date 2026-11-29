@@ -102,6 +102,12 @@ describe("CLI argument parsing", () => {
   });
 
   it.each([
+    { argv: ["--effort"], expected: "--effort" },
+    { argv: ["--effort", "   "], expected: "--effort" },
+    { argv: ["--effort", "--version"], expected: "--effort" },
+    { argv: ["--effort="], expected: "--effort" },
+    { argv: ["--effort=   "], expected: "--effort" },
+    { argv: ["--effort=-h"], expected: "--effort" },
     { argv: ["--model"], expected: "--model" },
     { argv: ["-m"], expected: "-m" },
     { argv: ["--model", "--version"], expected: "--model" },
