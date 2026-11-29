@@ -82,3 +82,57 @@ describe("/watch pending callbacks", () => {
     expect(await run("")).toMatchObject({ text: expect.stringContaining("Watcher: Inactive") });
   });
 });
+
+describe("/watch glob matching", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    watchers.length = 0;
+    execFileMock.mockClear();
+  });
+
+  afterEach(async () => {
+    await run("stop");
+    vi.useRealTimers();
+  });
+
+  it("matches recursive **/ globs at root, one-level, and deep directory depths while skipping other extensions", async () => {
+    await run("source/**/*.ts echo matched");
+
+    for (const file of ["top.ts", "sub/nested.ts", "a/b/c/deep.ts"]) {
+      latestWatcher().listener("change", file);
+      vi.advanceTimersByTime(DEBOUNCE_MS);
+    }
+    expect(commandsRun()).toEqual(["echo matched", "echo matched", "echo matched"]);
+
+    execFileMock.mockClear();
+    latestWatcher().listener("change", "sub/nested.js");
+    vi.advanceTimersByTime(DEBOUNCE_MS);
+    expect(commandsRun()).toEqual([]);
+  });
+
+  it("matches leading **/ globs at root and nested levels", async () => {
+    await run("**/*.ts echo root-or-nested");
+
+    for (const file of ["index.ts", "src/app.ts", "src/nested/util.ts"]) {
+      latestWatcher().listener("change", file);
+      vi.advanceTimersByTime(DEBOUNCE_MS);
+    }
+    expect(commandsRun()).toEqual([
+      "echo root-or-nested",
+      "echo root-or-nested",
+      "echo root-or-nested",
+    ]);
+  });
+
+  it("keeps single * within a single path segment", async () => {
+    await run("source/*.ts echo shallow");
+
+    latestWatcher().listener("change", "sub/nested.ts");
+    vi.advanceTimersByTime(DEBOUNCE_MS);
+    expect(commandsRun()).toEqual([]);
+
+    latestWatcher().listener("change", "top.ts");
+    vi.advanceTimersByTime(DEBOUNCE_MS);
+    expect(commandsRun()).toEqual(["echo shallow"]);
+  });
+});

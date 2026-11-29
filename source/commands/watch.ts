@@ -14,14 +14,29 @@ function stopWatcher(): void {
 }
 
 function matchGlob(pattern: string, filename: string): boolean {
-  const regex = pattern
-    .replace(/[.+^${}()|[\]\\]/g, "\\$&")
-    .replace(/\/\*\*\//g, "(?:/.*/?|/)")
-    .replace(/\/\*\*/g, "(?:/.*)?")
-    .replace(/\*\*\//g, "(?:.*/)?")
-    .replace(/\*/g, "[^/]*")
-    .replace(/\?/g, ".")
-  return new RegExp(`^${regex}$`).test(filename)
+  const normalizedFilename = filename.replace(/\\/g, "/")
+  const regex = pattern.replace(
+    /\/\*\*\/|\/\*\*|\*\*\/|\*\*|\*|\?|[.+^${}()|[\]\\]/g,
+    (token) => {
+      switch (token) {
+        case "/**/":
+          return "(?:/.*/|/)"
+        case "/**":
+          return "(?:/.*)?"
+        case "**/":
+          return "(?:.*/)?"
+        case "**":
+          return ".*"
+        case "*":
+          return "[^/]*"
+        case "?":
+          return "[^/]"
+        default:
+          return `\\${token}`
+      }
+    },
+  )
+  return new RegExp(`^${regex}$`).test(normalizedFilename)
 }
 
 function isGlob(path: string): boolean {
