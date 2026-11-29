@@ -59,6 +59,18 @@ describe("input-prompt getActiveFileToken", () => {
     expect(value.slice(token!.start, token!.end)).toBe('@"my_docs/READjunk');
     expect(value.slice(token!.end)).toBe(" please");
   });
+
+  it("spans the whole quoted path when the caret is immediately after @ before an opening quote", () => {
+    const value = 'review @"my docs/Re" please';
+    const cursor = "review @".length;
+
+    const token = getActiveFileToken(value, cursor);
+    expect(token).not.toBeNull();
+    expect(token!.quoted).toBe(true);
+    expect(token!.query).toBe("");
+    expect(value.slice(token!.start, token!.end)).toBe('@"my docs/Re"');
+    expect(value.slice(token!.end)).toBe(" please");
+  });
 });
 
 describe("input-prompt quoted directory completion", () => {

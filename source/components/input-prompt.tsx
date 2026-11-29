@@ -96,17 +96,19 @@ export function getActiveFileToken(value: string, cursorPos: number): ActiveFile
   if (!match || match[0].includes("@@")) return null;
   const prefixLength = (match[1] ?? "").length;
   const start = before.length - match[0].length + prefixLength;
-  const quoted = match[2] !== undefined;
   const after = value.slice(cursorPos);
+  const openingQuoteAfterCursor = match[2] === undefined && match[3] === "" && after.startsWith("\"");
+  const quoted = match[2] !== undefined || openingQuoteAfterCursor;
 
   let end = cursorPos;
   if (quoted) {
-    const closeQuote = after.search(/["\r\n]/);
-    if (closeQuote >= 0 && after[closeQuote] === "\"") {
-      end = cursorPos + closeQuote + 1;
+    const scanStart = openingQuoteAfterCursor ? 1 : 0;
+    const closeQuote = after.slice(scanStart).search(/["\r\n]/);
+    if (closeQuote >= 0 && after[scanStart + closeQuote] === "\"") {
+      end = cursorPos + scanStart + closeQuote + 1;
     } else {
-      const tail = after.match(/^[^\s)\]}>,;]*/)?.[0] ?? "";
-      end = cursorPos + tail.length;
+      const tail = after.slice(scanStart).match(/^[^\s)\]}>,;]*/)?.[0] ?? "";
+      end = cursorPos + scanStart + tail.length;
     }
   } else {
     const tail = after.match(/^[^\s)\]}>,;]*/)?.[0] ?? "";
