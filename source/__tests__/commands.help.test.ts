@@ -215,3 +215,33 @@ describe("commands/help search", () => {
     expect(execute).not.toHaveBeenCalled();
   });
 });
+
+describe("commands/help category", () => {
+  it("shows only the selected category in its existing order, including virtual commands", async () => {
+    const registry = new CommandRegistry();
+    const result = await registry.execute("/help   --category   cHaT  ", context);
+    if (result?.type !== "message") throw new Error("expected message");
+    expect(result.text.trimStart()).toMatch(/^Chat\n/);
+    expect([...result.text.matchAll(/^\s+\/(\S+)\s/gm)].map(match => match[1])).toEqual([
+      "clear", "new", "model", "effort", "fast", "deep", "compact", "status", "ps", "export", "copy", "open", "voice",
+    ]);
+    expect(result.text).not.toMatch(/Sessions|Agent commands|Skill commands|While Agav is working/);
+  });
+
+  it("lists available built-in categories for missing or unknown names", async () => {
+    const registry = new CommandRegistry();
+    for (const input of ["/help --category", "/help --category missing"]) {
+      const result = await registry.execute(input, context);
+      if (result?.type !== "message") throw new Error("expected message");
+      expect(result.text).toMatch(/available categories/i);
+      for (const name of ["Chat", "Sessions", "Agents", "Skills", "Workflow", "Memory", "Appearance", "Safety", "Integrations", "Account", "Debug"]) {
+        expect(result.text).toContain(name);
+      }
+    }
+  });
+
+  it("reports when a known category has no registered commands", async () => {
+    const result = await createHelpCommand(() => []).execute("--category Sessions", context);
+    expect(result).toMatchObject({ type: "message", text: expect.stringMatching(/no commands.*sessions/i) });
+  });
+});
