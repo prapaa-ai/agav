@@ -31,6 +31,7 @@ vi.mock("../config/org-config.js", async (importOriginal) => ({
 }));
 
 const originalArgv = process.argv;
+const originalExitCode = process.exitCode;
 const exitError = new Error("process exited");
 const providerReached = new Error("provider reached");
 let config: AgavConfig;
@@ -54,6 +55,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   process.argv = originalArgv;
+  process.exitCode = originalExitCode;
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -413,9 +415,12 @@ describe("sandbox network CLI policy", () => {
     ["--sandbox-no-network", "deny"], ["--sandbox-allow-network", "allow"],
   ])("forwards %s before early workflow dispatch", async (flag, policy) => {
     const { runWorkflowsCli } = await import("../cli/workflows-cli.js");
+    const workflowExitCode = 2;
+    vi.mocked(runWorkflowsCli).mockResolvedValueOnce(workflowExitCode);
     config.sandboxNetwork = policy === "deny" ? "allow" : "deny";
     process.argv = ["node", "agav", flag, "workflows", "run", "demo"];
-    await expect(main()).rejects.toThrow(exitError);
+    await main();
+    expect(process.exitCode).toBe(workflowExitCode);
     expect(runWorkflowsCli).toHaveBeenCalledWith(["run", "demo"], expect.objectContaining({ config: expect.objectContaining({ sandboxNetwork: policy }) }));
   });
   it.each(["deny", "allow"])("accepts separated --sandbox-network %s", policy => {
