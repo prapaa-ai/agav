@@ -61,7 +61,7 @@ export async function runSessionsCommand(
       const targetId = matching[0]!.id;
       if (command === "show") {
         const session = matching[0]!;
-        console.log(`ID: ${safe(session.id)}\nTitle: ${safe(session.title)}\nProvider: ${safe(session.provider)}\nModel: ${safe(session.model)}\nCreated: ${safe(session.createdAt)}\nMessages: ${session.messages.length}`);
+        console.log(`ID: ${safe(session.id)}\nTitle: ${safe(session.title)}\nProvider: ${safe(session.provider)}\nModel: ${safe(session.model)}\nCreated: ${safe(session.createdAt ?? session.updatedAt ?? "Unknown")}\nMessages: ${session.messages.length}`);
         return 0;
       }
       const ok = await deleteSession(targetId);

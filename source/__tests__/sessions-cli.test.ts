@@ -156,6 +156,21 @@ describe("sessions-cli", () => {
       expect(consoleLogMock.mock.calls.flat().join("\n")).toContain("unique-id");
     });
 
+    it.each([
+      ["2025-01-02T03:04:05Z", "2025-01-02T03:04:05Z"],
+      [undefined, "Unknown"],
+    ])("shows legacy sessions without a creation date", async (updatedAt, expected) => {
+      const legacy = { ...sessions[0]!, createdAt: undefined, updatedAt };
+      const before = JSON.stringify(legacy);
+      vi.mocked(history.listSessions).mockResolvedValue([legacy as unknown as typeof sessions[number]]);
+      expect(await runSessionsCommand("show", ["abc"])).toBe(0);
+      const output = consoleLogMock.mock.calls.flat().join("\n");
+      expect(output).toContain(`Created: ${expected}`);
+      expect(output).not.toContain("SECRET_TRANSCRIPT");
+      expect(JSON.stringify(legacy)).toBe(before);
+      expect(history.deleteSession).not.toHaveBeenCalled();
+    });
+
     it("strips terminal controls from persisted metadata", async () => {
       vi.mocked(history.listSessions).mockResolvedValue([{ ...sessions[0]!, title: "Safe\u001b[31m title\nforged" }]);
       expect(await runSessionsCommand("show", ["abc"])).toBe(0);
