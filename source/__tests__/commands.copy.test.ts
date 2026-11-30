@@ -219,6 +219,72 @@ describe("commands/copy", () => {
     expect(writeClipboardMock).not.toHaveBeenCalled();
   });
 
+  it("accepts trailing ASCII tabs and spaces on backtick and tilde closing fences", async () => {
+    const context = createContext([
+      {
+        role: "assistant",
+        content: [{
+          type: "text",
+          text: [
+            "```ts",
+            "const a = 1;",
+            "```\t",
+            "",
+            "~~~sh",
+            "echo ok",
+            "~~~ \t ",
+            "",
+            "````js",
+            "const longer = true;",
+            "````\t\t",
+          ].join("\n"),
+        }],
+      },
+    ] as Message[]);
+
+    expect(await copyCommand.execute("code", context)).toEqual({
+      type: "message", text: "Copied code block 1 to clipboard.",
+    });
+    expect(await copyCommand.execute("code 2", context)).toEqual({
+      type: "message", text: "Copied code block 2 to clipboard.",
+    });
+    expect(await copyCommand.execute("code 3", context)).toEqual({
+      type: "message", text: "Copied code block 3 to clipboard.",
+    });
+    expect(writeClipboardMock.mock.calls.map((call) => call[1])).toEqual([
+      "const a = 1;",
+      "echo ok",
+      "const longer = true;",
+    ]);
+  });
+
+  it("still rejects shorter, mismatched, indented, and unclosed fences with trailing tabs", async () => {
+    const context = createContext([
+      {
+        role: "assistant",
+        content: [{
+          type: "text",
+          text: [
+            "    indented()\t",
+            "",
+            "````ts",
+            "tooShort()",
+            "```\t",
+            "",
+            "~~~js",
+            "mismatched()",
+            "```\t",
+          ].join("\n"),
+        }],
+      },
+    ] as Message[]);
+
+    expect(await copyCommand.execute("code", context)).toEqual({
+      type: "message", text: "Nothing to copy (no complete fenced code blocks in the latest response).",
+    });
+    expect(writeClipboardMock).not.toHaveBeenCalled();
+  });
+
   it.each(["0", "-1", "1.5", "2e0", "1 extra", "9007199254740992"])("rejects invalid code block index %s", async (index) => {
     const context = createContext([
       { role: "assistant", content: [{ type: "text", text: "~~~\ncode\n~~~" }] },
