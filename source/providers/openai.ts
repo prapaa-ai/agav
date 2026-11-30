@@ -228,8 +228,13 @@ export class OpenAIProvider implements LLMProvider {
         yield { type: "text_delta", text: delta.content };
       }
 
-      const reasoning = (delta as any)?.reasoning;
-      if (typeof reasoning === "string" && reasoning) {
+      const rawDelta = delta as { reasoning?: unknown; reasoning_content?: unknown } | undefined;
+      const reasoning = typeof rawDelta?.reasoning === "string" && rawDelta.reasoning
+        ? rawDelta.reasoning
+        : this.name === "deepseek" && typeof rawDelta?.reasoning_content === "string" && rawDelta.reasoning_content
+          ? rawDelta.reasoning_content
+          : undefined;
+      if (reasoning) {
         yield { type: "thinking_delta", text: reasoning };
       }
 
