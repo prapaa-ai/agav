@@ -10,7 +10,7 @@ function completeFencedBlocks(text: string): string[] {
     const code = token as Tokens.Code;
     const lines = code.raw.replace(/(?:\r?\n)+$/, "").split("\n");
     const opening = /^ {0,3}(`{3,}|~{3,})/.exec(lines[0] ?? "")?.[1];
-    const closing = /^ {0,3}(`{3,}|~{3,}) *$/.exec(lines.at(-1) ?? "")?.[1];
+    const closing = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(lines.at(-1) ?? "")?.[1];
     if (lines.length > 1 && opening && closing && closing[0] === opening[0] && closing.length >= opening.length) {
       blocks.push(code.text);
     }
