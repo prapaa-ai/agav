@@ -185,6 +185,34 @@ test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; 
   ]);
 });
 
+it.each([
+  ["verbose", "test reports_failure ... FAILED"],
+  ["quiet", "reports_failure --- FAILED"],
+])("ignores captured Cargo stdout in %s output", async (_format, failureStatus) => {
+  const tool = await runner("bubblewrap");
+  output(`
+running 1 test
+${failureStatus}
+
+failures:
+
+---- reports_failure stdout ----
+test example::from_fixture ... FAILED
+
+thread 'reports_failure' panicked at src/lib.rs:6:5:
+fixture failure
+
+failures:
+    reports_failure
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+`, "", new Error("tests failed"), { exitCode: 101, timedOut: false });
+
+  const result = await tool.execute({ framework: "cargo" });
+  expect(result.verification).toMatchObject({ status: "failed", passed: 0, failed: 1, exitCode: 101 });
+  expect(result.output.match(/^  ✗ .+$/gm)).toEqual(["  ✗ reports_failure"]);
+});
+
 it("keeps a passing Cargo result when test output resembles a failure status", async () => {
   const tool = await runner("bubblewrap");
   output(`
