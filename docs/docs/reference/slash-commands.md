@@ -58,6 +58,7 @@ Ordinary immediate slash dispatch requires **no pending attachments**. With atta
 | `/branch [name]` | List branches in the current session lineage, or fork the current conversation into a named branch. |
 | `/plan` | Show this session's plan and step progress. |
 | `/plan list` | List every plan saved for the current project. |
+| `/plan show <id>` | Show a saved plan's goal and steps by session ID or unambiguous prefix, without resuming that session. |
 | `/plan <n> <status>` | Set step `<n>` to `pending`, `in_progress`, `done`, or `failed`. |
 | `/plan clear` | Delete this session's plan. Use `no plan` in a prompt to skip automatic planning. |
 | `/steer <directive>` | Redirect the main agent, or only the inspected subagent, at its next safe step in the same turn. Works while worker-attached, including after resume. Main directives are not inherited by children. Bare `/steer`, `list`, `remove <number>`, and `clear` manage foreground main directives only, not worker attachments or child inspectors. See [steering](/workflows/planning-and-steering#steering). |
