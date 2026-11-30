@@ -44,13 +44,20 @@ export const undoCommand: SlashCommand = {
         }
       }
       // List numbers count 1 = most recent, so entry <n> sits at index length - n.
-      const result = await performUndoAt(stack.length - n)
-      if (!result) {
-        return { type: "message", text: "Undo failed." }
-      }
-      return {
-        type: "message",
-        text: `Reverted ${result.tool} on ${result.path}`,
+      try {
+        const result = await performUndoAt(stack.length - n)
+        if (!result) {
+          return { type: "message", text: "Undo failed." }
+        }
+        return {
+          type: "message",
+          text: `Reverted ${result.tool} on ${result.path}`,
+        }
+      } catch (err) {
+        return {
+          type: "message",
+          text: `Undo failed: ${err instanceof Error ? err.message : String(err)}`,
+        }
       }
     }
 
@@ -62,14 +69,21 @@ export const undoCommand: SlashCommand = {
       return { type: "message", text: "Nothing to undo." }
     }
 
-    const result = await performUndo()
-    if (!result) {
-      return { type: "message", text: "Undo failed." }
-    }
+    try {
+      const result = await performUndo()
+      if (!result) {
+        return { type: "message", text: "Undo failed." }
+      }
 
-    return {
-      type: "message",
-      text: `Reverted ${result.tool} on ${result.path}`,
+      return {
+        type: "message",
+        text: `Reverted ${result.tool} on ${result.path}`,
+      }
+    } catch (err) {
+      return {
+        type: "message",
+        text: `Undo failed: ${err instanceof Error ? err.message : String(err)}`,
+      }
     }
   },
 }
