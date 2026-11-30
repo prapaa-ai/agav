@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from "react";
-import { Box, Text, useInput } from "../ink/index.js";
+import { Box, Text, useInput, usePaste } from "../ink/index.js";
 import type { MarketplaceAgent } from "../agents/types.js";
 import { installAgent, uninstallAgent } from "../agents/installer.js";
 import { getDefaultMarketplaceUrl } from "../config/config.js";
@@ -11,6 +11,11 @@ import { wheelSelect, stepIndex } from "./wheel-select.js";
 import { pointerSelect } from "./hover-text.js";
 
 const PAGE_SIZE = 3;
+
+// The search field is one line: pasted line breaks and tabs become spaces, other control characters are dropped.
+function toSearchText(text: string): string {
+  return text.replace(/[\r\n\t]+/g, " ").replace(/[\x00-\x1f\x7f]/g, "");
+}
 
 export function MarketplaceTab({
   onReloadAgents,
@@ -35,7 +40,7 @@ export function MarketplaceTab({
   const [pendingInstallAgent, setPendingInstallAgent] = useState<MarketplaceAgent | null>(null);
   const [reinstallCandidate, setReinstallCandidate] = useState<{ agent: MarketplaceAgent; destination: "global" | "project" } | null>(null);
   const [resolvedMarketplaceUrl, setResolvedMarketplaceUrl] = useState("");
-  const { searchQuery, searching, handleSearchKey } = useSearch();
+  const { searchQuery, searching, handleSearchKey, handleSearchPaste } = useSearch();
 
   const busy = Boolean(pendingInstallAgent || reinstallCandidate || inspecting || searching || installing);
 
@@ -197,6 +202,12 @@ export function MarketplaceTab({
     return true;
   };
   const stepSelection = (delta: number) => selectAgent((i) => stepIndex(i, delta, filteredAgents.length));
+
+  usePaste((text) => {
+    if (reinstallCandidate || pendingInstallAgent || inspecting) return;
+    const query = toSearchText(text);
+    if (query && handleSearchPaste(query)) setSelectedIndex(0);
+  });
 
   useInput(async (input, key) => {
     if (reinstallCandidate) {
