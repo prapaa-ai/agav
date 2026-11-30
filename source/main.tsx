@@ -216,7 +216,8 @@ export function parseArgs(argv: string[]) {
       flags.model = val;
     } else if (arg === "--effort" || arg.startsWith("--effort=")) {
       const effort = arg === "--effort" ? argv[++i] : arg.slice("--effort=".length);
-      if (!effort?.trim() || effort.startsWith("-")) {
+      const trimmedEffort = effort?.trim();
+      if (!trimmedEffort || trimmedEffort.startsWith("-")) {
         process.stderr.write("Error: --effort requires a reasoning effort level.\n");
         process.exit(1);
       }

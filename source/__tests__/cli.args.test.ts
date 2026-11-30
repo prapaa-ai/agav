@@ -108,6 +108,8 @@ describe("CLI argument parsing", () => {
     { argv: ["--effort="], expected: "--effort" },
     { argv: ["--effort=   "], expected: "--effort" },
     { argv: ["--effort=-h"], expected: "--effort" },
+    { argv: ["--effort", " --help", "--version"], expected: "--effort" },
+    { argv: ["--effort= -h", "--version"], expected: "--effort" },
     { argv: ["--model"], expected: "--model" },
     { argv: ["-m"], expected: "-m" },
     { argv: ["--model", "--version"], expected: "--model" },
