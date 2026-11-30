@@ -214,10 +214,14 @@ export function parseArgs(argv: string[]) {
         process.exit(1);
       }
       flags.model = val;
-    } else if (arg === "--effort") {
-      flags.effort = argv[++i] ?? "";
-    } else if (arg.startsWith("--effort=")) {
-      flags.effort = arg.slice("--effort=".length);
+    } else if (arg === "--effort" || arg.startsWith("--effort=")) {
+      const effort = arg === "--effort" ? argv[++i] : arg.slice("--effort=".length);
+      const trimmedEffort = effort?.trim();
+      if (!trimmedEffort || trimmedEffort.startsWith("-")) {
+        process.stderr.write("Error: --effort requires a reasoning effort level.\n");
+        process.exit(1);
+      }
+      flags.effort = effort;
     } else if (arg === "--auto-accept" || arg === "-y") {
       flags.autoAccept = true;
     } else if (arg === "--stream") {
