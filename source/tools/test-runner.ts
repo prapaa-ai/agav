@@ -21,13 +21,17 @@ interface TestResults {
 
 type Framework = "pytest" | "vitest" | "jest" | "go" | "cargo" | "unknown";
 
-async function detectFramework(path: string): Promise<Framework> {
+export async function detectFramework(path: string): Promise<Framework> {
   const checks: [string, Framework][] = [
     ["pytest.ini", "pytest"],
     ["setup.cfg", "pytest"],
     ["pyproject.toml", "pytest"],
     ["vitest.config.ts", "vitest"],
     ["vitest.config.js", "vitest"],
+    ["vitest.config.mts", "vitest"],
+    ["vitest.config.cts", "vitest"],
+    ["vitest.config.mjs", "vitest"],
+    ["vitest.config.cjs", "vitest"],
     ["jest.config.ts", "jest"],
     ["jest.config.js", "jest"],
     ["jest.config.cjs", "jest"],
