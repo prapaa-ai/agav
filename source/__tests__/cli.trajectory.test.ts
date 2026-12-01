@@ -128,6 +128,47 @@ function expectToolCycle(result: Trajectory) {
   expect(result.messages.map((message) => message.role)).toEqual(["user", "assistant", "user", "assistant"]);
 }
 
+describe("--output-schema CLI", () => {
+  it.each([
+    ["run", "Inspect", "--output-schema", "{}"],
+    ["run", "Inspect", "--output-schema={}"],
+    ["--output-schema", "@missing-schema.json"],
+    ["--output-schema="],
+    ["run", "Inspect", "--output-schema", "not-json"],
+  ])("rejects schema outside print mode before startup: %j", async (...args) => {
+    await invoke(args);
+    expect(process.exit).toHaveBeenCalledWith(1);
+    expect(stderr()).toMatch(/--output-schema.*--print.*-P/i);
+    expect(loadConfig).not.toHaveBeenCalled();
+    expect(createProvider).not.toHaveBeenCalled();
+    expect(render).not.toHaveBeenCalled();
+  });
+
+  it.each(["--help", "-h", "--version", "-v"])("preserves %s with a schema flag", async (flag) => {
+    await invoke(["--output-schema={}", flag]);
+    expect(process.exit).toHaveBeenCalledWith(0);
+    expect(createProvider).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["--output-schema", JSON.stringify(schema), "-P", "Inspect"],
+    ["--print", "Inspect", `--output-schema=${JSON.stringify(schema)}`],
+  ])("validates output in print mode: %j", async (...args) => {
+    provider.stream.mockImplementation(() => (async function* () { yield* text('{"ok":true}'); })());
+    await invoke(args);
+    expect(process.exit).toHaveBeenCalledWith(0);
+    expect(stdout()).toBe('{"ok":true}\n');
+    expect(provider.stream).toHaveBeenCalledTimes(1);
+  });
+
+  it("still rejects invalid schemas in print mode", async () => {
+    await invoke(["--output-schema", "not-json", "-P", "Inspect"]);
+    expect(process.exit).toHaveBeenCalledWith(1);
+    expect(stderr()).toMatch(/Invalid JSON in inline schema/);
+    expect(createProvider).not.toHaveBeenCalled();
+  });
+});
+
 describe("--trajectory CLI", () => {
   it.each(["-P", "--print", "run"])("parses and forwards both path forms through %s main", async (mode) => {
     for (const flag of [["--trajectory", trajectoryPath], [`--trajectory=${trajectoryPath}`]]) {

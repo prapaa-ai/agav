@@ -1,5 +1,5 @@
 import { readdir, readFile, stat } from "node:fs/promises";
-import { join, relative, extname, resolve } from "node:path";
+import { join, relative, extname, resolve, sep } from "node:path";
 import type { ToolDefinition, ToolResult } from "./types.js";
 
 const SKIP_DIRS = new Set([
@@ -109,11 +109,11 @@ async function walkDir(
   }
 }
 
-function formatTree(files: FileSymbols[]): string {
+export function formatTree(files: FileSymbols[], pathSep: string = sep): string {
   const tree = new Map<string, FileSymbols[]>();
 
   for (const file of files) {
-    const parts = file.path.split("/");
+    const parts = file.path.split(pathSep);
     const dir = parts.length > 1 ? parts.slice(0, -1).join("/") : ".";
     if (!tree.has(dir)) tree.set(dir, []);
     tree.get(dir)!.push(file);
@@ -124,7 +124,8 @@ function formatTree(files: FileSymbols[]): string {
   for (const [dir, dirFiles] of tree) {
     lines.push(`${dir}/`);
     for (const file of dirFiles) {
-      const fileName = file.path.split("/").pop()!;
+      const parts = file.path.split(pathSep);
+      const fileName = parts[parts.length - 1]!;
       if (file.symbols.length > 0) {
         lines.push(`  ${fileName} — ${file.symbols.join(", ")}`);
       } else {

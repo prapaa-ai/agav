@@ -101,7 +101,7 @@ You choose the brain. Use Anthropic, OpenAI, OpenRouter, NVIDIA NIM, Gemini, Ver
 
 You control the data and actions. API keys are encrypted, local-first operation is supported, tools have per-action permissions, and commands can run in a sandbox on macOS and Linux.
 
-You can verify the work. Agav creates and tracks plans, keeps sessions resumable, supports human approval for destructive actions, and provides non-interactive agav run for CI with optional JSON Schema output.
+You can verify the work. Agav creates and tracks plans, keeps sessions resumable, supports human approval for destructive actions, and provides non-interactive modes for CI, with optional JSON Schema output in print mode.
 
 ## Benchmarks and cost evidence
 
@@ -112,7 +112,7 @@ You can verify the work. Agav creates and tracks plans, keeps sessions resumable
 ## Highlights
 
 * **Providers** — switch mid-session with `/model`. Fast `/fast` and deep `/deep` shortcuts.
-* **Non-interactive mode** — `agav run` and `agav --print` with per-tool permissions and optional JSON Schema output.
+* **Non-interactive mode** — `agav run` and `agav --print` with per-tool permissions; print mode supports optional JSON Schema output.
 * **Sessions that survive** — resume, branch, name, search and export. `/compact` reclaims context without losing plans, and `/permission` switches between ask, auto-accept, and deny-writes mid-session and sticks on resume.
 * **Skills & Agents** — reusable instruction bundles and installable service agents from a marketplace. Delegate scoped work to fresh-context subagents.
 * **Memory** — cross-session memories per project: user preferences, feedback, project decisions, references.

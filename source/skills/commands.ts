@@ -164,6 +164,7 @@ export const skillsCommand: SlashCommand = {
       const lines = [
         `Name: ${skill.name}`,
         `Description: ${skill.description}`,
+        `Status: ${skill.disabled ? "disabled" : "enabled"}`,
         `Version: ${fm.version ?? "unversioned"}`,
         `Invocation: ${fm.invocation ?? "both"}`,
         `Origin: ${skill.origin}${skill.overriddenOrigin ? ` (overrides ${skill.overriddenOrigin})` : ""}`,

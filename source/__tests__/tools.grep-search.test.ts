@@ -334,6 +334,17 @@ for (const backend of ["native", "fallback"] as const) {
       }
     });
 
+    it.each([
+      ["a single match", "needle  \t\n", ["needle  \t"]],
+      ["the last of several matches", "needle one \nneedle two\t \n", ["needle one ", "needle two\t "]],
+    ])("keeps trailing spaces and tabs on %s", async (_name, content, matches) => {
+      const target = await file("src/visible.ts", content);
+      expect(await grepSearchTool.execute({ pattern: "needle", path: target })).toEqual({
+        output: matches.map((text, i) => `${target}:${i + 1}:${text}`).join("\n"),
+        isError: false,
+      });
+    });
+
     it("skips all excluded directories recursively, including with a default root", async () => {
       const visible = await file("src/visible.ts");
       for (const excluded of excludedDirectories) {
