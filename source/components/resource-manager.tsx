@@ -52,6 +52,7 @@ export function ResourceManager({ adapter, onExit, actions = [], onBusyChange, h
   const [detail, setDetail] = useState<ResourceItem>();
   // What the y/n "delete" view will run; set by `d` or by an action that declares `confirm`.
   const [pendingConfirm, setPendingConfirm] = useState<{ label: string; text: string; run(): Promise<void | string>; doneLabel: string }>();
+  const confirmOrigin = useRef<{ view: "list" | "detail"; scrollOffset: number }>({ view: "list", scrollOffset: Number.POSITIVE_INFINITY });
   const [values, setValues] = useState<Record<string, string>>({});
   const [fieldIndex, setFieldIndex] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -238,7 +239,7 @@ export function ResourceManager({ adapter, onExit, actions = [], onBusyChange, h
   const runListAction = (action: ResourceAction) => {
     if (busyRef.current) return;
     const target = action.listWide ? undefined : item;
-    if (action.confirm && (target || action.listWide)) { setDetail(target); setPendingConfirm(actionConfirmation(action, target)); setView("delete"); }
+    if (action.confirm && (target || action.listWide)) { confirmOrigin.current = { view: "list", scrollOffset }; setDetail(target); setPendingConfirm(actionConfirmation(action, target)); setView("delete"); }
     else void run(async () => {
       const result = await action.run(target);
       if (result && typeof result === "object" && mounted.current) {
@@ -261,7 +262,7 @@ export function ResourceManager({ adapter, onExit, actions = [], onBusyChange, h
     }
     if (busyRef.current) return;
     if (view === "delete") {
-      if (key.escape || input.toLowerCase() === "n") { setView("list"); return; }
+      if (key.escape || input.toLowerCase() === "n") { setScrollOffset(confirmOrigin.current.scrollOffset); setView(confirmOrigin.current.view); return; }
       if (input.toLowerCase() === "y" && pendingConfirm) void run(async () => {
         const result = await pendingConfirm.run();
         await reload();
@@ -293,10 +294,10 @@ export function ResourceManager({ adapter, onExit, actions = [], onBusyChange, h
       if (key.escape || input === "b") back();
       else if (key.upArrow) scroll.current?.scrollBy(1);
       else if (key.downArrow) scroll.current?.scrollBy(-1);
-      else if (input === "d" && detailCanRemove && detailTarget) { setPendingConfirm(removeConfirmation(detailTarget)); setView("delete"); }
+      else if (input === "d" && detailCanRemove && detailTarget) { confirmOrigin.current = { view: "detail", scrollOffset }; setPendingConfirm(removeConfirmation(detailTarget)); setView("delete"); }
       else {
         const action = detailActions.find((a) => a.key === input);
-        if (action && detailTarget && action.confirm) { setPendingConfirm(actionConfirmation(action, detailTarget)); setView("delete"); }
+        if (action && detailTarget && action.confirm) { confirmOrigin.current = { view: "detail", scrollOffset }; setPendingConfirm(actionConfirmation(action, detailTarget)); setView("delete"); }
         else if (action && detailTarget) void run(async () => {
           const result = await action.run(detailTarget);
           if (typeof result === "string" && mounted.current) {
@@ -319,7 +320,7 @@ export function ResourceManager({ adapter, onExit, actions = [], onBusyChange, h
     else if (input === "t" && canToggle) void run(async () => {
       await adapter.setEnabled!(item!.id, !item!.enabled); await reload(); setStatus(adapter.notice ?? "Updated.");
     });
-    else if (input === "d" && canRemove && item) { setDetail(item); setPendingConfirm(removeConfirmation(item)); setView("delete"); }
+    else if (input === "d" && canRemove && item) { confirmOrigin.current = { view: "list", scrollOffset }; setDetail(item); setPendingConfirm(removeConfirmation(item)); setView("delete"); }
     else if (input === "n" && adapter.create) { setValues({}); setFieldIndex(0); setView("create"); setStatus(""); }
     else if (input === "e" && adapter.update && item) { setDetail(item); setValues(item.values ?? {}); setFieldIndex(0); setView("edit"); setStatus(""); }
     else {

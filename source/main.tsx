@@ -720,6 +720,7 @@ export async function main() {
     $ agav update                  Update to the latest version
     $ agav agents [command]        Manage service agents
     $ agav skills [command]        Manage skills
+    $ agav sessions show <id-or-prefix>  Show saved session metadata
     $ agav sessions delete <id>    Delete a saved session (alias: rm)
     $ agav mcp auth <name>         Sign in to an OAuth-protected MCP server
     $ agav mcp logout <name>       Remove cached MCP OAuth credentials
@@ -851,7 +852,11 @@ export async function main() {
 
   // Foreground workflows need neither an LLM provider nor the interactive host.
   if (flags.workflows) {
-    const { runWorkflowsCli } = await import("./cli/workflows-cli.js");
+    const { isWorkflowHelp, runWorkflowsCli } = await import("./cli/workflows-cli.js");
+    if (isWorkflowHelp(flags._ as string[])) {
+      process.exitCode = await runWorkflowsCli(flags._ as string[]);
+      return;
+    }
     const config = await loadConfig();
     // Clamp to the org floor: `-y` must not loosen a managed permission policy.
     if (flags.autoAccept) config.permissionMode = clampPermissionMode("auto-accept", config.orgPermissionFloor);
