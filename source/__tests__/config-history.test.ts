@@ -6,6 +6,7 @@ import * as config from "../config/config.js";
 import { deleteSession, listSessions, loadSession, renameSession, saveSession, saveSessionRuntime } from "../config/history.js";
 import { ConversationState } from "../agent/conversation.js";
 import { branchCommand } from "../commands/branch.js";
+import { historyCommand } from "../commands/history.js";
 import { exportCommand } from "../commands/export.js";
 import type { CommandContext } from "../commands/types.js";
 import { loadResumableSession } from "../sessions/history.js";
@@ -25,6 +26,36 @@ afterEach(async () => { vi.restoreAllMocks(); await rm(root, { recursive: true, 
 const create = () => store.create({ cwd: root, model: "worker-model", provider: "anthropic", permissionMode: "ask", sandboxRequired: false, messages, tokenUsage: tokens });
 
 describe("history persistence", () => {
+  it("skips invalid saved records while preserving healthy legacy history", async () => {
+    const dir = join(root, "history");
+    await mkdir(dir, { recursive: true });
+    const older = { id: "older", title: "Older", model: "model", provider: "openai", messages, createdAt: "2024-01-01" };
+    const newer = { id: "newer", title: "Newer", model: "model", provider: "openai", messages: [], updatedAt: "2025-01-01" };
+    const legacy = { id: "legacy", title: "Legacy", model: "model", provider: "openai", messages: [] };
+    const invalid: unknown[] = [null, [], 1, "record", {}, { ...older, id: 1 }, { ...older, title: null },
+      { ...older, model: 1 }, { ...older, provider: [] }, { ...older, messages: {} },
+      { ...older, messages: [null] }, { ...older, messages: [{ role: "user", content: [null] }] },
+      { ...older, name: 1 }];
+    const entries = [older, newer, legacy, ...invalid];
+    for (const [index, entry] of entries.entries()) {
+      await writeFile(join(dir, `${index}.json`), JSON.stringify(entry));
+    }
+    await writeFile(join(dir, "bad.json"), "not json");
+
+    const listed = await listSessions();
+    expect(listed.filter(s => s.id !== "legacy").map(s => s.id)).toEqual(["newer", "older"]);
+    expect(listed).toContainEqual(legacy);
+    for (let index = 3; index < entries.length; index++) {
+      expect(await loadSession(String(index))).toBeNull();
+      expect(await readFile(join(dir, `${index}.json`), "utf8")).toBe(JSON.stringify(entries[index]));
+    }
+    expect(await loadSession("bad")).toBeNull();
+    expect(await readFile(join(dir, "bad.json"), "utf8")).toBe("not json");
+    expect(await historyCommand.execute("list", {} as CommandContext)).toMatchObject({
+      text: expect.stringContaining("Newer"),
+    });
+  });
+
   it("marks messages in the saved and active fork without changing the parent", async () => {
     const conversation = new ConversationState();
     conversation.addUserMessage("Parent question");
