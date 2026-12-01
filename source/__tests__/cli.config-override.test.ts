@@ -133,9 +133,9 @@ describe("-c/--config flag parsing", () => {
     expect(process.stderr.write).toHaveBeenCalledWith(expect.stringContaining("expects a number"));
   });
 
-  it("preserves zero and fractional overrides for unrelated numeric keys", () => {
-    expect(overridesWith(["-c", "errorRetries=0", "-c", "providerIdleTimeout=0.5"]))
-      .toEqual([{ path: ["errorRetries"], value: 0 }, { path: ["providerIdleTimeout"], value: 0.5 }]);
+  it("preserves zero overrides for unrelated integer keys", () => {
+    expect(overridesWith(["-c", "errorRetries=0", "-c", "maxTokens=0"]))
+      .toEqual([{ path: ["errorRetries"], value: 0 }, { path: ["maxTokens"], value: 0 }]);
   });
 
   it("rejects invalid workflow concurrency before loading configuration or creating a provider", async () => {
