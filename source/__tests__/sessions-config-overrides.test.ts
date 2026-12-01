@@ -23,8 +23,14 @@ beforeEach(async () => {
 	mocks.provider.mockImplementation(() => { throw new Error("provider captured"); });
 });
 afterEach(async () => { process.chdir(cwd); vi.unstubAllEnvs(); await rm(mocks.root, { recursive: true, force: true }); });
-async function setup(entries: string[], saved: Record<string, unknown> = {}, dedicated: Record<string, unknown> = {}) {
+async function setup(entries: string[], saved: Record<string, unknown> = {}, dedicated: Record<string, unknown> = {}, project?: Record<string, unknown>) {
 	await writeFile(join(mocks.root, ".agav", "config.json"), JSON.stringify({ provider: "anthropic", model: "mock", permissionMode: "ask", backgroundJobsEnabled: true, anthropicApiKey: "stored-account", ...saved }));
+	if (project) {
+		const projectRoot = join(mocks.root, "project");
+		await mkdir(join(projectRoot, ".agav"), { recursive: true });
+		await writeFile(join(projectRoot, ".agav", "config.json"), JSON.stringify(project));
+		process.chdir(projectRoot);
+	}
 	const configModule = await import("../config/config.js");
 	const { parseConfigOverride, applyConfigOverrides } = await import("../config/cli-overrides.js");
 	const parsed = entries.map(parseConfigOverride);
@@ -46,6 +52,10 @@ async function setup(entries: string[], saved: Record<string, unknown> = {}, ded
 	return { config, record, request, configModule, run: (await import("../sessions/runner.js")).runSessionRunner };
 }
 it.each([
+	{ entries: ["providerIdleTimeout=off"], saved: { providerIdleTimeout: 100 }, expected: { providerIdleTimeout: undefined } },
+	{ entries: ["providerIdleTimeout=disabled"], saved: { providerIdleTimeout: 100 }, expected: { providerIdleTimeout: undefined } },
+	{ entries: ["providerIdleTimeout=off"], saved: { providerIdleTimeout: 100 }, dedicated: { providerIdleTimeout: 300 }, expected: { providerIdleTimeout: 300 } },
+	{ entries: ["providerIdleTimeout=200"], saved: { providerIdleTimeout: 100 }, dedicated: { providerIdleTimeout: undefined }, expected: { providerIdleTimeout: undefined } },
 	{ entries: [], expected: { anthropicApiKey: "stored-account", backgroundJobsEnabled: true } },
 	{ entries: ["providerIdleTimeout=200"], dedicated: { providerIdleTimeout: undefined }, expected: { providerIdleTimeout: undefined } },
 	{ entries: ["openaiHeaders.x-session=secret-header"], saved: { openaiHeaders: { "x-stored": "retained" } }, expected: { openaiHeaders: { "x-session": "secret-header", "x-stored": "retained" } } },
@@ -66,6 +76,11 @@ it.each([
 	expect(JSON.stringify(request)).not.toContain("secret-header");
 	const { SessionRuntimeStore } = await import("../sessions/store.js");
 	expect(await readFile(join(new SessionRuntimeStore().directory(record.id), "runtime.json"), "utf8")).not.toContain("session-account");
+});
+it("clears global and project timeouts across the worker JSON transfer", async () => {
+	const { record, run } = await setup(["providerIdleTimeout=off"], { providerIdleTimeout: 100 }, {}, { providerIdleTimeout: 200 });
+	await expect(run(record.id, record.generation)).rejects.toThrow("provider captured");
+	expect(mocks.provider).toHaveBeenCalledWith(expect.objectContaining({ providerIdleTimeout: undefined }));
 });
 it.each([
 	{ saved: "allow", selected: "deny" },

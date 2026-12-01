@@ -375,6 +375,11 @@ export function parseArgs(argv: string[]) {
     i++;
   }
 
+  if (flags.outputSchema !== undefined && !flags.print && !flags.help && !flags.version) {
+    process.stderr.write("Error: --output-schema is only supported with --print (-P).\n");
+    process.exit(1);
+  }
+
   if (flags.trajectoryPath && !flags.run && !flags.print && !flags.help && !flags.version) {
     process.stderr.write("Error: --trajectory is only supported with run or --print (-P).\n");
     process.exit(1);
@@ -847,7 +852,11 @@ export async function main() {
 
   // Foreground workflows need neither an LLM provider nor the interactive host.
   if (flags.workflows) {
-    const { runWorkflowsCli } = await import("./cli/workflows-cli.js");
+    const { isWorkflowHelp, runWorkflowsCli } = await import("./cli/workflows-cli.js");
+    if (isWorkflowHelp(flags._ as string[])) {
+      process.exitCode = await runWorkflowsCli(flags._ as string[]);
+      return;
+    }
     const config = await loadConfig();
     // Clamp to the org floor: `-y` must not loosen a managed permission policy.
     if (flags.autoAccept) config.permissionMode = clampPermissionMode("auto-accept", config.orgPermissionFloor);
