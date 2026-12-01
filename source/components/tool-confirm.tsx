@@ -574,8 +574,9 @@ export default function ToolConfirm({ toolName, input, diffLines, mcpServerName,
     .filter(([k]) => k !== "old_string" && k !== "new_string" && k !== "content")
     .map(([k, v]) => {
       const formatted = terminalToolValue(k, v);
-      const val = formatted.length > 80 ? formatted.slice(0, 80) + "..." : formatted;
-      return { key: k, text: `  ${k}: ${k === "command" && shellCommand !== undefined ? visibleCommand(val) : val}` };
+      const truncated = formatted.length > 80;
+      const val = truncated ? formatted.slice(0, 80) + "..." : formatted;
+      return { key: k, text: `  ${k}: ${k === "command" && shellCommand !== undefined ? visibleCommand(val) : val}`, truncated };
     });
 
   // Show max 20 diff lines in preview
@@ -594,10 +595,10 @@ export default function ToolConfirm({ toolName, input, diffLines, mcpServerName,
       {summary && <Text dimColor>  {summary}</Text>}
       {shellCommand === undefined ? (
         details.length > 0 && <Text dimColor>{details.map(({ text }) => text).join("\n")}</Text>
-      ) : details.map(({ key, text }) => key !== "command" ? <Text key={key} dimColor>{text}</Text> : (
+      ) : details.map(({ key, text, truncated }) => key !== "command" ? <Text key={key} dimColor>{text}</Text> : (
         <React.Fragment key={key}>
             <HoverText dimColor onClick={clickCommand}>{commandExpanded ? "  command:" : text}</HoverText>
-            <Text dimColor>{commandExpanded ? "  [E] Collapse" : "  [E]xpand"}</Text>
+            {(commandExpanded || truncated) && <Text dimColor>{commandExpanded ? "  [E] Collapse" : "  [E]xpand"}</Text>}
           {commandExpanded && (
             <>
               <ScrollBox height={Math.min(commandRows, maxDetailRows)} controls={detailScroll} scrollOffset={detailOffset} onScrollChange={updateDetailOffset}>

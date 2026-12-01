@@ -118,6 +118,24 @@ describe("ToolConfirm shell commands", () => {
     } finally { ui.instance.unmount(); }
   });
 
+  it.each(["run_command", "skill_shell_block"])("only hints when the %s compact preview is truncated", async (toolName) => {
+    for (const command of ["npm test", "npm test\nnpm run build", "x".repeat(80)]) {
+      const ui = await mount({ toolName, input: { command } });
+      try {
+        expect(ui.getFrame()).not.toContain("[E]xpand");
+        await renderAfterInput(ui.instance, () => { ui.stdin.emit("data", "e"); });
+        expect(ui.getFrame()).toContain("[E] Collapse");
+        await clickRow(ui, "command:");
+        expect(ui.getFrame()).not.toContain("[E]xpand");
+        expect(ui.getFrame()).not.toContain("[E] Collapse");
+        expect(ui.onConfirm).not.toHaveBeenCalled();
+      } finally { ui.instance.unmount(); }
+    }
+    const ui = await mount({ toolName, input: { command: "x".repeat(81) } });
+    try { expect(ui.getFrame()).toContain("[E]xpand"); }
+    finally { ui.instance.unmount(); }
+  });
+
   it.each(["run_command", "skill_shell_block"])("toggles %s preview with E without deciding, even with conflicting bindings", async (toolName) => {
     const command = `BEGIN_${"x".repeat(90)}_END`;
     const ui = await mount({ toolName, input: { command }, keybindings: { ...DEFAULT_KEYBINDINGS, detachSession: ["e"], submit: ["e"], cancel: ["e"] } }, { columns: 160 });
@@ -180,7 +198,7 @@ describe("ToolConfirm shell commands", () => {
   });
 
   it("ignores modified, repeated and released E, and leaves other tools unchanged", async () => {
-    const ui = await mount({ toolName: "run_command", input: { command: "echo hello" }, keybindings: { ...DEFAULT_KEYBINDINGS, submit: ["e"] } });
+    const ui = await mount({ toolName: "run_command", input: { command: "x".repeat(81) }, keybindings: { ...DEFAULT_KEYBINDINGS, submit: ["e"] } });
     try {
       for (const key of ["\x1b[101;5u", "\x1b[101;1:2u", "\x1b[101;1:3u"]) {
         await renderAfterInput(ui.instance, () => { ui.stdin.emit("data", key); });
