@@ -219,7 +219,6 @@ describe("durable delegated token accounting", () => {
 		const childFinish = gate();
 		const skillUsage = gate();
 		const parentFinish = gate();
-		const parentStarted = gate();
 		let parentTurn = 0;
 		const entered = new Set<Kind>();
 		const provider: LLMProvider = { name: "mock", async *stream(params): AsyncGenerator<StreamEvent> {
@@ -237,7 +236,6 @@ describe("durable delegated token accounting", () => {
 				for (const child of kinds) yield* toolEvents(child);
 				yield { type: "message_end", stopReason: "tool_calls" };
 			} else {
-				parentStarted.release();
 				await waitForGate(parentFinish.promise, params.signal);
 				yield { type: "usage", ...parentLast };
 				yield { type: "text_delta", text: "both done" };
@@ -251,8 +249,7 @@ describe("durable delegated token accounting", () => {
 		await expectLive(record.id, sum(parentFirst, childFirst, otherChild));
 		expect(parentTurn).toBe(1);
 		childFinish.release();
-		await parentStarted.promise;
-		expect(parentTurn).toBe(2);
+		await vi.waitFor(() => expect(parentTurn).toBe(2));
 		await expectLive(record.id, sum(parentFirst, childFirst, otherChild));
 		parentFinish.release();
 		await expectFinal(handle, sum(parentFirst, childFirst, otherChild, parentLast));

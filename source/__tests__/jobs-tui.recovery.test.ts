@@ -230,4 +230,4 @@ it("deletes only finished jobs and inactive schedules across both tabs after one
     expect(await shared.engine!.listRuns("paused")).toEqual([]);
     expect(await c.repositories.jobs.get(interrupted)).toBeUndefined();
   } finally { ui.close(); }
-}, 15000);
+});

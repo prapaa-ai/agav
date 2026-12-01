@@ -210,7 +210,7 @@ describe("worker-to-UI delegated progress", () => {
 			await vi.waitFor(() => expect(resumed.agent().isLoading).toBe(false), { timeout: 2000 });
 			expect(resumed.agent().tokenUsage).toEqual(sum(parentFirst, childFirst, parentLast));
 		} finally { resumed.instance.unmount(); }
-	}, 15000);
+	});
 
 	it.each(["finish", "error", "cancel"] as const)("preserves concurrent subagent/skill rows through %s and never resurrects settled rows", async outcome => {
 		const usageGates = [gate(), gate(), gate()];
@@ -306,6 +306,6 @@ describe("worker-to-UI delegated progress", () => {
 			expect(ui.agent().subagentStates).toEqual([]);
 			expect(await new SessionRuntimeStore().read(record.id)).toMatchObject({ subagentStates: [], tokenUsage: total });
 		} finally { ui.instance.unmount(); }
-	}, 15000);
+	});
 
 });
