@@ -14,7 +14,10 @@ vi.mock("../config/config.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../config/config.js")>(),
   loadConfig: vi.fn(),
 }));
-vi.mock("../cli/workflows-cli.js", () => ({ runWorkflowsCli: vi.fn(async () => 0) }));
+vi.mock("../cli/workflows-cli.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../cli/workflows-cli.js")>(),
+  runWorkflowsCli: vi.fn(async () => 0),
+}));
 vi.mock("../sessions/history.js", () => ({
   listResumableSessions: (...args: Parameters<typeof listSessions>) => listSessions(...args),
   loadResumableSession: (...args: Parameters<typeof loadSession>) => loadSession(...args),
@@ -423,6 +426,13 @@ describe("-c/--config production CLI behavior", () => {
 });
 
 describe("sandbox network CLI policy", () => {
+  it.each(["--help", "-h"])("dispatches workflow subcommand %s before loading config", async flag => {
+    const { runWorkflowsCli } = await import("../cli/workflows-cli.js");
+    process.argv = ["node", "agav", "workflows", "status", flag];
+    await main();
+    expect(loadConfig).not.toHaveBeenCalled();
+    expect(runWorkflowsCli).toHaveBeenCalledWith(["status", flag]);
+  });
   it.each([
     ["--sandbox-network=deny", "deny"], ["--sandbox-network=allow", "allow"],
     ["--sandbox-no-network", "deny"], ["--sandbox-allow-network", "allow"],
