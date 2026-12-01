@@ -168,6 +168,7 @@ agav skills add <url|path>             # Install from a URL or local path
 agav skills remove <name>             # Uninstall a global skill
 agav skills disable <name>            # Disable a skill (bundled skills included)
 agav skills enable <name>             # Re-enable a disabled skill
+agav skills info <name>               # Show a skill's details, disabled skills included
 agav skills clear                     # Remove all user-installed skills
 ```
 

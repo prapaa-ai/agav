@@ -8,8 +8,10 @@ vi.mock("../config/config.js", () => ({
   getAgavDir: () => agavDir,
 }));
 
+import type { CommandContext } from "../commands/types.js";
 import { runSkillsCommand } from "../cli/skills-cli.js";
 import { BUNDLED_SKILL_FILES } from "../skills/bundled-manifest.js";
+import { skillsCommand } from "../skills/commands.js";
 
 function captureConsole() {
   const out: string[] = [];
@@ -141,6 +143,40 @@ describe("cli/skills-cli", () => {
     expect(code).toBe(1);
     expect(err).toContain("bundled skill and can't be removed");
     expect(err).toContain(`agav skills disable ${target}`);
+  });
+
+  it("info prints the /skills info text for a disabled skill and leaves it disabled", async () => {
+    const cap = captureConsole();
+    const code = await runSkillsCommand("info", [target]);
+    const output = cap.out();
+    cap.restore();
+
+    expect(code).toBe(0);
+    expect(output).toContain("Status: disabled");
+    const slash = await skillsCommand.execute(`info ${target}`, {} as CommandContext);
+    expect(slash.type === "message" && slash.text).toBe(output.trim());
+    // A read-only command: no registry entry is written for the skill.
+    await expect(readFile(join(agavDir, "skills", "registry.json"), "utf-8")).rejects.toThrow();
+  });
+
+  it("info errors on an unknown skill", async () => {
+    const cap = captureConsole();
+    const code = await runSkillsCommand("info", ["definitely-not-a-real-skill"]);
+    const err = cap.err();
+    cap.restore();
+
+    expect(code).toBe(1);
+    expect(err).toContain(`Skill "definitely-not-a-real-skill" not found.`);
+  });
+
+  it("info without a name prints usage and fails", async () => {
+    const cap = captureConsole();
+    const code = await runSkillsCommand("info", []);
+    const err = cap.err();
+    cap.restore();
+
+    expect(code).toBe(1);
+    expect(err).toContain("Usage: agav skills info <name>");
   });
 
   it("unknown command fails with guidance", async () => {
