@@ -24,16 +24,40 @@ export async function pushUndo(path: string, tool: string): Promise<void> {
 }
 
 export async function performUndo(): Promise<{ path: string; tool: string; deleted?: boolean } | null> {
-  const entry = undoStack.pop();
+  return performUndoAt(undoStack.length - 1);
+}
+
+/**
+ * Revert exactly the entry at `index` (0 = oldest) and remove only that
+ * entry from the stack after the filesystem operation succeeds, leaving
+ * newer entries untouched. Returns null when the index is out of range,
+ * without mutating any file.
+ */
+export async function performUndoAt(index: number): Promise<{ path: string; tool: string; deleted?: boolean } | null> {
+  if (!Number.isInteger(index) || index < 0 || index >= undoStack.length) return null;
+  const entry = undoStack[index];
   if (!entry) return null;
 
+  let result: { path: string; tool: string; deleted?: boolean };
   if (entry.content === null) {
-    try { await unlink(entry.path); } catch {}
-    return { path: entry.path, tool: entry.tool, deleted: true };
+    try {
+      await unlink(entry.path);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+        throw err;
+      }
+    }
+    result = { path: entry.path, tool: entry.tool, deleted: true };
+  } else {
+    await writeFile(entry.path, entry.content, "utf-8");
+    result = { path: entry.path, tool: entry.tool };
   }
 
-  await writeFile(entry.path, entry.content, "utf-8");
-  return { path: entry.path, tool: entry.tool };
+  const currentIndex = undoStack.indexOf(entry);
+  if (currentIndex !== -1) {
+    undoStack.splice(currentIndex, 1);
+  }
+  return result;
 }
 
 export function getUndoStack(): Array<{ path: string; tool: string; timestamp: number }> {

@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -53,6 +53,65 @@ describe("commands/undo", () => {
     return file;
   }
 
+  /** Three tracked files; list numbers are 1 = newest, 3 = oldest. */
+  async function threeTrackedFiles(): Promise<string[]> {
+    const dir = await tempDir("agav-undo-command-");
+    const files: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const file = join(dir, `note-${i}.txt`);
+      await writeFile(file, `before-${i}`, "utf8");
+      await pushUndo(file, "file-write");
+      await writeFile(file, `after-${i}`, "utf8");
+      files.push(file);
+    }
+    return files;
+  }
+
+  it("reverts only the selected entry and keeps newer changes", async () => {
+    const [first, second, third] = await threeTrackedFiles();
+
+    // Entry 3 is the oldest file; reverting it must leave the two newer ones alone.
+    const text = textOf(await undoCommand.execute("3", context));
+
+    expect(text).toContain("Reverted file-write");
+    expect(text).toContain(first!);
+    await expect(readFile(first!, "utf8")).resolves.toBe("before-0");
+    await expect(readFile(second!, "utf8")).resolves.toBe("after-1");
+    await expect(readFile(third!, "utf8")).resolves.toBe("after-2");
+    expect(getUndoStack()).toHaveLength(2);
+    // The survivors renumber from the newest: the former #1 is still #1.
+    expect(textOf(await undoCommand.execute("list", context))).toContain("1. file-write");
+  });
+
+  it("reverts the newest entry when its list number is given", async () => {
+    const [first, second, third] = await threeTrackedFiles();
+
+    // Entry 1 is the newest file.
+    const text = textOf(await undoCommand.execute("1", context));
+
+    expect(text).toContain("Reverted file-write");
+    expect(text).toContain(third!);
+    await expect(readFile(first!, "utf8")).resolves.toBe("after-0");
+    await expect(readFile(second!, "utf8")).resolves.toBe("after-1");
+    await expect(readFile(third!, "utf8")).resolves.toBe("before-2");
+    expect(getUndoStack()).toHaveLength(2);
+  });
+
+  it("rejects zero, out-of-range, fractional, negative, and malformed numbers without mutating", async () => {
+    const files = await threeTrackedFiles();
+
+    for (const bad of ["0", "4", "1.5", "-1", "2x", "+2"]) {
+      const text = textOf(await undoCommand.execute(bad, context));
+      expect(text, `args=${bad}`).toContain("Invalid undo entry");
+      expect(text, `args=${bad}`).toContain("/undo list");
+    }
+
+    expect(getUndoStack()).toHaveLength(3);
+    for (let i = 0; i < 3; i++) {
+      await expect(readFile(files[i]!, "utf8")).resolves.toBe(`after-${i}`);
+    }
+  });
+
   it("rejects an argument it does not know instead of reverting", async () => {
     const file = await trackedFile();
 
@@ -99,5 +158,28 @@ describe("commands/undo", () => {
 
   it("advertises list in its usage", () => {
     expect(undoCommand.usage).toContain("/undo list");
+    expect(undoCommand.usage).toContain("/undo <n>");
+  });
+
+  it("reports a filesystem failure without dropping the entry so retry succeeds", async () => {
+    const dir = await tempDir("agav-undo-cmd-fail-");
+    const target = join(dir, "created-path");
+    await pushUndo(target, "write_file");
+    await mkdir(target);
+
+    const bareFailure = textOf(await undoCommand.execute("", context));
+    expect(bareFailure).toContain("Undo failed:");
+    expect(getUndoStack()).toHaveLength(1);
+
+    const indexedFailure = textOf(await undoCommand.execute("1", context));
+    expect(indexedFailure).toContain("Undo failed:");
+    expect(getUndoStack()).toHaveLength(1);
+
+    await rm(target, { recursive: true, force: true });
+    await writeFile(target, "created", "utf8");
+
+    const retry = textOf(await undoCommand.execute("", context));
+    expect(retry).toContain("Reverted write_file");
+    expect(hasUndo()).toBe(false);
   });
 });

@@ -14,8 +14,8 @@ function run(args: string[]): Promise<{ stdout: string; stderr: string; exitCode
 }
 
 /** Validate that the gh CLI is installed and already authenticated. */
-async function checkGh(): Promise<string | null> {
-  const { exitCode, stderr } = await run(["auth", "status"]);
+async function checkGh(host?: string): Promise<string | null> {
+  const { exitCode, stderr } = await run(host ? ["auth", "status", "--hostname", host] : ["auth", "status"]);
   if (exitCode !== 0) {
     return stderr.includes("not logged")
       ? "GitHub CLI is not authenticated. Run: gh auth login"
@@ -40,6 +40,10 @@ export const githubTool: ToolDefinition = {
           enum: ["create_pr", "view_pr", "list_prs", "create_issue", "view_issue", "list_issues", "comment_issue", "comment_pr"],
           description: "The GitHub operation to perform.",
         },
+        repo: {
+          type: "string",
+          description: "Target OWNER/REPO or HOST/OWNER/REPO. Omit to use gh repository discovery.",
+        },
         title: {
           type: "string",
           description: "Title for the PR or issue (required for create operations).",
@@ -56,20 +60,46 @@ export const githubTool: ToolDefinition = {
           type: "number",
           description: "PR or issue number (required for view and comment operations).",
         },
+        state: {
+          type: "string",
+          enum: ["open", "closed", "merged", "all"],
+          description: "Filter state for list_prs (open, closed, merged, all) and list_issues (open, closed, all). Defaults to open.",
+        },
       },
       required: ["operation"],
     },
   },
 
   async execute(input: Record<string, unknown>): Promise<ToolResult> {
-    const authErr = await checkGh();
+    const op = String(input.operation ?? "");
+    const state = input.state;
+    if (state !== undefined) {
+      if (op !== "list_prs" && op !== "list_issues") {
+        return { output: `state filter is only supported for list_prs and list_issues, not ${op}.`, isError: true };
+      }
+      const allowedStates = op === "list_prs"
+        ? ["open", "closed", "merged", "all"]
+        : ["open", "closed", "all"];
+      if (typeof state !== "string" || !allowedStates.includes(state)) {
+        return { output: `Invalid state for ${op}: expected ${allowedStates.join(", ")}.`, isError: true };
+      }
+    }
+    const repo = input.repo;
+    const repoMatch = typeof repo === "string"
+      ? /^(?:([a-z0-9]+(?:[.-][a-z0-9]+)*)\/)?[a-z0-9]+(?:-[a-z0-9]+)*\/(?!\.{1,2}$)[a-z0-9_.-]+$/i.exec(repo)
+      : null;
+    if (repo !== undefined && !repoMatch) {
+      return { output: "Invalid repo: expected OWNER/REPO or HOST/OWNER/REPO.", isError: true };
+    }
+    const runInRepo = (args: string[]) => run(typeof repo === "string" ? [...args, "--repo", repo] : args);
+    const authErr = await checkGh(repoMatch?.[1]);
     if (authErr) return { output: authErr, isError: true };
 
-    const op = String(input.operation ?? "");
     const title = String(input.title ?? "");
     const body = String(input.body ?? "");
     const base = String(input.base ?? "");
-    const number = input.number ? String(input.number) : "";
+    const number = input.number;
+    const positiveNumber = typeof number === "number" && Number.isSafeInteger(number) && number > 0;
 
     switch (op) {
       case "create_pr": {
@@ -77,7 +107,7 @@ export const githubTool: ToolDefinition = {
         const args = ["pr", "create", "--title", title];
         if (body) args.push("--body", body);
         if (base) args.push("--base", base);
-        const result = await run(args);
+        const result = await runInRepo(args);
         return {
           output: result.stdout || result.stderr,
           isError: result.exitCode !== 0,
@@ -85,8 +115,8 @@ export const githubTool: ToolDefinition = {
       }
 
       case "view_pr": {
-        if (!number) return { output: "PR number is required.", isError: true };
-        const result = await run(["pr", "view", number]);
+        if (!positiveNumber) return { output: "A positive integer PR number is required.", isError: true };
+        const result = await runInRepo(["pr", "view", String(number)]);
         return {
           output: result.stdout || result.stderr,
           isError: result.exitCode !== 0,
@@ -94,9 +124,11 @@ export const githubTool: ToolDefinition = {
       }
 
       case "list_prs": {
-        const result = await run(["pr", "list"]);
+        const args = typeof state === "string" ? ["pr", "list", "--state", state] : ["pr", "list"];
+        const emptyMsg = state === "all" ? "No PRs found." : `No ${typeof state === "string" ? state : "open"} PRs.`;
+        const result = await runInRepo(args);
         return {
-          output: result.stdout || result.stderr || "No open PRs.",
+          output: result.stdout || result.stderr || emptyMsg,
           isError: result.exitCode !== 0,
         };
       }
@@ -105,7 +137,7 @@ export const githubTool: ToolDefinition = {
         if (!title) return { output: "Title is required for creating an issue.", isError: true };
         const args = ["issue", "create", "--title", title];
         if (body) args.push("--body", body);
-        const result = await run(args);
+        const result = await runInRepo(args);
         return {
           output: result.stdout || result.stderr,
           isError: result.exitCode !== 0,
@@ -113,8 +145,8 @@ export const githubTool: ToolDefinition = {
       }
 
       case "view_issue": {
-        if (!number) return { output: "Issue number is required.", isError: true };
-        const result = await run(["issue", "view", number]);
+        if (!positiveNumber) return { output: "A positive integer issue number is required.", isError: true };
+        const result = await runInRepo(["issue", "view", String(number)]);
         return {
           output: result.stdout || result.stderr,
           isError: result.exitCode !== 0,
@@ -122,9 +154,11 @@ export const githubTool: ToolDefinition = {
       }
 
       case "list_issues": {
-        const result = await run(["issue", "list"]);
+        const args = typeof state === "string" ? ["issue", "list", "--state", state] : ["issue", "list"];
+        const emptyMsg = state === "all" ? "No issues found." : `No ${typeof state === "string" ? state : "open"} issues.`;
+        const result = await runInRepo(args);
         return {
-          output: result.stdout || result.stderr || "No open issues.",
+          output: result.stdout || result.stderr || emptyMsg,
           isError: result.exitCode !== 0,
         };
       }
@@ -137,7 +171,7 @@ export const githubTool: ToolDefinition = {
         }
         if (!body.trim()) return { output: "Comment body is required.", isError: true };
         const kind = op === "comment_pr" ? "pr" : "issue";
-        const result = await run([kind, "comment", String(target), "--body", body]);
+        const result = await runInRepo([kind, "comment", String(target), "--body", body]);
         return {
           output: result.stdout || result.stderr,
           isError: result.exitCode !== 0,

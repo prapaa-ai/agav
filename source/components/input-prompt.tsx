@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from "react";
 import stringWidth from "string-width";
 import { Box, Text, useInput, useStdin, useStdout, type DOMElement, type MouseEventData } from "../ink/index.js";
+import { pointerSelect, usePointerMotion } from "./hover-text.js";
 import { KeybindingResolver, PROMPT_ACTIONS, formatKeybinding, formatUsableKeybinding, normalizeKeyEvent, type Keybindings } from "../config/keybindings.js";
 import { loadPromptHistory, savePromptHistory } from "../config/prompt-history.js";
 import { writeClipboard } from "../ink/termio/clipboard.js";
@@ -27,7 +28,7 @@ interface Props {
   onPaste?: (text: string, insertLabel: (label: string) => void) => void;
   /** Whether App is tracking a compact paste eligible for immediate-repeat expansion. */
   canExpandPaste?: boolean;
-  onRemoveAttachment?: () => void;
+  onRemoveAttachment?: (id?: number) => void;
   onClearAttachments?: () => void;
   /** Replace externally owned text without reporting it as a user edit. */
   onRegisterReplace?: (replace: (text: string, preserveCursor?: boolean) => void) => void;
@@ -89,13 +90,32 @@ interface FileSuggestion {
 }
 
 /** Finds the current @file token being edited, if any. */
-function getActiveFileToken(value: string, cursorPos: number): ActiveFileToken | null {
+export function getActiveFileToken(value: string, cursorPos: number): ActiveFileToken | null {
   const before = value.slice(0, cursorPos);
   const match = before.match(/(^|[\s([{])@(?:(?:"([^"]*))|([^\s)\]}>,;]*))$/);
   if (!match || match[0].includes("@@")) return null;
   const prefixLength = (match[1] ?? "").length;
   const start = before.length - match[0].length + prefixLength;
-  return { start, end: cursorPos, query: match[2] ?? match[3] ?? "", quoted: match[2] !== undefined };
+  const after = value.slice(cursorPos);
+  const openingQuoteAfterCursor = match[2] === undefined && match[3] === "" && after.startsWith("\"");
+  const quoted = match[2] !== undefined || openingQuoteAfterCursor;
+
+  let end = cursorPos;
+  if (quoted) {
+    const scanStart = openingQuoteAfterCursor ? 1 : 0;
+    const closeQuote = after.slice(scanStart).search(/["\r\n]/);
+    if (closeQuote >= 0 && after[scanStart + closeQuote] === "\"") {
+      end = cursorPos + scanStart + closeQuote + 1;
+    } else {
+      const tail = after.slice(scanStart).match(/^[^\s)\]}>,;]*/)?.[0] ?? "";
+      end = cursorPos + scanStart + tail.length;
+    }
+  } else {
+    const tail = after.match(/^[^\s)\]}>,;]*/)?.[0] ?? "";
+    end = cursorPos + tail.length;
+  }
+
+  return { start, end, query: match[2] ?? match[3] ?? "", quoted };
 }
 
 /**
@@ -125,6 +145,7 @@ export function isEscapeResidue(input: string): boolean {
  * actually built.
  */
 const ATTACHMENT_BEFORE_CURSOR_RE = new RegExp(ATTACHMENT_TILE_RE.source + " ?$");
+const ATTACHMENT_AFTER_CURSOR_RE = new RegExp("^" + ATTACHMENT_TILE_RE.source + " ?");
 
 
 /**
@@ -573,17 +594,41 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
     : [];
   const hasAgentArgSuggestions = matchingAgentArgs.length > 0;
 
+  usePointerMotion(!readOnly && !disabled && (hasCommandSuggestions || hasAgentArgSuggestions || hasFileSuggestions));
+
+  const completeSuggestionText = (completed: string) => {
+    clearSelection();
+    applyEdit(completed, completed.length);
+    setSelectedSuggestion(0);
+  };
+
+  const clickSuggestion = (complete: () => void) => readOnly || disabled
+    ? undefined
+    : (event: MouseEventData) => {
+        event.stopPropagation?.();
+        // A keypress can change the live buffer before these rows re-render.
+        // In particular, don't replace an @ token using stale caret offsets.
+        if (liveRef.current.value !== text || liveRef.current.cursor !== cursorPos) return;
+        complete();
+      };
+
   /** Applies the selected file suggestion to the current token. */
   const completeFileSuggestion = (selected: FileSuggestion, token: ActiveFileToken) => {
     const completedPath = `${selected.path}${selected.isDirectory ? "/" : ""}`;
     const needsQuotes = completedPath.includes(" ");
+    const buf = liveRef.current.value;
+    const hadClosingQuote = token.quoted && buf[token.end - 1] === "\"";
+    const keepClosingQuote = selected.isDirectory && needsQuotes && hadClosingQuote;
     const mention = needsQuotes
-      ? `@"${completedPath}${selected.isDirectory ? "" : "\""}`
+      ? `@"${completedPath}${!selected.isDirectory || keepClosingQuote ? "\"" : ""}`
       : `@${completedPath}`;
     const suffix = selected.isDirectory ? "" : " ";
-    const buf = liveRef.current.value;
     const nextValue = buf.slice(0, token.start) + mention + suffix + buf.slice(token.end);
-    applyEdit(nextValue, token.start + mention.length + suffix.length);
+    const nextCursor = keepClosingQuote
+      ? token.start + mention.length - 1
+      : token.start + mention.length + suffix.length;
+    clearSelection();
+    applyEdit(nextValue, nextCursor);
     setSelectedSuggestion(0);
   };
 
@@ -726,18 +771,14 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
         if (key.tab) {
           const selected = matchingAgentArgs[selectedSuggestion];
           if (selected) {
-            const completed = `/agent ${selected.name} `;
-            applyEdit(completed, completed.length);
-            setSelectedSuggestion(0);
+            completeSuggestionText(`/agent ${selected.name} `);
           }
           return;
         }
         if (match.action === "submit") {
           const selected = matchingAgentArgs[selectedSuggestion];
           if (selected && selected.name.toLowerCase() !== agentArgPartial) {
-            const completed = `/agent ${selected.name} `;
-            applyEdit(completed, completed.length);
-            setSelectedSuggestion(0);
+            completeSuggestionText(`/agent ${selected.name} `);
             return;
           }
         }
@@ -774,9 +815,7 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
               setSelectedSuggestion(0);
               onSubmit(`/${selected.name}`);
             } else {
-              const completed = `/${selected.name} `;
-              applyEdit(completed, completed.length);
-              setSelectedSuggestion(0);
+              completeSuggestionText(`/${selected.name} `);
             }
           }
           return;
@@ -789,9 +828,7 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
             return;
           }
           if (selected && partial !== selected.name) {
-            const completed = `/${selected.name} `;
-            applyEdit(completed, completed.length);
-            setSelectedSuggestion(0);
+            completeSuggestionText(`/${selected.name} `);
             return;
           }
         }
@@ -925,7 +962,7 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
           if (labelMatch && onRemoveAttachment) {
             const labelStart = cursorPos - labelMatch[0].length;
             applyEdit(value.slice(0, labelStart) + value.slice(cursorPos), labelStart);
-            onRemoveAttachment();
+            onRemoveAttachment(Number(labelMatch[1]));
           } else {
             const prev = prevGraphemeOffset(value, cursorPos);
             applyEdit(value.slice(0, prev) + value.slice(cursorPos), prev);
@@ -941,8 +978,15 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
           return;
         }
         if (cursorPos < value.length) {
-          const next = nextGraphemeOffset(value, cursorPos);
-          applyEdit(value.slice(0, cursorPos) + value.slice(next), cursorPos);
+          const textAfter = value.slice(cursorPos);
+          const labelMatch = textAfter.match(ATTACHMENT_AFTER_CURSOR_RE);
+          if (labelMatch && onRemoveAttachment) {
+            applyEdit(value.slice(0, cursorPos) + value.slice(cursorPos + labelMatch[0].length), cursorPos);
+            onRemoveAttachment(Number(labelMatch[1]));
+          } else {
+            const next = nextGraphemeOffset(value, cursorPos);
+            applyEdit(value.slice(0, cursorPos) + value.slice(next), cursorPos);
+          }
           setSelectedSuggestion(0);
         }
         return;
@@ -1071,7 +1115,7 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
    * that crosses wrapped-line boundaries still resolves correctly.
    */
   const handleContainerMouseMove = (event: MouseEventData) => {
-    if (selAnchorRef.current === null) return;
+    if (event.button !== 0 || selAnchorRef.current === null) return;
     const offset = snapOutOfAttachment(liveRef.current.value, eventToOffsetAuto(event, wrappedLinesRef.current));
     draggingRef.current = true;
     selFocusRef.current = offset;
@@ -1223,7 +1267,8 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
               const selectedColor = isAgent ? "magenta" : "cyan";
               const displayDesc = isAgent ? cmd.description.replace("[agent] ", "") : cmd.description;
               return (
-                <Text key={cmd.name}>
+                // Mouse completion always inserts text, even for autoSubmit commands.
+                <Text key={cmd.name} onMouseMove={readOnly || disabled ? undefined : pointerSelect(() => setSelectedSuggestion(i))} onClick={clickSuggestion(() => completeSuggestionText(`/${cmd.name} `))}>
                   <Text dimColor={!isSelected}>{"  "}</Text>
                   <Text color={isSelected ? selectedColor : undefined} bold={isSelected} inverse={isSelected}>
                     {` /${cmd.name} `}
@@ -1245,7 +1290,7 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
           {matchingAgentArgs.map((agent, i) => {
             const isSelected = i === selectedSuggestion;
             return (
-              <Text key={agent.name}>
+              <Text key={agent.name} onMouseMove={readOnly || disabled ? undefined : pointerSelect(() => setSelectedSuggestion(i))} onClick={clickSuggestion(() => completeSuggestionText(`/agent ${agent.name} `))}>
                 <Text dimColor={!isSelected}>{"  "}</Text>
                 <Text color={isSelected ? "magenta" : undefined} bold={isSelected} inverse={isSelected}>
                   {` ${agent.name} `}
@@ -1256,12 +1301,12 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
           })}
         </Box>
       )}
-      {hasFileSuggestions && (
+      {hasFileSuggestions && activeFileToken && (
         <Box flexDirection="column">
           {fileSuggestions.map((suggestion, i) => {
             const isSelected = i === selectedSuggestion;
             return (
-              <Text key={suggestion.path}>
+              <Text key={suggestion.path} onMouseMove={readOnly || disabled ? undefined : pointerSelect(() => setSelectedSuggestion(i))} onClick={clickSuggestion(() => completeFileSuggestion(suggestion, activeFileToken))}>
                 <Text dimColor>{"  "}</Text>
                 <Text color={isSelected ? "cyan" : undefined} bold={isSelected} inverse={isSelected}>
                   {` @${suggestion.path}${suggestion.isDirectory ? "/" : ""} `}
