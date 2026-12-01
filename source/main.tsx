@@ -375,6 +375,11 @@ export function parseArgs(argv: string[]) {
     i++;
   }
 
+  if (flags.outputSchema !== undefined && !flags.print && !flags.help && !flags.version) {
+    process.stderr.write("Error: --output-schema is only supported with --print (-P).\n");
+    process.exit(1);
+  }
+
   if (flags.trajectoryPath && !flags.run && !flags.print && !flags.help && !flags.version) {
     process.stderr.write("Error: --trajectory is only supported with run or --print (-P).\n");
     process.exit(1);
