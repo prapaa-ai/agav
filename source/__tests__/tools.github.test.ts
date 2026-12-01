@@ -147,3 +147,56 @@ describe("GitHub list state filtering", () => {
     expect(execFile).not.toHaveBeenCalled();
   });
 });
+
+describe("GitHub list limit", () => {
+  beforeEach(() => {
+    vi.mocked(execFile).mockReset();
+    vi.mocked(execFile).mockImplementation((...args: unknown[]) => {
+      (args.at(-1) as (error: null, stdout: string, stderr: string) => void)(null, "ok", "");
+      return {} as ReturnType<typeof execFile>;
+    });
+  });
+
+  it.each([
+    ["list_prs", "pr", 1],
+    ["list_prs", "pr", 100],
+    ["list_issues", "issue", 1],
+    ["list_issues", "issue", 50],
+  ])("passes --limit %i for %s and composes with state and repo", async (operation, cmd, limit) => {
+    const res = await githubTool.execute({ operation, limit, state: "closed", repo: "owner/repo" });
+    expect(res).toEqual({ output: "ok", isError: false });
+    expect(ghCalls()).toEqual([
+      ["auth", "status"],
+      [cmd, "list", "--state", "closed", "--limit", String(limit), "--repo", "owner/repo"],
+    ]);
+  });
+
+  it.each([
+    ["list_prs", "pr"],
+    ["list_issues", "issue"],
+  ])("omits --limit for %s when limit is not provided", async (operation, cmd) => {
+    const res = await githubTool.execute({ operation });
+    expect(res.isError).toBe(false);
+    expect(ghCalls()).toEqual([
+      ["auth", "status"],
+      [cmd, "list"],
+    ]);
+  });
+
+  it.each([
+    { operation: "list_issues", limit: 0 },
+    { operation: "list_issues", limit: -5 },
+    { operation: "list_issues", limit: 101 },
+    { operation: "list_prs", limit: 1.5 },
+    { operation: "list_prs", limit: "10" },
+    { operation: "list_prs", limit: null },
+    { operation: "list_prs", limit: Number.NaN },
+    { operation: "view_pr", limit: 5, number: 1 },
+    { operation: "create_issue", limit: 5, title: "Title" },
+    { operation: "comment_pr", limit: 5, number: 1, body: "hi" },
+  ])("rejects invalid or unsupported limit input %j before invoking gh", async (input) => {
+    const res = await githubTool.execute(input);
+    expect(res.isError).toBe(true);
+    expect(execFile).not.toHaveBeenCalled();
+  });
+});
