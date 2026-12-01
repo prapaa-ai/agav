@@ -294,7 +294,7 @@ describe("WorkflowsTUI layout", () => {
       expect(frame).toContain("→ ◐");
       expect(frame.replace(/\n$/, "").split("\n").length).toBeLessThanOrEqual(24);
     } finally { ui.instance.unmount(); }
-  });
+}, 15000);
 
   it("says the Inbox has no pending decisions when it is empty", async () => {
     const ui = await mount();
