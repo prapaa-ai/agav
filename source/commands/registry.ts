@@ -136,7 +136,7 @@ export class CommandRegistry {
       return command.execute(input.slice(1 + name.length).trim(), context)
     }
 
-    if (name === "schedule" && /^update(?:\s|$)/i.test(rawArgs)) {
+    if (name === "schedule" && /^(?:add|update)(?:\s|$)/i.test(rawArgs)) {
       return command.execute(commandTail.trimStart(), context)
     }
 

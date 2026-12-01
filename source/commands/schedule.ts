@@ -67,9 +67,8 @@ export const scheduleCommand: SlashCommand = {
 
     /** Create a new scheduled task from a quoted cron expression and prompt. */
     if (action === "add") {
-      const rest = parts.slice(1).join(" ")
       /** Capture a quoted cron expression followed by the prompt text. */
-      const cronMatch = rest.match(/^"([^"]+)"\s+(.+)$/)
+      const cronMatch = args.trim().match(/^add\s+"([^"]+)"\s+([\s\S]+)$/i)
       if (!cronMatch) {
         return {
           type: "message",
