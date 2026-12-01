@@ -6,7 +6,7 @@
  * files, the flag is explicit user intent and may set any key, including fields on
  * PROJECT_CONFIG_DENY. Values are never written back to disk.
  */
-import { PROJECT_CONFIG_TEMPLATE, type AgavConfig } from "./config.js";
+import { PROJECT_CONFIG_TEMPLATE, validateProviderIdleTimeout, type AgavConfig } from "./config.js";
 import { PROVIDERS } from "./startup.js";
 import { findClosest } from "../utils/suggestions.js";
 import { parseMaxTurns } from "../utils/cli-args.js";
@@ -87,6 +87,14 @@ function coerceValue(key: string, spec: KeySpec, raw: string): unknown {
   let value: unknown;
   switch (spec.type) {
     case "number": {
+      if (key === "providerIdleTimeout") {
+        try {
+          value = validateProviderIdleTimeout(raw);
+        } catch (error) {
+          fail(`-c ${error instanceof Error ? error.message : String(error)}`);
+        }
+        break;
+      }
       // Shares the --max-turns check so the two flags never disagree.
       if (key === "maxIterations") {
         value = parseMaxTurns(raw, "-c maxIterations", "Use -c maxIterations=<n>.");

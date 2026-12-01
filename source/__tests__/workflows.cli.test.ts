@@ -34,6 +34,39 @@ function captureStderr(): () => string {
   return () => text;
 }
 
+describe("workflow subcommand help", () => {
+  const commands = ["validate", "run", "list", "status", "inbox", "approve", "deny", "resume", "cancel"];
+  it.each(commands.flatMap(command => ["--help", "-h"].map(flag => [command, flag])))
+    ("shows usage for %s %s before reading config", async (command, flag) => {
+      const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+      const options = { get config(): never { throw new Error("config accessed"); } };
+      expect(await runWorkflowsCli([command!, flag!], options)).toBe(0);
+      expect(output).toHaveBeenCalledWith(expect.stringContaining("agav workflows status <run-id>"));
+    });
+  it.each([
+    ["unknown", "--help"],
+    ["status", "1234", "--help"],
+    ["run", "demo", "--input", '{"message":"--help"}'],
+  ])("keeps gating for non-immediate help: %j", async (...argv) => {
+    const stderr = sink(false);
+    expect(await runWorkflowsCli(argv, { config: testConfig({ workflowsEnabled: false }), stderr })).toBe(1);
+    expect(stderr.text()).toContain("Workflows require");
+  });
+  it("passes help text inside an input payload to run argument parsing", async () => {
+    const stderr = sink(false);
+    const stdin = Object.assign(new PassThrough(), { isTTY: false });
+    expect(await runWorkflowsCli(["run", "demo", "--input", '{"message":"--help"}'], {
+      config: testConfig(), stdin, stderr,
+    })).toBe(1);
+    expect(stderr.text()).toContain("workflow run requires interactive consent");
+  });
+  it("still rejects an unknown command when workflows are enabled", async () => {
+    const stderr = sink(false);
+    expect(await runWorkflowsCli(["unknown", "--help"], { config: testConfig(), stderr })).toBe(1);
+    expect(stderr.text()).toContain("Unsupported workflow command: unknown");
+  });
+});
+
 describe("agav workflows run", () => {
   it("refuses without a TTY (exit 1) and never creates a run", async () => {
     const dir = await mkdtemp(join(tmpdir(), "agav-wf-cli-"));

@@ -268,6 +268,32 @@ describe("shared resource manager", () => {
     } finally { ui.instance.unmount(); }
   });
 
+  it("returns to the originating view when deletion is cancelled", async () => {
+    const entry = { id: "long", title: "Long", description: "desc", detail: ["DETAIL HEADER", ...Array.from({ length: 40 }, (_, i) => `Detail row ${i}`), "DETAIL END"].join("\n"), removable: true };
+    const ui = await mount({ list: vi.fn(async () => [entry]), get: vi.fn(async () => entry) });
+    try {
+      await ui.key("s");
+      await ui.key("Long");
+      await ui.key("\r");
+      await ui.key("d");
+      await ui.key("n");
+      expect(ui.frame()).toContain("Test resources · List");
+      expect(ui.frame()).toContain('matching "Long"');
+      expect(ui.frame()).toContain("→ Long");
+
+      await ui.key("\r");
+      await ui.key("\x1b[B");
+      expect(ui.frame()).not.toContain("DETAIL HEADER");
+      for (const cancel of ["n", "\x1b"]) {
+        await ui.key("d");
+        await ui.key(cancel);
+        expect(ui.frame()).toContain("Test resources · Inspect");
+        expect(ui.frame()).not.toContain("DETAIL HEADER");
+        expect(ui.adapter.remove).not.toHaveBeenCalled();
+      }
+    } finally { ui.instance.unmount(); }
+  });
+
   it("hides and ignores unsupported operations", async () => {
     const ui = await mount({ remove: undefined, setEnabled: undefined });
     try {

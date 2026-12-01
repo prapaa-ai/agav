@@ -42,6 +42,11 @@ Enable both backgroundJobsEnabled and workflowsEnabled in ~/.agav/config.json. A
 do not grant tool permissions.
 `;
 const COMMANDS = ["validate", "run", "list", "status", "inbox", "approve", "deny", "resume", "cancel"];
+export function isWorkflowHelp(argv: string[]): boolean {
+  const [command, next] = argv;
+  return !command || ["help", "--help", "-h"].includes(command)
+    || (COMMANDS.includes(command) && (next === "--help" || next === "-h"));
+}
 type Coordinator = RunnerCoordinator & JobCoordinatorLike;
 
 export interface WorkflowCliOptions {
@@ -72,7 +77,7 @@ function parseRunArgs(rest: string[]): { inputs: Record<string, unknown>; wait: 
 
 export async function runWorkflowsCli(argv: string[], options: WorkflowCliOptions = {}): Promise<number> {
   const [command, ...args] = argv;
-  if (!command || ["help", "--help", "-h"].includes(command)) { process.stdout.write(USAGE); return 0; }
+  if (isWorkflowHelp(argv)) { process.stdout.write(USAGE); return 0; }
   const out = options.stdout ?? process.stdout;
   const err = options.stderr ?? process.stderr;
   const write = (text: string): void => { out.write(text); };
