@@ -1,7 +1,7 @@
 import { mock } from "node:test";
 import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { runWorkflowsCli } from "../../cli/workflows-cli.ts";
+import { isWorkflowHelp, runWorkflowsCli } from "../../cli/workflows-cli.ts";
 import { FakeCoordinator } from "./workflow-fixtures.ts";
 
 // Keep the real consent, launch serialization, and main exit path; avoid starting real jobs.
@@ -10,6 +10,7 @@ stdin.end(process.env.WORKFLOW_TEST_APPROVAL ?? "y\n");
 const stderr = Object.assign(process.stderr, { isTTY: true });
 mock.module(new URL("../../cli/workflows-cli.ts", import.meta.url).href, {
   namedExports: {
+    isWorkflowHelp,
     runWorkflowsCli: (argv, options) => runWorkflowsCli(argv, {
       ...options,
       stdin,

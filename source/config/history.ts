@@ -89,6 +89,27 @@ function supportsRuntime(id: string): boolean {
   try { assertSessionRuntimeId(id); return true; } catch { return false; }
 }
 
+/** Reject malformed history without changing the saved file. */
+function isSessionRecord(value: unknown): value is SessionRecord {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  if (typeof record.id !== "string" || !record.id || typeof record.title !== "string" ||
+      typeof record.model !== "string" || typeof record.provider !== "string" || !Array.isArray(record.messages)) return false;
+  if (["name", "parentId", "createdAt", "updatedAt", "cwd"].some(key =>
+    record[key] !== undefined && typeof record[key] !== "string")) return false;
+  return record.messages.every((message: unknown) => {
+    if (!message || typeof message !== "object" || Array.isArray(message)) return false;
+    const item = message as Record<string, unknown>;
+    return typeof item.role === "string" && Array.isArray(item.content) && item.content.every((block: unknown) => {
+      if (!block || typeof block !== "object" || Array.isArray(block)) return false;
+      const content = block as Record<string, unknown>;
+      return typeof content.type === "string" &&
+        (content.text === undefined || typeof content.text === "string") &&
+        (content.toolResult === undefined || typeof content.toolResult === "string");
+    });
+  });
+}
+
 const terminal = (status: SessionRuntimeStatus) => ["completed", "failed", "interrupted", "cancelled"].includes(status);
 
 /** Serialize history mutation with runtime creation, checkpoints, rename and deletion. */
@@ -204,7 +225,8 @@ export async function listSessions(): Promise<SessionRecord[]> {
       jsonFiles.map(async (file) => {
         try {
           const raw = await readFile(join(dir, file), "utf-8");
-          return JSON.parse(raw) as SessionRecord;
+          const parsed: unknown = JSON.parse(raw);
+          return isSessionRecord(parsed) ? parsed : null;
         } catch {
           return null;
         }
@@ -265,7 +287,8 @@ export async function loadSession(id: string): Promise<SessionRecord | null> {
   try {
     const filePath = historyPath(id);
     const raw = await readFile(filePath, "utf-8");
-    return JSON.parse(raw) as SessionRecord;
+    const parsed: unknown = JSON.parse(raw);
+    return isSessionRecord(parsed) ? parsed : null;
   } catch {
     return null;
   }
