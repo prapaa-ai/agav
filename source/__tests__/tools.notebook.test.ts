@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ToolRegistry } from "../tools/registry.js";
 import { MAX_TOOL_OUTPUT_BYTES, MAX_TOOL_OUTPUT_LINES } from "../utils/tool-output.js";
-import { readNotebookTool } from "../tools/notebook.js";
+import { editNotebookTool, readNotebookTool } from "../tools/notebook.js";
 
 vi.mock("node:fs/promises", async (original) => ({ ...await original<typeof import("node:fs/promises")>(), readFile: vi.fn(), writeFile: vi.fn() }));
 vi.mock("../utils/temp-output.js", () => ({ MAX_SAVED_OUTPUT_BYTES: 0, tempOutputManager: { create: () => { throw new Error("Test only"); } } }));
@@ -339,6 +339,100 @@ describe("read_notebook cell type filter", () => {
   it("rejects unsupported cell types before reading", async () => {
     expect(await readNotebookTool.execute({ path, cell_type: "unknown" })).toMatchObject({ isError: true });
     expect(mockRead).not.toHaveBeenCalled();
+  });
+});
+
+describe("edit_notebook execution state", () => {
+  const statefulNotebook = {
+    cells: [
+      {
+        cell_type: "markdown",
+        metadata: { section: "intro" },
+        source: ["# Notes\n"],
+      },
+      {
+        cell_type: "code",
+        execution_count: 7,
+        metadata: { collapsed: false },
+        source: ["x = 1\n", "x"],
+        outputs: [
+          { output_type: "execute_result", execution_count: 7, data: { "text/plain": ["1"] } },
+        ],
+      },
+      {
+        cell_type: "code",
+        execution_count: 8,
+        metadata: { keep: true },
+        source: ["y = 2"],
+        outputs: [
+          { output_type: "stream", text: ["2\n"] },
+        ],
+      },
+    ],
+    metadata: { kernelspec: { name: "python3" } },
+    nbformat: 4,
+    nbformat_minor: 5,
+  };
+
+  function writtenNotebook() {
+    expect(mockWrite).toHaveBeenCalledOnce();
+    const [, content] = mockWrite.mock.calls[0]!;
+    return JSON.parse(String(content));
+  }
+
+  it("resets execution_count and outputs when editing a code cell while preserving metadata and other cells", async () => {
+    mockRead.mockResolvedValueOnce(JSON.stringify(statefulNotebook));
+
+    const result = await editNotebookTool.execute({ path, cell: 2, source: "x = 2\nx" });
+
+    expect(result.isError).toBe(false);
+    const updated = writtenNotebook();
+    expect(updated.cells[1]).toEqual({
+      cell_type: "code",
+      execution_count: null,
+      metadata: { collapsed: false },
+      source: ["x = 2\n", "x"],
+      outputs: [],
+    });
+    expect(updated.cells[0]).toEqual(statefulNotebook.cells[0]);
+    expect(updated.cells[2]).toEqual(statefulNotebook.cells[2]);
+    expect(updated.metadata).toEqual(statefulNotebook.metadata);
+  });
+
+  it("initializes execution_count to null and outputs to empty when converting a markdown cell to code", async () => {
+    mockRead.mockResolvedValueOnce(JSON.stringify(statefulNotebook));
+
+    const result = await editNotebookTool.execute({ path, cell: 1, source: "print(1)", cell_type: "code" });
+
+    expect(result.isError).toBe(false);
+    const updated = writtenNotebook();
+    expect(updated.cells[0]).toEqual({
+      cell_type: "code",
+      execution_count: null,
+      metadata: { section: "intro" },
+      source: ["print(1)"],
+      outputs: [],
+    });
+    expect(updated.cells[1]).toEqual(statefulNotebook.cells[1]);
+    expect(updated.cells[2]).toEqual(statefulNotebook.cells[2]);
+  });
+
+  it("removes outputs and execution_count when converting a code cell to markdown", async () => {
+    mockRead.mockResolvedValueOnce(JSON.stringify(statefulNotebook));
+
+    const result = await editNotebookTool.execute({ path, cell: 2, source: "## Explanation", cell_type: "markdown" });
+
+    expect(result.isError).toBe(false);
+    const updated = writtenNotebook();
+    expect(updated.cells[1]).toEqual({
+      cell_type: "markdown",
+      metadata: { collapsed: false },
+      source: ["## Explanation"],
+    });
+    expect("outputs" in updated.cells[1]).toBe(false);
+    expect("execution_count" in updated.cells[1]).toBe(false);
+    expect(updated.cells[2]).toEqual(statefulNotebook.cells[2]);
+    expect(updated.metadata).toEqual(statefulNotebook.metadata);
   });
 });
 
