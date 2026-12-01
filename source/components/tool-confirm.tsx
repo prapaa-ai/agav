@@ -191,11 +191,14 @@ export default function ToolConfirm({ toolName, input, diffLines, mcpServerName,
     ? input.command
     : undefined;
   const commandExpanded = shellCommand !== undefined && expandedInput === input;
-  const toggleCommand = (event: MouseEventData) => {
-    if (event.button !== 0 || event.ctrl || event.alt || event.shift) return;
-    event.stopPropagation?.();
+  const toggleCommand = () => {
     setDetailPosition(undefined);
     setExpandedInput(commandExpanded ? undefined : input);
+  };
+  const clickCommand = (event: MouseEventData) => {
+    if (event.button !== 0 || event.ctrl || event.alt || event.shift) return;
+    event.stopPropagation?.();
+    toggleCommand();
   };
 
   // Keys and clicks share these, so a click does exactly what its shortcut does.
@@ -226,6 +229,11 @@ export default function ToolConfirm({ toolName, input, diffLines, mcpServerName,
 
   useInput((rawChar, rawKey) => {
     const { input: char, key } = normalizeKeyEvent(rawChar, rawKey);
+    if (!feedbackModeRef.current && shellCommand !== undefined && (char === "e" || char === "E") &&
+        !key.ctrl && !key.meta && !key.super && !key.hyper) {
+      if (key.eventType !== "release" && key.eventType !== "repeat") toggleCommand();
+      return;
+    }
     const detachMatch = detachResolver.current.feed(char, key);
     if (detachMatch.pending || detachMatch.action) return;
 
@@ -588,7 +596,8 @@ export default function ToolConfirm({ toolName, input, diffLines, mcpServerName,
         details.length > 0 && <Text dimColor>{details.map(({ text }) => text).join("\n")}</Text>
       ) : details.map(({ key, text }) => key !== "command" ? <Text key={key} dimColor>{text}</Text> : (
         <React.Fragment key={key}>
-          <HoverText dimColor onClick={toggleCommand}>{commandExpanded ? "  command:" : text}</HoverText>
+            <HoverText dimColor onClick={clickCommand}>{commandExpanded ? "  command:" : text}</HoverText>
+            <Text dimColor>{commandExpanded ? "  [E] Collapse" : "  [E]xpand"}</Text>
           {commandExpanded && (
             <>
               <ScrollBox height={Math.min(commandRows, maxDetailRows)} controls={detailScroll} scrollOffset={detailOffset} onScrollChange={updateDetailOffset}>
