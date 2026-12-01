@@ -426,7 +426,7 @@ export const grepSearchTool: ToolDefinition = {
           ? limited.join("\n") + (filesOnly || requestedLimit !== undefined
             ? capNotice
             : `\n... ${matchCount - limit} more matches`)
-          : contextLines ? limited.join("\n") : stdout.trimEnd();
+          : contextLines ? limited.join("\n") : stdout.replace(/\n$/, "");
         if ((filesOnly || requestedLimit !== undefined) && incomplete) {
           if (result.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" && matchCount >= limit) {
             return { output: limited.join("\n") + capNotice, isError: false };
