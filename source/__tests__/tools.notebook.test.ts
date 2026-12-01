@@ -190,3 +190,197 @@ it("keeps many metadata-bearing cells within registry output limits", async () =
   expect(Buffer.byteLength(result.output)).toBeLessThanOrEqual(MAX_TOOL_OUTPUT_BYTES);
   expect(result.output.split("\n").length).toBeLessThanOrEqual(MAX_TOOL_OUTPUT_LINES);
 });
+
+describe("read_notebook execution count", () => {
+  it("shows execution count for code cells when include_execution_count is true", async () => {
+    const notebookWithCount = {
+      ...notebook,
+      cells: [
+        notebook.cells[0],
+        {
+          ...notebook.cells[1],
+          execution_count: 7,
+        },
+        { cell_type: "code", source: ["pass"], execution_count: null },
+        { cell_type: "code", source: ["value = 1"] },
+      ],
+    };
+    mockRead.mockResolvedValueOnce(JSON.stringify(notebookWithCount));
+
+    const result = await readNotebookTool.execute({
+      path,
+      include_execution_count: true,
+    });
+    expect(result.isError).toBe(false);
+    expect(result.output).toContain("(execution count: 7)");
+    expect(result.output).toContain("(execution count: none)");
+    expect(mockRead).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves markdown/raw headers unannotated when include_execution_count is true", async () => {
+    const notebookWithCount = {
+      ...notebook,
+      cells: [
+        { cell_type: "markdown", source: ["# Notes\n"], execution_count: 7 },
+        {
+          ...notebook.cells[1],
+          cell_type: "markdown",
+          execution_count: 7,
+        },
+        { cell_type: "raw", source: ["raw content\n"], execution_count: 7 },
+      ],
+    };
+    mockRead.mockResolvedValueOnce(JSON.stringify(notebookWithCount));
+
+    const result = await readNotebookTool.execute({
+      path,
+      include_execution_count: true,
+    });
+    expect(result.isError).toBe(false);
+    expect(result.output).not.toContain("(execution count:");
+    expect(result.output).toContain("--- Cell 1 [markdown] ---");
+    expect(result.output).toContain("--- Cell 2 [markdown] ---");
+    expect(result.output).toContain("--- Cell 3 [raw] ---");
+    expect(mockRead).toHaveBeenCalledTimes(1);
+  });
+
+  it("composes with include_outputs: false", async () => {
+    const notebookWithCount = {
+      ...notebook,
+      cells: [
+        notebook.cells[0],
+        {
+          ...notebook.cells[1],
+          execution_count: 7,
+        },
+        { cell_type: "code", source: ["pass"], execution_count: null },
+        { cell_type: "code", source: ["value = 1"] },
+      ],
+    };
+    mockRead.mockResolvedValueOnce(JSON.stringify(notebookWithCount));
+
+    const result = await readNotebookTool.execute({
+      path,
+      include_execution_count: true,
+      include_outputs: false,
+    });
+    expect(result.isError).toBe(false);
+    expect(result.output).toContain("(execution count: 7)");
+    expect(result.output).not.toContain("  Output:");
+    expect(mockRead).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects non-boolean include_execution_count before readFile", async () => {
+    const nonBooleanValues = ["false", 0, null];
+    for (const value of nonBooleanValues) {
+      const result = await readNotebookTool.execute({ path, include_execution_count: value });
+      expect(result.isError).toBe(true);
+      expect(result.output).toContain("include_execution_count must be a boolean");
+    }
+    expect(mockRead).not.toHaveBeenCalled();
+  });
+
+  it("default call output is unchanged without include_execution_count", async () => {
+    mockRead.mockResolvedValueOnce(JSON.stringify(notebook));
+    const result = await readNotebookTool.execute({ path });
+    expect(result.isError).toBe(false);
+    expect(result.output).not.toContain("(execution count:");
+    expect(mockRead).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("read_notebook cell type filter", () => {
+  const mixedNotebook = {
+    ...notebook,
+    cells: [
+      notebook.cells[0],
+      { cell_type: "raw", source: ["Export note\n", "Leave as written."] },
+      notebook.cells[1],
+      { cell_type: "raw", source: "Outside the requested range" },
+    ],
+  };
+
+  it("reads raw cells within an inclusive range using their original cell numbers", async () => {
+    mockRead.mockResolvedValueOnce(JSON.stringify(mixedNotebook));
+
+    expect(await readNotebookTool.execute({ path, cell_type: "raw", start_cell: 1, end_cell: 2 })).toEqual({
+      output: "--- Cell 2 [raw] ---\nExport note\nLeave as written.\n\n(Showing cells 1-2 of 4.)",
+      isError: false,
+    });
+    expect(readNotebookTool.schema.inputSchema).toMatchObject({
+      properties: { cell_type: { enum: expect.arrayContaining(["raw"]) } },
+    });
+    expect(mockWrite).not.toHaveBeenCalled();
+  });
+
+  it("reports when the selected range contains no raw cells", async () => {
+    mockRead.mockResolvedValueOnce(JSON.stringify(mixedNotebook));
+
+    expect(await readNotebookTool.execute({ path, cell_type: "raw", start_cell: 3, end_cell: 3 })).toEqual({
+      output: "No raw cells in the selected range.", isError: false,
+    });
+  });
+
+  it("keeps original cell numbers and composes with range and output selection", async () => {
+    const result = await readNotebookTool.execute({ path, cell_type: "code", start_cell: 1, end_cell: 3, include_outputs: false });
+    expect(result.isError).toBe(false);
+    expect([...result.output.matchAll(/^--- Cell (\d+) /gm)].map((match) => match[1])).toEqual(["2", "3"]);
+    expect(result.output).not.toContain("printed value");
+    expect(mockWrite).not.toHaveBeenCalled();
+  });
+
+  it("preserves all cells in all mode and describes an empty filtered range", async () => {
+    expect(await readNotebookTool.execute({ path, cell_type: "all" })).toEqual(await readNotebookTool.execute({ path }));
+    expect(await readNotebookTool.execute({ path, cell_type: "markdown", start_cell: 2 })).toEqual({
+      output: "No markdown cells in the selected range.", isError: false,
+    });
+  });
+
+  it("rejects unsupported cell types before reading", async () => {
+    expect(await readNotebookTool.execute({ path, cell_type: "unknown" })).toMatchObject({ isError: true });
+    expect(mockRead).not.toHaveBeenCalled();
+  });
+});
+
+describe("read_notebook oversized cell content", () => {
+  const marker = "[Notebook output truncated. Request a narrower cell range.]";
+
+  it.each([{}, { start_cell: 1, end_cell: 1 }])("keeps the visible prefix of a single oversized string source (%j)", async (range) => {
+    const source = 'print("visible prefix")\n' + "#".repeat(45_000);
+    mockRead.mockResolvedValueOnce(JSON.stringify({ cells: [{ cell_type: "code", source }] }));
+    const result = await readNotebookTool.execute({ path, ...range });
+    expect(result.isError).toBe(false);
+    expect(result.output.startsWith('--- Cell 1 [code] ---\nprint("visible prefix")\n###')).toBe(true);
+    expect(result.output.endsWith(`\n${marker}`)).toBe(true);
+    expect(Buffer.byteLength(result.output)).toBe(MAX_TOOL_OUTPUT_BYTES);
+  });
+
+  it("stops at the line budget inside a single chunk", async () => {
+    mockRead.mockResolvedValueOnce(JSON.stringify({ cells: [{ cell_type: "markdown", source: "line\n".repeat(5_000) }] }));
+    const result = await readNotebookTool.execute({ path });
+    expect(result.output.endsWith(`\n${marker}`)).toBe(true);
+    expect(result.output.split("\n")).toHaveLength(MAX_TOOL_OUTPUT_LINES);
+  });
+
+  it("does not split a multibyte character at the byte budget", async () => {
+    mockRead.mockResolvedValueOnce(JSON.stringify({ cells: [{ cell_type: "markdown", source: "中".repeat(20_000) }] }));
+    const result = await readNotebookTool.execute({ path });
+    expect(result.output).not.toContain("\uFFFD");
+    expect(Buffer.byteLength(result.output)).toBeLessThanOrEqual(MAX_TOOL_OUTPUT_BYTES);
+    expect(result.output.endsWith(`中\n${marker}`)).toBe(true);
+  });
+});
+
+describe("read_notebook combined options", () => {
+  it("composes metadata with cell type filtering and execution counts", async () => {
+    const fixture = { cells: [
+      { cell_type: "markdown", source: ["# Notes\n"], metadata: { tags: ["skip"] } },
+      { cell_type: "code", source: ["value"], execution_count: 3, metadata: { tags: ["keep"] } },
+    ] };
+    mockRead.mockResolvedValueOnce(JSON.stringify(fixture));
+    expect(await readNotebookTool.execute({ path, cell_type: "code", include_metadata: true, include_execution_count: true })).toEqual({
+      output: '--- Cell 2 [code] (execution count: 3) ---\nvalue\n  Metadata:\n  {"tags":["keep"]}\n',
+      isError: false,
+    });
+  });
+});

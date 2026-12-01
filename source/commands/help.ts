@@ -2,14 +2,16 @@ import type { SlashCommand, CommandResult } from "./types.js";
 import { formatMidTurnSafeCommands } from "./mid-turn.js";
 
 const CATEGORIES: Record<string, string[]> = {
-  "Chat": ["clear", "new", "model", "effort", "fast", "deep", "compact", "status", "ps", "export"],
-  "Sessions": ["resume", "search", "branch", "name"],
+  "Chat": ["clear", "new", "model", "effort", "fast", "deep", "compact", "status", "ps", "export", "copy", "open", "voice"],
+  "Sessions": ["resume", "history", "search", "search-history", "branch", "name", "detach"],
   "Agents": ["agents", "agent"],
   "Skills": ["skills"],
-  "Workflow": ["plan", "steer", "loop", "schedule", "watch", "workflows"],
+  "Workflow": ["plan", "steer", "loop", "schedule", "watch", "job", "workflows"],
   "Memory": ["memory", "remember", "forget"],
   "Appearance": ["customize"],
-  "Safety": ["undo"],
+  "Safety": ["undo", "permission"],
+  "Integrations": ["mcp"],
+  "Account": ["login", "logout"],
   "Debug": ["context", "debug", "changelog", "exit", "help"],
 };
 
@@ -26,7 +28,7 @@ export function createHelpCommand(
   return {
     name: "help",
     description: "Show available commands",
-    usage: "Usage: /help [command]\n       /help --search <query>",
+    usage: "Usage: /help [command]\n       /help --search <query>\n       /help --category <name>",
     async execute(args: string): Promise<CommandResult> {
       const commands = getCommands();
       const commandMap = new Map(commands.map((c) => [c.name, c]));
@@ -53,7 +55,15 @@ export function createHelpCommand(
         };
       }
 
-      if (query) {
+      const categoryOption = /^--category(?:\s+([\s\S]+))?$/.exec(query);
+      const category = categoryOption && Object.keys(CATEGORIES).find(
+        (name) => name.toLowerCase() === categoryOption[1]?.trim().toLowerCase(),
+      );
+      if (categoryOption && !category) {
+        return { type: "message", text: `Available categories: ${Object.keys(CATEGORIES).join(", ")}` };
+      }
+
+      if (query && !category) {
         const cmd = commandMap.get(query);
         const virtual = VIRTUAL_COMMANDS[query];
         if (!cmd && !virtual) {
@@ -73,7 +83,8 @@ export function createHelpCommand(
       const listed = new Set<string>();
       const sections: string[] = [];
 
-      for (const [category, names] of Object.entries(CATEGORIES)) {
+      for (const [sectionCategory, names] of Object.entries(CATEGORIES)) {
+        if (category && sectionCategory !== category) continue;
         const lines: string[] = [];
         for (const name of names) {
           const cmd = commandMap.get(name);
@@ -87,8 +98,12 @@ export function createHelpCommand(
           }
         }
         if (lines.length > 0) {
-          sections.push(`  ${category}\n${lines.join("\n")}`);
+          sections.push(`  ${sectionCategory}\n${lines.join("\n")}`);
         }
+      }
+
+      if (category) {
+        return { type: "message", text: sections[0] ?? `No commands available in ${category}.` };
       }
 
       const unlisted = commands.filter((c) => !listed.has(c.name) && !Object.values(CATEGORIES).flat().includes(c.name));
@@ -104,7 +119,7 @@ export function createHelpCommand(
       }
 
       sections.push(`  While Agav is working: ${formatMidTurnSafeCommands()}`);
-      sections.push("\n  Tip: /help <command> for detailed usage · /help --search <query> to find commands");
+      sections.push("\n  Tip: /help <command> for detailed usage · /help --search <query> to find commands · /help --category <name> to browse categories");
 
       return {
         type: "message",

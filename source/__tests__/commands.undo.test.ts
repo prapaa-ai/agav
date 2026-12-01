@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -159,5 +159,27 @@ describe("commands/undo", () => {
   it("advertises list in its usage", () => {
     expect(undoCommand.usage).toContain("/undo list");
     expect(undoCommand.usage).toContain("/undo <n>");
+  });
+
+  it("reports a filesystem failure without dropping the entry so retry succeeds", async () => {
+    const dir = await tempDir("agav-undo-cmd-fail-");
+    const target = join(dir, "created-path");
+    await pushUndo(target, "write_file");
+    await mkdir(target);
+
+    const bareFailure = textOf(await undoCommand.execute("", context));
+    expect(bareFailure).toContain("Undo failed:");
+    expect(getUndoStack()).toHaveLength(1);
+
+    const indexedFailure = textOf(await undoCommand.execute("1", context));
+    expect(indexedFailure).toContain("Undo failed:");
+    expect(getUndoStack()).toHaveLength(1);
+
+    await rm(target, { recursive: true, force: true });
+    await writeFile(target, "created", "utf8");
+
+    const retry = textOf(await undoCommand.execute("", context));
+    expect(retry).toContain("Reverted write_file");
+    expect(hasUndo()).toBe(false);
   });
 });

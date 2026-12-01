@@ -16,6 +16,43 @@ const commands: SlashCommand[] = [...MID_TURN_SAFE_COMMANDS].map((name) => ({
 }));
 
 describe("commands/help", () => {
+  it("lists every registered built-in exactly once outside dynamic command sections", async () => {
+    const registry = new CommandRegistry();
+    const result = await registry.execute("/help", context);
+    if (result?.type !== "message") throw new Error("expected message result");
+
+    const listing = result.text.split("  While Agav is working:")[0]!;
+    const names = [...listing.matchAll(/^    \/(\S+)\s/gm)].map(match => match[1]);
+    expect(names.sort()).toEqual([...registry.list().map(command => command.name), "ps"].sort());
+    expect(listing).not.toContain("  Skill commands\n");
+    expect(listing).not.toContain("  Agent commands\n");
+  });
+
+  it("keeps runtime skills and agents separate from built-in categories", async () => {
+    const registry = new CommandRegistry();
+    const execute = vi.fn<SlashCommand["execute"]>();
+    registry.register({ name: "release-notes", description: "Draft release notes", execute });
+    registry.register({ name: "reviewer", description: "[agent] Review changes", execute });
+    const result = await registry.execute("/help", context);
+    if (result?.type !== "message") throw new Error("expected message result");
+
+    const listing = result.text.split("  While Agav is working:")[0]!;
+    const sections = new Map(listing.trimEnd().split("\n\n").map(section => [
+      section.split("\n")[0]!.trim(),
+      [...section.matchAll(/^    \/(\S+)\s/gm)].map(match => match[1]),
+    ]));
+    expect(sections.get("Sessions")).toContain("history");
+    expect(sections.get("Safety")).toContain("permission");
+    expect(sections.get("Chat")).toContain("copy");
+    expect(sections.get("Skill commands")).toEqual(["release-notes"]);
+    expect(sections.get("Agent commands")).toEqual(["reviewer"]);
+    expect(listing).toContain("Review changes");
+    expect(listing).not.toContain("[agent]");
+    const names = [...listing.matchAll(/^    \/(\S+)\s/gm)].map(match => match[1]);
+    expect(names.sort()).toEqual([...registry.list().map(command => command.name), "ps"].sort());
+    expect(execute).not.toHaveBeenCalled();
+  });
+
   it("lists commands that can run while Agav is working", async () => {
     const helpCommand = createHelpCommand(() => commands);
 
@@ -176,5 +213,35 @@ describe("commands/help search", () => {
     expect(await text("--search ")).toMatch(/Usage: \/help --search <query>/);
     expect(await text("search")).toBe("/search — Search saved sessions");
     expect(execute).not.toHaveBeenCalled();
+  });
+});
+
+describe("commands/help category", () => {
+  it("shows only the selected category in its existing order, including virtual commands", async () => {
+    const registry = new CommandRegistry();
+    const result = await registry.execute("/help   --category   cHaT  ", context);
+    if (result?.type !== "message") throw new Error("expected message");
+    expect(result.text.trimStart()).toMatch(/^Chat\n/);
+    expect([...result.text.matchAll(/^\s+\/(\S+)\s/gm)].map(match => match[1])).toEqual([
+      "clear", "new", "model", "effort", "fast", "deep", "compact", "status", "ps", "export", "copy", "open", "voice",
+    ]);
+    expect(result.text).not.toMatch(/Sessions|Agent commands|Skill commands|While Agav is working/);
+  });
+
+  it("lists available built-in categories for missing or unknown names", async () => {
+    const registry = new CommandRegistry();
+    for (const input of ["/help --category", "/help --category missing"]) {
+      const result = await registry.execute(input, context);
+      if (result?.type !== "message") throw new Error("expected message");
+      expect(result.text).toMatch(/available categories/i);
+      for (const name of ["Chat", "Sessions", "Agents", "Skills", "Workflow", "Memory", "Appearance", "Safety", "Integrations", "Account", "Debug"]) {
+        expect(result.text).toContain(name);
+      }
+    }
+  });
+
+  it("reports when a known category has no registered commands", async () => {
+    const result = await createHelpCommand(() => []).execute("--category Sessions", context);
+    expect(result).toMatchObject({ type: "message", text: expect.stringMatching(/no commands.*sessions/i) });
   });
 });

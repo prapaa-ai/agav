@@ -126,6 +126,32 @@ function pickProviderForModel(model: string, matches: FetchedModel[]): Promise<F
   });
 }
 
+export type ResumeLookupResult<T extends { id: string }> =
+  | { kind: "empty" }
+  | { kind: "match"; session: T }
+  | { kind: "ambiguous"; prefix: string }
+  | { kind: "not_found"; prefix: string };
+
+/** Resolve an explicit `--resume <id|prefix>` lookup against saved sessions. */
+export function resolveResumeLookup<T extends { id: string }>(
+  sessions: T[],
+  resume: true | string,
+): ResumeLookupResult<T> {
+  if (resume === true) {
+    return { kind: "empty" };
+  }
+  const prefix = String(resume);
+  const matches = sessions.filter((s) => s.id.startsWith(prefix));
+  const match = sessions.find((s) => s.id === prefix) ?? (matches.length === 1 ? matches[0] : undefined);
+  if (!match && matches.length > 1) {
+    return { kind: "ambiguous", prefix };
+  }
+  if (!match) {
+    return { kind: "not_found", prefix };
+  }
+  return { kind: "match", session: match };
+}
+
 export function parseArgs(argv: string[]) {
   const flags: Record<string, any> = {};
   flags._ = [];
@@ -161,17 +187,41 @@ export function parseArgs(argv: string[]) {
     } else if (arg === "--version" || arg === "-v") {
       flags.version = true;
     } else if (arg === "--provider" || arg === "-p") {
-      flags.provider = argv[++i] ?? "";
+      const nextArg = argv[i + 1];
+      if (!nextArg?.trim() || nextArg.startsWith("-")) {
+        process.stderr.write(`Error: ${arg} requires a provider name.\n`);
+        process.exit(1);
+      }
+      flags.provider = argv[++i]!;
     } else if (arg === "--model" || arg === "-m") {
-      flags.model = argv[++i] ?? "";
+      const nextArg = argv[i + 1];
+      if (!nextArg?.trim() || nextArg.startsWith("-")) {
+        process.stderr.write(`Error: ${arg} requires a model name.\n`);
+        process.exit(1);
+      }
+      flags.model = argv[++i]!;
     } else if (arg.startsWith("--provider=")) {
-      flags.provider = arg.split("=")[1] ?? "";
+      const val = arg.slice("--provider=".length);
+      if (!val.trim()) {
+        process.stderr.write("Error: --provider requires a provider name.\n");
+        process.exit(1);
+      }
+      flags.provider = val;
     } else if (arg.startsWith("--model=")) {
-      flags.model = arg.split("=")[1] ?? "";
-    } else if (arg === "--effort") {
-      flags.effort = argv[++i] ?? "";
-    } else if (arg.startsWith("--effort=")) {
-      flags.effort = arg.slice("--effort=".length);
+      const val = arg.slice("--model=".length);
+      if (!val.trim()) {
+        process.stderr.write("Error: --model requires a model name.\n");
+        process.exit(1);
+      }
+      flags.model = val;
+    } else if (arg === "--effort" || arg.startsWith("--effort=")) {
+      const effort = arg === "--effort" ? argv[++i] : arg.slice("--effort=".length);
+      const trimmedEffort = effort?.trim();
+      if (!trimmedEffort || trimmedEffort.startsWith("-")) {
+        process.stderr.write("Error: --effort requires a reasoning effort level.\n");
+        process.exit(1);
+      }
+      flags.effort = effort;
     } else if (arg === "--auto-accept" || arg === "-y") {
       flags.autoAccept = true;
     } else if (arg === "--stream") {
@@ -232,19 +282,19 @@ export function parseArgs(argv: string[]) {
     } else if (arg === "--ollama-host") {
       flags.ollamaHost = argv[++i] ?? "";
     } else if (arg.startsWith("--ollama-host=")) {
-      flags.ollamaHost = arg.split("=")[1] ?? "";
+      flags.ollamaHost = arg.slice("--ollama-host=".length);
     } else if (arg === "--ollama-port") {
       flags.ollamaPort = argv[++i] ?? "";
     } else if (arg.startsWith("--ollama-port=")) {
-      flags.ollamaPort = arg.split("=")[1] ?? "";
+      flags.ollamaPort = arg.slice("--ollama-port=".length);
     } else if (arg === "--ollama-endpoint") {
       flags.ollamaEndpoint = argv[++i] ?? "";
     } else if (arg.startsWith("--ollama-endpoint=")) {
-      flags.ollamaEndpoint = arg.split("=")[1] ?? "";
+      flags.ollamaEndpoint = arg.slice("--ollama-endpoint=".length);
     } else if (arg === "--ollama-api-key") {
       flags.ollamaApiKey = argv[++i] ?? "";
     } else if (arg.startsWith("--ollama-api-key=")) {
-      flags.ollamaApiKey = arg.split("=")[1] ?? "";
+      flags.ollamaApiKey = arg.slice("--ollama-api-key=".length);
     } else if (arg === "--print" || arg === "-P") {
       flags.print = true;
       subcommandSeen = true;
@@ -803,7 +853,7 @@ export async function main() {
     if (flags.denyWrites) config.permissionMode = "deny-writes";
     if (flags.sandboxRequired) config.sandboxRequired = true;
     if (flags.sandboxNetwork) config.sandboxNetwork = flags.sandboxNetwork;
-    process.exit(await runWorkflowsCli([...(flags._ as string[])], { config }));
+    process.exitCode = await runWorkflowsCli([...(flags._ as string[])], { config });
     return;
   }
 
@@ -1009,6 +1059,7 @@ export async function main() {
     config.permissionMode = "deny-writes";
   }
 
+  let startupWarning: string | undefined;
   if (flags.sandboxRequired) {
     config.sandboxRequired = true;
   }
@@ -1026,7 +1077,10 @@ export async function main() {
       configValue: config.sandboxRequired,
       detectBackend: detectSandboxBackend,
       setRequired: setSandboxRequired,
-      warn: (message) => { process.stderr.write(message); },
+      warn: (message) => {
+        if (flags.print || flags.run || !process.stdin.isTTY) process.stderr.write(message);
+        else startupWarning = message;
+      },
     });
     setSandboxNetwork(config.sandboxNetwork === "deny" ? "deny" : "allow");
   }
@@ -1047,12 +1101,11 @@ export async function main() {
     const { listResumableSessions, loadResumableSession } = await import("./sessions/history.js");
     const sessions = await listResumableSessions();
 
-    if (sessions.length === 0) {
-      console.error("\n  No saved sessions found.\n");
-      process.exit(0);
-    }
-
     if (flags.resume === true) {
+      if (sessions.length === 0) {
+        console.error("\n  No saved sessions found.\n");
+        process.exit(0);
+      }
       const { pickSession, START_NEW_SESSION } = await import("./utils/session-picker.js");
       const picked = await pickSession(sessions);
       if (!picked) {
@@ -1077,20 +1130,19 @@ export async function main() {
       }
     } else {
       // ID prefix given — find matching session
-      const prefix = String(flags.resume);
-      const matches = sessions.filter((s) => s.id.startsWith(prefix));
-      const match = sessions.find((s) => s.id === prefix) ?? (matches.length === 1 ? matches[0] : undefined);
-      if (!match && matches.length > 1) {
-        console.error(`\n  Ambiguous session ID prefix "${prefix}". Use a longer ID.\n`);
+      const lookup = resolveResumeLookup(sessions, flags.resume);
+      if (lookup.kind === "ambiguous") {
+        console.error(`\n  Ambiguous session ID prefix "${lookup.prefix}". Use a longer ID.\n`);
         process.exit(1);
       }
-      if (!match) {
+      if (lookup.kind !== "match") {
+        const prefix = lookup.kind === "not_found" ? lookup.prefix : String(flags.resume);
         console.error(`\n  No session matching "${prefix}". Use --resume to list all.\n`);
         process.exit(1);
       }
-      const session = await loadResumableSession(match.id);
+      const session = await loadResumableSession(lookup.session.id);
       if (!session) {
-        console.error(`\n  Failed to load session ${match.id}.\n`);
+        console.error(`\n  Failed to load session ${lookup.session.id}.\n`);
         process.exit(1);
       }
       console.error(`\n  Resuming: ${session.title} (${session.messages.length} msgs)\n`);
@@ -1269,29 +1321,41 @@ export async function main() {
     process.exit(1);
   }
 
-  /** Ids of background jobs still running (or of unknown state), for the exit hint. Never throws. */
-  async function runningJobIds(): Promise<string[]> {
+  /** Report active and unverified jobs, excluding abandoned records as the manager does by default. */
+  async function backgroundJobExitLines(): Promise<string[]> {
     if (config.backgroundJobsEnabled !== true) return [];
     try {
       const { getSharedCoordinator } = await import("./background-jobs-integration.js");
-      const { isTerminalLifecycle } = await import("./background-jobs/types.js");
+      const { BackgroundJobError, isLiveLifecycle, isTerminalLifecycle } = await import("./background-jobs/types.js");
       const coordinator = await getSharedCoordinator();
-      const active = (await coordinator.list()).filter((job) => !isTerminalLifecycle(job.state));
-      // list() reads persisted state; poll() reconciles with live evidence so a crashed job is not listed.
-      const fresh = await Promise.all(active.map((job) => coordinator.poll(job.jobId).catch(() => job)));
-      return fresh.filter((job) => !isTerminalLifecycle(job.state)).map((job) => job.jobId);
+      const pending = (await coordinator.list()).filter((job) => !job.abandonment && !isTerminalLifecycle(job.state));
+      // Reconcile persisted state before reporting a job as active.
+      const fresh = await Promise.all(pending.map((job) => coordinator.poll(job.jobId).catch((error: unknown) => {
+        if (error instanceof BackgroundJobError && error.code === "not-found") return undefined;
+        return { ...job, state: "unknown" as const };
+      })));
+      const active: string[] = [];
+      const unverified: string[] = [];
+      for (const job of fresh) {
+        if (!job || job.abandonment || isTerminalLifecycle(job.state)) continue;
+        (isLiveLifecycle(job.state) ? active : unverified).push(job.jobId);
+      }
+      const lines: string[] = [];
+      if (active.length > 0) lines.push(`Active background jobs: ${active.join(", ")}  (inspect with /job)`);
+      if (unverified.length > 0) lines.push(`Unverified background jobs: ${unverified.join(", ")}  (inspect with /job)`);
+      return lines;
     } catch {
       return [];
     }
   }
 
-  /** Print a subtle reminder pointing at the most recent resumable session, and any jobs left running. */
+  /** Print the most recent resumable session and any background job notices. */
   async function showResumeHint() {
     try {
       const { listSessions } = await import("./config/history.js");
       const sessions = await listSessions();
-      const jobIds = await Promise.race([
-        runningJobIds(),
+      const jobLines = await Promise.race([
+        backgroundJobExitLines(),
         new Promise<string[]>((resolve) => setTimeout(() => resolve([]), 2000).unref()),
       ]);
       const lines: string[] = [];
@@ -1299,7 +1363,7 @@ export async function main() {
         lines.push(`Session ${detachedSessionRef.current} continues in the background.`);
         lines.push(`To resume: agav --resume ${detachedSessionRef.current}`);
       } else if (sessions.length > 0) lines.push(`To resume: agav --resume ${sessions[0]!.id}`);
-      if (jobIds.length > 0) lines.push(`Running background jobs: ${jobIds.join(", ")}  (inspect with /job)`);
+      lines.push(...jobLines);
       if (lines.length > 0) process.stderr.write(`\n${lines.map((line) => dim(line)).join("\n")}\n\n`);
     } catch { }
   }
@@ -1346,7 +1410,7 @@ export async function main() {
     // Never block startup on changelog/launch-state failures.
   }
 
-  const instance = render(<App config={config} keybindings={keybindings} resumeMessages={resumeMessages} resumeSessionId={resumeSessionId} resumeTokenUsage={resumeTokenUsage} resumeCompacted={resumeCompacted} resumeSessionName={initialSessionName} resumePermissionMode={resumePermissionMode} resumeRuntime={resumeRuntime} repoBranch={gitContext?.branch} enhancedKeyboard={enhancedKeyboard} showChangelogOnLaunch={showChangelogOnLaunch} shutdownRef={shutdownRef} detachedSessionRef={detachedSessionRef} />, {
+  const instance = render(<App config={config} keybindings={keybindings} resumeMessages={resumeMessages} resumeSessionId={resumeSessionId} resumeTokenUsage={resumeTokenUsage} resumeCompacted={resumeCompacted} resumeSessionName={initialSessionName} resumePermissionMode={resumePermissionMode} resumeRuntime={resumeRuntime} repoBranch={gitContext?.branch} enhancedKeyboard={enhancedKeyboard} showChangelogOnLaunch={showChangelogOnLaunch} startupWarning={startupWarning} shutdownRef={shutdownRef} detachedSessionRef={detachedSessionRef} />, {
     // App owns Ctrl+C so foreground workflows can abort and checkpoint before exit.
     exitOnCtrlC: false,
     // Alt-screen keeps the UI self-contained (no scrollback pollution, no
