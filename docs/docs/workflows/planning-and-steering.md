@@ -13,6 +13,7 @@ order: 4
 | `plan: <request>` | Require Agav to create a structured plan before it starts the request. |
 | `/plan` | Show this session's plan, its step states, and recorded verification commands. |
 | `/plan list` | List every plan saved for the current project, across all sessions. |
+| `/plan show <id>` | Show a saved plan's goal and step states by session ID or unambiguous prefix, without resuming its session. |
 | `/plan <n> <status>` | Manually set step `<n>` to `pending`, `in_progress`, `done`, or `failed`. |
 | `/plan clear` | Remove this session's plan when it is no longer useful. |
 | `no plan` or `skip plan` | Ask Agav to execute a request directly without creating a plan. |
