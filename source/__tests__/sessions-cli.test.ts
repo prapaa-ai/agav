@@ -130,4 +130,72 @@ describe("sessions-cli", () => {
     expect(exitCode).toBe(1);
     expect(consoleErrorMock).toHaveBeenCalledWith(expect.stringContaining("Failed to delete session 'session-abc-123'"));
   });
+
+  describe("show", () => {
+    const sessions = [
+      { id: "abc", title: "Example", createdAt: "2026-01-02T03:04:05Z", model: "test-model", provider: "test-provider", messages: [{ role: "user" as const, content: [{ type: "text" as const, text: "SECRET_TRANSCRIPT" }] }] },
+      { id: "abc-longer", title: "Other", createdAt: "2026-02-01", model: "other", provider: "other", messages: [] },
+      { id: "unique-id", title: "Unique", createdAt: "2026-03-01", model: "model", provider: "provider", messages: [] },
+    ];
+
+    beforeEach(() => vi.mocked(history.listSessions).mockResolvedValue(sessions));
+
+    it("shows metadata for an exact ID even when it prefixes another ID", async () => {
+      const before = JSON.stringify(sessions);
+      expect(await runSessionsCommand("show", ["abc"])).toBe(0);
+      const output = consoleLogMock.mock.calls.flat().join("\n");
+      expect(output).toBe("ID: abc\nTitle: Example\nProvider: test-provider\nModel: test-model\nCreated: 2026-01-02T03:04:05Z\nMessages: 1");
+      expect(output).not.toContain("SECRET_TRANSCRIPT");
+      expect(output).not.toContain("abc-longer");
+      expect(JSON.stringify(sessions)).toBe(before);
+      expect(history.deleteSession).not.toHaveBeenCalled();
+    });
+
+    it("shows a unique prefix", async () => {
+      expect(await runSessionsCommand("show", ["uni"])).toBe(0);
+      expect(consoleLogMock.mock.calls.flat().join("\n")).toContain("unique-id");
+    });
+
+    it.each([
+      ["2025-01-02T03:04:05Z", "2025-01-02T03:04:05Z"],
+      [undefined, "Unknown"],
+    ])("shows legacy sessions without a creation date", async (updatedAt, expected) => {
+      const legacy = { ...sessions[0]!, createdAt: undefined, updatedAt };
+      const before = JSON.stringify(legacy);
+      vi.mocked(history.listSessions).mockResolvedValue([legacy as unknown as typeof sessions[number]]);
+      expect(await runSessionsCommand("show", ["abc"])).toBe(0);
+      const output = consoleLogMock.mock.calls.flat().join("\n");
+      expect(output).toContain(`Created: ${expected}`);
+      expect(output).not.toContain("SECRET_TRANSCRIPT");
+      expect(JSON.stringify(legacy)).toBe(before);
+      expect(history.deleteSession).not.toHaveBeenCalled();
+    });
+
+    it("strips terminal controls from persisted metadata", async () => {
+      vi.mocked(history.listSessions).mockResolvedValue([{ ...sessions[0]!, title: "Safe\u001b[31m title\nforged" }]);
+      expect(await runSessionsCommand("show", ["abc"])).toBe(0);
+      const output = consoleLogMock.mock.calls.flat().join("\n");
+      expect(output).toContain("Title: Safe title forged");
+      expect(output).not.toContain("\u001b");
+    });
+
+    it("strips terminal controls from a rejected ID", async () => {
+      expect(await runSessionsCommand("show", ["missing\u001b[31m\nforged"])).toBe(1);
+      const output = consoleErrorMock.mock.calls.flat().join("\n");
+      expect(output).toContain("missing forged");
+      expect(output).not.toContain("\u001b");
+    });
+
+    it.each([
+      [[], "No session ID provided"],
+      [["  "], "No session ID provided"],
+      [["missing"], "not found"],
+      [["ab"], "Ambiguous session ID prefix"],
+      [["abc", "extra"], "Unexpected argument"],
+    ])("rejects invalid arguments %j", async (args, message) => {
+      expect(await runSessionsCommand("show", args)).toBe(1);
+      expect(consoleErrorMock.mock.calls.flat().join("\n")).toContain(message);
+      expect(history.deleteSession).not.toHaveBeenCalled();
+    });
+  });
 });
