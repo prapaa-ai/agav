@@ -1,7 +1,8 @@
 packages: []
 
-# Force patched versions of transitive deps with HIGH advisories
-# (zod GHSA-mrhx-c7xc-m3w5, body-parser GHSA-27r3-jxmh-p828).
+# Force patched versions of transitive deps with high or critical advisories
+# (zod GHSA-mrhx-c7xc-m3w5, body-parser GHSA-27r3-jxmh-p828,
+# cross-spawn GHSA-ghv9-86vm-4v8m).
 # These remediate rather than suppress: pnpm audit reports no known
 # vulnerabilities. Remove an entry once every dependent requires a
 # patched version on its own.
@@ -11,6 +12,7 @@ packages: []
 overrides:
   zod: 4.6.7
   body-parser: 2.4.0
+  cross-spawn: 7.1.2
 
 allowBuilds:
   esbuild: true
