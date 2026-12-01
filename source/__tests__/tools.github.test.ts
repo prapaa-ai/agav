@@ -162,7 +162,7 @@ describe("GitHub list limit", () => {
     ["list_prs", "pr", 100],
     ["list_issues", "issue", 1],
     ["list_issues", "issue", 50],
-  ])("passes --limit %i for %s and composes with state and repo", async (operation, cmd, limit) => {
+  ])("passes --limit $2 for $0 and composes with state and repo", async (operation, cmd, limit) => {
     const res = await githubTool.execute({ operation, limit, state: "closed", repo: "owner/repo" });
     expect(res).toEqual({ output: "ok", isError: false });
     expect(ghCalls()).toEqual([
