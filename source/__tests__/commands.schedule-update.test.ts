@@ -5,7 +5,7 @@ import { addScheduledTask, updateScheduledTask } from "../config/scheduler.js";
 import type { CommandContext } from "../commands/types.js";
 
 vi.mock("../commands/resource-manager.js", () => ({ openResourceManager: vi.fn() }));
-vi.mock("../config/scheduler.js", () => ({ updateScheduledTask: vi.fn(), addScheduledTask: vi.fn() }));
+vi.mock("../config/scheduler.js", async (importOriginal) => ({ ...await importOriginal<typeof import("../config/scheduler.js")>(), updateScheduledTask: vi.fn(), addScheduledTask: vi.fn() }));
 
 const update = vi.mocked(updateScheduledTask);
 const context = {} as CommandContext;

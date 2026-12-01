@@ -14,6 +14,10 @@ export interface ScheduledTask {
   lastRunAt?: string;
 }
 
+export function scheduledTaskName(prompt: string): string {
+  return prompt.replace(/\s+/g, " ").trim().slice(0, 40);
+}
+
 function getSchedulerPath(): string {
   return join(getAgavDir(), "scheduled-tasks.json");
 }

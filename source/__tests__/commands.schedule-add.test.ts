@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { CommandRegistry } from "../commands/registry.js";
 import { scheduleCommand } from "../commands/schedule.js";
 import { loadScheduledTasks } from "../config/scheduler.js";
+import { createResourceAdapter } from "../resources/adapters.js";
 import type { CommandContext } from "../commands/types.js";
 
 const storage = vi.hoisted(() => ({ directory: "" }));
@@ -25,8 +26,27 @@ it.each(["direct", "dispatch"])("preserves multiline prompt formatting through %
   else await new CommandRegistry().execute(`/schedule ${args}`, context);
   const saved = JSON.parse(await readFile(join(storage.directory, "scheduled-tasks.json"), "utf8"));
   expect(saved).toHaveLength(1);
-  expect(saved[0]).toMatchObject({ cron: "0 9 * * *", prompt, name: prompt.slice(0, 40) });
+  expect(saved[0]).toMatchObject({ cron: "0 9 * * *", prompt, name: 'Run these steps: first item print("a b")' });
   expect((await loadScheduledTasks())[0]?.prompt).toBe(prompt);
+  const listed = await scheduleCommand.execute("list", context);
+  expect(listed.type).toBe("message");
+  if (listed.type === "message") {
+    const lines = listed.text.split("\n");
+    expect(lines[1]).toContain(`${saved[0].id}  [ON]`);
+    expect(lines[1]!.endsWith(saved[0].name)).toBe(true);
+    expect(lines[2]!.trimStart()).toBe("Prompt: Run these steps:");
+    expect(listed.text).toContain(`Prompt: ${prompt}`);
+  }
+  expect(saved[0].name).not.toMatch(/[\r\n\t]/);
+});
+
+it("uses a single-line name when creating a schedule through the manager", async () => {
+  const prompt = "Run checks:\n    npm  test\n\tnpm run lint";
+  const adapter = createResourceAdapter("schedule");
+  await adapter.create!({ cron: "0 9 * * 1-5", prompt });
+  const [task] = await loadScheduledTasks();
+  expect(task).toMatchObject({ prompt, name: "Run checks: npm test npm run lint" });
+  expect((await adapter.list())[0]?.title).toBe(task!.name);
 });
 
 it.each([
