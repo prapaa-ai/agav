@@ -18,7 +18,7 @@ vi.mock("node:child_process", async (importOriginal) => ({
 
 import { watch } from "node:fs";
 import { execFile } from "node:child_process";
-import { watchCommand } from "../commands/watch.js";
+import { matchGlob, watchCommand } from "../commands/watch.js";
 import type { CommandContext } from "../commands/types.js";
 
 const DEBOUNCE_MS = 300;
@@ -134,5 +134,38 @@ describe("/watch glob matching", () => {
     latestWatcher().listener("change", "top.ts");
     vi.advanceTimersByTime(DEBOUNCE_MS);
     expect(commandsRun()).toEqual(["echo shallow"]);
+  });
+
+  it("matches patterns ending in /** at root and nested depths without matching sibling prefixes", async () => {
+    await run("source/** echo tree");
+
+    for (const file of ["top.ts", "sub/nested.ts", "a/b/c/deep.ts"]) {
+      latestWatcher().listener("change", file);
+      vi.advanceTimersByTime(DEBOUNCE_MS);
+    }
+    expect(commandsRun()).toEqual(["echo tree", "echo tree", "echo tree"]);
+    expect(matchGlob("source/**", "source2/top.ts", "linux")).toBe(false);
+  });
+
+  it("treats escaped literals like \\* and \\? literally without wildcard expansion", () => {
+    expect(matchGlob("source/\\*.ts", "source/*.ts", "linux")).toBe(true);
+    expect(matchGlob("source/\\*.ts", "source/foo.ts", "linux")).toBe(false);
+    expect(matchGlob("source/\\*.ts", "source/\\*.ts", "linux")).toBe(false);
+    expect(matchGlob("source/\\?.ts", "source/?.ts", "linux")).toBe(true);
+    expect(matchGlob("source/\\?.ts", "source/a.ts", "linux")).toBe(false);
+  });
+
+  it("preserves literal backslashes within one path segment on POSIX while treating them as separators on Windows", async () => {
+    expect(matchGlob("source/*.ts", "source/part\\name.ts", "darwin")).toBe(true);
+    expect(matchGlob("source/*.ts", "source/part\\name.ts", "linux")).toBe(true);
+    expect(matchGlob("source/*.ts", "source/part\\name.ts", "win32")).toBe(false);
+    expect(matchGlob("source/**/*.ts", "source/part\\name.ts", "win32")).toBe(true);
+
+    if (process.platform !== "win32") {
+      await run("source/*.ts echo posix-backslash");
+      latestWatcher().listener("change", "part\\name.ts");
+      vi.advanceTimersByTime(DEBOUNCE_MS);
+      expect(commandsRun()).toEqual(["echo posix-backslash"]);
+    }
   });
 });

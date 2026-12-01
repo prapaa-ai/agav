@@ -13,11 +13,19 @@ function stopWatcher(): void {
   activeWatcher = null
 }
 
-function matchGlob(pattern: string, filename: string): boolean {
-  const normalizedFilename = filename.replace(/\\/g, "/")
+export function matchGlob(
+  pattern: string,
+  filename: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  // Only Windows uses `\` as a path separator; on POSIX `\` can be a literal filename character.
+  const normalizedFilename = platform === "win32" ? filename.replace(/\\/g, "/") : filename
   const regex = pattern.replace(
-    /\/\*\*\/|\/\*\*|\*\*\/|\*\*|\*|\?|[.+^${}()|[\]\\]/g,
+    /\\[*?\\.+^${}()|[\]]|\/\*\*\/|\/\*\*|\*\*\/|\*\*|\*|\?|[.+^${}()|[\]\\]/g,
     (token) => {
+      if (token.length === 2 && token[0] === "\\") {
+        return `\\${token[1]!}`
+      }
       switch (token) {
         case "/**/":
           return "(?:/.*/|/)"
