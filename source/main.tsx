@@ -846,7 +846,11 @@ export async function main() {
 
   // Foreground workflows need neither an LLM provider nor the interactive host.
   if (flags.workflows) {
-    const { runWorkflowsCli } = await import("./cli/workflows-cli.js");
+    const { isWorkflowHelp, runWorkflowsCli } = await import("./cli/workflows-cli.js");
+    if (isWorkflowHelp(flags._ as string[])) {
+      process.exitCode = await runWorkflowsCli(flags._ as string[]);
+      return;
+    }
     const config = await loadConfig();
     // Clamp to the org floor: `-y` must not loosen a managed permission policy.
     if (flags.autoAccept) config.permissionMode = clampPermissionMode("auto-accept", config.orgPermissionFloor);
