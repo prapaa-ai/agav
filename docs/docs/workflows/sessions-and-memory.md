@@ -13,6 +13,7 @@ order: 3
 | `agav --resume` | Open an interactive picker for a saved session at startup. |
 | `agav --resume <id>` | Resume the saved session whose ID starts with `<id>`. |
 | `agav --name <title>` | Start a new interactive session with an initial name. |
+| `agav sessions show <id-or-prefix>` | Show saved session metadata without resuming it. |
 | `agav sessions delete <id>` | Delete a saved session by ID or unique prefix (alias: `rm`). |
 | `/resume [id]` | List saved sessions, or resume one by ID or prefix match. |
 | `/history [list]` | Browse saved sessions; use `list` for plain text. |
