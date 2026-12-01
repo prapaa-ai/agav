@@ -207,24 +207,33 @@ function parseCargoTest(output: string): TestResults {
   const failures: TestFailure[] = [];
   let passed = 0;
   let failed = 0;
+  let targetStart = 0;
 
-  for (const summaryMatch of output.matchAll(/^test result:.*?(\d+)\s+passed.*?(\d+)\s+failed/gm)) {
+  for (const summaryMatch of output.matchAll(/^test result:.*?(\d+)\s+passed.*?(\d+)\s+failed[^\r\n]*/gm)) {
+    const targetFailed = parseInt(summaryMatch[2]!, 10);
     passed += parseInt(summaryMatch[1]!, 10);
-    failed += parseInt(summaryMatch[2]!, 10);
-  }
+    failed += targetFailed;
 
-  const failSection = output.split("failures:").slice(1);
-  if (failSection.length > 0) {
-    const lines = failSection[0]!.split("\n");
-    for (const line of lines) {
-      const match = line.match(/^\s{4}(\S+)/);
-      if (match && match[1] && !match[1].startsWith("---")) {
-        failures.push({ test: match[1], error: "Test failed" });
+    if (targetFailed > 0) {
+      const targetOutput = output.slice(targetStart, summaryMatch.index);
+      for (const test of parseCargoFailureNames(targetOutput)) {
+        failures.push({ test, error: "Test failed" });
       }
     }
+    targetStart = summaryMatch.index + summaryMatch[0].length;
   }
 
   return { framework: "cargo test", passed, failed, errors: 0, failures };
+}
+
+function parseCargoFailureNames(output: string): string[] {
+  // Stop at libtest's first failures header, where captured output begins.
+  const [statusOutput = "", ...failureSections] = output.split(/^failures:\r?$/m);
+  const names = Array.from(statusOutput.matchAll(/^test (.+) \.\.\. FAILED\r?$/gm), (match) => match[1]!);
+  if (names.length > 0) return names;
+
+  const failureList = failureSections.at(-1) ?? "";
+  return Array.from(failureList.matchAll(/^ {4}(\S[^\r\n]*)/gm), (match) => match[1]!);
 }
 
 function parseOutput(framework: Framework, output: string): TestResults {

@@ -176,11 +176,12 @@ Bundled skills are compiled into the binary and cannot be removed, but `disable`
 ## Session subcommands
 
 ```bash
+agav sessions show <id-or-prefix>      # Show saved session metadata
 agav sessions delete <id>              # Delete a saved session by ID or unique prefix
 agav sessions rm <id>                  # Alias for delete
 ```
 
-`delete` (and its `rm` alias) accept an exact session ID or a unique ID prefix. An unknown ID returns an error; an ambiguous prefix that matches more than one session is rejected rather than guessing. List session IDs with `--resume` or the `/resume` slash command.
+`show` displays the ID, title, provider, model, creation time, and message count without resuming the session or printing its transcript. It accepts an exact ID (which takes precedence) or a unique ID prefix. `delete` (and its `rm` alias) also accept an ID or unique prefix. An unknown ID returns an error; an ambiguous prefix that matches more than one session is rejected rather than guessing. List session IDs with `--resume` or the `/resume` slash command.
 
 ## Enterprise login subcommands
 

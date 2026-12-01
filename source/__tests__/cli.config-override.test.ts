@@ -64,6 +64,19 @@ afterEach(() => {
 });
 
 describe("-c/--config flag parsing", () => {
+  it.each([["1", 1], ["2147483647", 2147483647], ["off", undefined], ["disabled", undefined]] as const)(
+    "parses providerIdleTimeout=%s", (value, expected) => {
+      expect(overridesWith(["-c", `providerIdleTimeout=${value}`]))
+        .toEqual([{ path: ["providerIdleTimeout"], value: expected }]);
+    },
+  );
+  it.each(["0", "-1", "1.5", "2147483648", "Infinity", "NaN", "1e3", "abc", ""])(
+    "rejects invalid providerIdleTimeout=%j before startup", (value) => {
+      expect(() => parseArgs(["-c", `providerIdleTimeout=${value}`])).toThrow(exitError);
+      expect(process.stderr.write).toHaveBeenCalledWith(expect.stringContaining("providerIdleTimeout"));
+      expect(createProvider).not.toHaveBeenCalled();
+    },
+  );
   it.each([
     { argv: ["-c", "effort=low"], expected: { path: ["effort"], value: "low" } },
     { argv: ["--config", "effort=low"], expected: { path: ["effort"], value: "low" } },
