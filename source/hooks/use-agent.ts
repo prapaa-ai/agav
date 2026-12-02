@@ -1030,6 +1030,24 @@ export function useAgent(
         let currentText = "";
         let currentThinking = "";
         let workerLaunch = false;
+        const flushPartialText = (suffix = "") => {
+          const partialText = currentText;
+          currentText = "";
+          currentThinking = "";
+          setStreamingText("");
+          setThinkingText("");
+          setToolCalls([]);
+          if (partialText && sessionRevision === sessionRevisionRef.current) {
+            setMessages((prev) => [
+              ...prev,
+              {
+                id: nextId(),
+                role: "assistant",
+                content: partialText + suffix,
+              },
+            ]);
+          }
+        };
 
         try {
           // Split per-turn context by how often it changes. Stable pieces (AGAV.md,
@@ -1548,6 +1566,7 @@ export function useAgent(
               case "error": {
                 // Cancellation (including retry backoff) is not a hard UI error.
                 if (abortController.signal.aborted) throw event.error;
+                flushPartialText();
                 const errorMsg = event.error.message || "Unknown error";
                 setError(errorMsg);
                 setMessages((prev) => [
@@ -1578,18 +1597,9 @@ export function useAgent(
             attachmentRef.current = { ...attachmentRef.current, attached: false, live: false };
           }
           if (abortController.signal.aborted) {
-            const partialText = currentText;
-            if (partialText && sessionRevision === sessionRevisionRef.current) {
-              setMessages((prev) => [
-                ...prev,
-                {
-                  id: nextId(),
-                  role: "assistant",
-                  content: partialText + "\n\n*(cancelled)*",
-                },
-              ]);
-            }
+            flushPartialText("\n\n*(cancelled)*");
           } else {
+            flushPartialText();
             const errMsg = err instanceof Error ? err.message : String(err);
             setError(errMsg || "Unknown error");
             setMessages((prev) => [
