@@ -225,6 +225,18 @@ describe("GitHub list label filtering", () => {
   it.each([
     ["list_prs", "pr"],
     ["list_issues", "issue"],
+  ])("trims surrounding spaces from the label for %s", async (operation, cmd) => {
+    const res = await githubTool.execute({ operation, label: " bug " });
+    expect(res.isError).toBe(false);
+    expect(ghCalls()).toEqual([
+      ["auth", "status"],
+      [cmd, "list", "--label", "bug"],
+    ]);
+  });
+
+  it.each([
+    ["list_prs", "pr"],
+    ["list_issues", "issue"],
   ])("omits --label for %s when label is not provided", async (operation, cmd) => {
     const res = await githubTool.execute({ operation });
     expect(res.isError).toBe(false);
@@ -240,6 +252,8 @@ describe("GitHub list label filtering", () => {
     { operation: "list_prs", label: 123 },
     { operation: "list_prs", label: null },
     { operation: "list_prs", label: ["bug"] },
+    { operation: "list_issues", label: "bug,enhancement" },
+    { operation: "list_prs", label: 'say "hi"' },
     { operation: "view_pr", label: "bug", number: 1 },
     { operation: "create_issue", label: "bug", title: "Title" },
     { operation: "comment_issue", label: "bug", number: 1, body: "hi" },

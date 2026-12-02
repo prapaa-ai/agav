@@ -111,7 +111,11 @@ export const githubTool: ToolDefinition = {
       if (typeof label !== "string" || !label.trim()) {
         return { output: "Invalid label: expected a nonblank string.", isError: true };
       }
+      if (/[,"]/.test(label)) {
+        return { output: "Invalid label: provide one label name without commas or quotes.", isError: true };
+      }
     }
+    const labelName = typeof label === "string" ? label.trim() : undefined;
     const repo = input.repo;
     const repoMatch = typeof repo === "string"
       ? /^(?:([a-z0-9]+(?:[.-][a-z0-9]+)*)\/)?[a-z0-9]+(?:-[a-z0-9]+)*\/(?!\.{1,2}$)[a-z0-9_.-]+$/i.exec(repo)
@@ -155,7 +159,7 @@ export const githubTool: ToolDefinition = {
         const args = ["pr", "list"];
         if (typeof state === "string") args.push("--state", state);
         if (typeof limit === "number") args.push("--limit", String(limit));
-        if (typeof label === "string") args.push("--label", label);
+        if (labelName) args.push("--label", labelName);
         const emptyMsg = state === "all" ? "No PRs found." : `No ${typeof state === "string" ? state : "open"} PRs.`;
         const result = await runInRepo(args);
         return {
@@ -188,7 +192,7 @@ export const githubTool: ToolDefinition = {
         const args = ["issue", "list"];
         if (typeof state === "string") args.push("--state", state);
         if (typeof limit === "number") args.push("--limit", String(limit));
-        if (typeof label === "string") args.push("--label", label);
+        if (labelName) args.push("--label", labelName);
         const emptyMsg = state === "all" ? "No issues found." : `No ${typeof state === "string" ? state : "open"} issues.`;
         const result = await runInRepo(args);
         return {
