@@ -71,6 +71,10 @@ export const githubTool: ToolDefinition = {
           maximum: 100,
           description: "Maximum number of items to return for list_prs and list_issues (1 to 100).",
         },
+        label: {
+          type: "string",
+          description: "Filter list_prs and list_issues by a single label name, such as \"good first issue\".",
+        },
       },
       required: ["operation"],
     },
@@ -97,6 +101,15 @@ export const githubTool: ToolDefinition = {
       }
       if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
         return { output: "Invalid limit: expected an integer from 1 to 100.", isError: true };
+      }
+    }
+    const label = input.label;
+    if (label !== undefined) {
+      if (op !== "list_prs" && op !== "list_issues") {
+        return { output: `label is only supported for list_prs and list_issues, not ${op}.`, isError: true };
+      }
+      if (typeof label !== "string" || !label.trim()) {
+        return { output: "Invalid label: expected a nonblank string.", isError: true };
       }
     }
     const repo = input.repo;
@@ -142,6 +155,7 @@ export const githubTool: ToolDefinition = {
         const args = ["pr", "list"];
         if (typeof state === "string") args.push("--state", state);
         if (typeof limit === "number") args.push("--limit", String(limit));
+        if (typeof label === "string") args.push("--label", label);
         const emptyMsg = state === "all" ? "No PRs found." : `No ${typeof state === "string" ? state : "open"} PRs.`;
         const result = await runInRepo(args);
         return {
@@ -174,6 +188,7 @@ export const githubTool: ToolDefinition = {
         const args = ["issue", "list"];
         if (typeof state === "string") args.push("--state", state);
         if (typeof limit === "number") args.push("--limit", String(limit));
+        if (typeof label === "string") args.push("--label", label);
         const emptyMsg = state === "all" ? "No issues found." : `No ${typeof state === "string" ? state : "open"} issues.`;
         const result = await runInRepo(args);
         return {
