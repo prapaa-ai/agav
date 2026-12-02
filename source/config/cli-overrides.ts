@@ -104,6 +104,9 @@ function coerceValue(key: string, spec: KeySpec, raw: string): unknown {
         fail(`-c ${key} expects a number, got ${JSON.stringify(raw)} (e.g. -c ${key}=42).`);
       }
       value = Number(raw);
+      if (key === "maxConcurrentWorkflowRuns" && (!Number.isSafeInteger(value) || (value as number) < 1)) {
+        fail(`-c ${key} expects a positive safe integer, got ${JSON.stringify(raw)}.`);
+      }
       if (INTEGER_KEYS.has(key) && (!Number.isSafeInteger(value) || (value as number) < 0)) {
         fail(`-c ${key} expects a non-negative integer, got ${JSON.stringify(raw)}.`);
       }
