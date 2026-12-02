@@ -101,6 +101,11 @@ export const readNotebookTool: ToolDefinition = {
           description:
             "Annotate code cells with their saved execution count, or a no-count label when null (default: false).",
         },
+        index_only: {
+          type: "boolean",
+          description:
+            "List matching one-based cell numbers and types without rendering sources, outputs, metadata, or execution counts (default: false).",
+        },
       },
       required: ["path"],
     },
@@ -123,6 +128,10 @@ export const readNotebookTool: ToolDefinition = {
     const includeExecCount = input.include_execution_count;
     if (includeExecCount !== undefined && typeof includeExecCount !== "boolean") {
       return { output: "include_execution_count must be a boolean", isError: true };
+    }
+    const indexOnly = input.index_only;
+    if (indexOnly !== undefined && typeof indexOnly !== "boolean") {
+      return { output: "index_only must be a boolean", isError: true };
     }
     const { start_cell: start, end_cell: end } = input;
     if (start !== undefined && !isCellBound(start)) {
@@ -161,6 +170,7 @@ export const readNotebookTool: ToolDefinition = {
         includeOutputs: includeOutputs !== false,
         includeMetadata: includeMetadata === true,
         includeExecCount: includeExecCount === true,
+        indexOnly: indexOnly === true,
         hasRange,
       };
       for (const part of notebookParts(nb, first, last, options)) {
@@ -199,6 +209,7 @@ interface NotebookPartOptions {
   includeOutputs: boolean;
   includeMetadata: boolean;
   includeExecCount: boolean;
+  indexOnly: boolean;
   hasRange: boolean;
 }
 
@@ -207,8 +218,12 @@ function* notebookParts(nb: Notebook, first: number, last: number, options: Note
   for (let i = first - 1; i < last; i++) {
     const cell = nb.cells[i]!;
     if (options.filterType && cell.cell_type !== options.filterType) continue;
-    if (emitted) yield "\n";
+    if (emitted && !options.indexOnly) yield "\n";
     emitted = true;
+    if (options.indexOnly) {
+      yield `Cell ${i + 1} [${cell.cell_type}]\n`;
+      continue;
+    }
     const count = options.includeExecCount && cell.cell_type === "code"
       ? ` (execution count: ${typeof cell.execution_count === "number" ? cell.execution_count : "none"})`
       : "";
