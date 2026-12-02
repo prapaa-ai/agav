@@ -513,13 +513,13 @@ function pickModel(
 
       anchor = undefined;
       selection = undefined;
-      if (key === "\x1b[A" || key === "k") {
+      if (key === "\x1b[A") {
         selected = Math.max(0, selected - 1);
         render();
         return;
       }
 
-      if (key === "\x1b[B" || key === "j") {
+      if (key === "\x1b[B") {
         selected = Math.min(filtered.length - 1, selected + 1);
         render();
         return;
