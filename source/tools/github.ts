@@ -65,6 +65,12 @@ export const githubTool: ToolDefinition = {
           enum: ["open", "closed", "merged", "all"],
           description: "Filter state for list_prs (open, closed, merged, all) and list_issues (open, closed, all). Defaults to open.",
         },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: 100,
+          description: "Maximum number of items to return for list_prs and list_issues (1 to 100).",
+        },
       },
       required: ["operation"],
     },
@@ -82,6 +88,15 @@ export const githubTool: ToolDefinition = {
         : ["open", "closed", "all"];
       if (typeof state !== "string" || !allowedStates.includes(state)) {
         return { output: `Invalid state for ${op}: expected ${allowedStates.join(", ")}.`, isError: true };
+      }
+    }
+    const limit = input.limit;
+    if (limit !== undefined) {
+      if (op !== "list_prs" && op !== "list_issues") {
+        return { output: `limit is only supported for list_prs and list_issues, not ${op}.`, isError: true };
+      }
+      if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+        return { output: "Invalid limit: expected an integer from 1 to 100.", isError: true };
       }
     }
     const repo = input.repo;
@@ -124,7 +139,9 @@ export const githubTool: ToolDefinition = {
       }
 
       case "list_prs": {
-        const args = typeof state === "string" ? ["pr", "list", "--state", state] : ["pr", "list"];
+        const args = ["pr", "list"];
+        if (typeof state === "string") args.push("--state", state);
+        if (typeof limit === "number") args.push("--limit", String(limit));
         const emptyMsg = state === "all" ? "No PRs found." : `No ${typeof state === "string" ? state : "open"} PRs.`;
         const result = await runInRepo(args);
         return {
@@ -154,7 +171,9 @@ export const githubTool: ToolDefinition = {
       }
 
       case "list_issues": {
-        const args = typeof state === "string" ? ["issue", "list", "--state", state] : ["issue", "list"];
+        const args = ["issue", "list"];
+        if (typeof state === "string") args.push("--state", state);
+        if (typeof limit === "number") args.push("--limit", String(limit));
         const emptyMsg = state === "all" ? "No issues found." : `No ${typeof state === "string" ? state : "open"} issues.`;
         const result = await runInRepo(args);
         return {
