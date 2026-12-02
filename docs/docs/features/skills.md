@@ -200,6 +200,7 @@ You can also toggle skills from the Installed tab of `/skills marketplace`
 agav skills list                 # all skills grouped by origin, with state
 agav skills disable pdf          # disable (bundled skills included)
 agav skills enable pdf           # re-enable
+agav skills info pdf             # show details, as /skills info does
 agav skills add <url|path>       # install
 agav skills remove <name>        # uninstall a global skill
 agav skills clear                # remove all user-installed skills

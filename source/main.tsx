@@ -786,6 +786,7 @@ export async function main() {
     $ agav skills remove <name>    Uninstall a global skill
     $ agav skills disable <name>   Disable a skill (bundled skills included)
     $ agav skills enable <name>    Re-enable a disabled skill
+    $ agav skills info <name>      Show a skill's details (disabled skills too)
     $ agav skills clear            Remove all user-installed skills
 
   Examples

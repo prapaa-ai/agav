@@ -164,6 +164,29 @@ async function setEnabledCommand(args: string[], enabled: boolean): Promise<numb
 }
 
 /**
+ * Print a skill's details, the same text `/skills info` shows. Disabled skills
+ * are included; nothing is enabled or run.
+ */
+async function skillInfoCommand(args: string[]): Promise<number> {
+  if (args.length === 0) {
+    console.error(`\nError: No skill name provided.\n`);
+    console.error(`Usage: agav skills info <name>\n`);
+    return 1;
+  }
+
+  const name = args.join(" ");
+  // commands.js pulls in the skill executor; only this action needs it.
+  const { describeSkill } = await import("../skills/commands.js");
+  const text = await describeSkill(name);
+  if (!text) {
+    console.error(`\nError: Skill "${name}" not found.\n`);
+    return 1;
+  }
+  console.log(`\n${text}\n`);
+  return 0;
+}
+
+/**
  * Main entry point for skill CLI commands.
  */
 export async function runSkillsCommand(command: string | undefined, args: string[]): Promise<number> {
@@ -198,9 +221,11 @@ export async function runSkillsCommand(command: string | undefined, args: string
       return await setEnabledCommand(args, true);
     case "disable":
       return await setEnabledCommand(args, false);
+    case "info":
+      return await skillInfoCommand(args);
     default:
       console.error(`\nError: Unknown command '${command}'\n`);
-      console.error("Available commands: list, add, remove, clear, enable, disable\n");
+      console.error("Available commands: list, add, remove, clear, enable, disable, info\n");
       return 1;
   }
 }
