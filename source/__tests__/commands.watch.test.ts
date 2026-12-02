@@ -83,6 +83,61 @@ describe("/watch pending callbacks", () => {
   });
 });
 
+describe("/watch status", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    watchers.length = 0;
+    execFileMock.mockClear();
+    watchMock.mockClear();
+  });
+
+  afterEach(async () => {
+    await run("stop");
+    vi.useRealTimers();
+  });
+
+  it("shows the active target and command without starting or running anything", async () => {
+    await run("source/**/*.ts npm test -- --run");
+    watchMock.mockClear();
+
+    const result = await run("");
+    vi.advanceTimersByTime(DEBOUNCE_MS);
+
+    expect(result).toMatchObject({
+      text: expect.stringContaining("Watcher: Active\nWatching: source/**/*.ts\nCommand: npm test -- --run\n"),
+    });
+    expect(watchMock).not.toHaveBeenCalled();
+    expect(latestWatcher().close).not.toHaveBeenCalled();
+    expect(commandsRun()).toEqual([]);
+  });
+
+  it("shows the replacement target after a successful replace", async () => {
+    await run("source echo old");
+    await run("docs echo new");
+
+    const { text } = (await run("")) as { text: string };
+    expect(text).toContain("Watching: docs\nCommand: echo new");
+    expect(text).not.toContain("echo old");
+  });
+
+  it("does not show stale values after stop or a failed replacement", async () => {
+    await run("source echo old");
+    await run("stop");
+    const afterStop = (await run("")) as { text: string };
+    expect(afterStop.text).toContain("Watcher: Inactive");
+    expect(afterStop.text).not.toContain("echo old");
+
+    await run("source echo old");
+    watchMock.mockImplementationOnce(() => {
+      throw new Error("ENOENT");
+    });
+    await run("missing echo new");
+    const afterFailure = (await run("")) as { text: string };
+    expect(afterFailure.text).toContain("Watcher: Inactive");
+    expect(afterFailure.text).not.toMatch(/echo (old|new)|missing/);
+  });
+});
+
 describe("/watch glob matching", () => {
   beforeEach(() => {
     vi.useFakeTimers();

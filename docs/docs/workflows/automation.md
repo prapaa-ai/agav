@@ -59,7 +59,7 @@ To run shell commands on a schedule that keeps firing while Agav is closed, use 
 | Command | Intent |
 | --- | --- |
 | `/watch <path|glob> <command>` | Run `<command>` when files under the path or glob change. |
-| `/watch` | Show the active watcher. |
+| `/watch` | Show whether a watcher is active and, if so, its path or glob and command. |
 | `/watch stop` | Stop the active watcher. |
 
 Run a trusted, non-interactive shell command once before automating it. Then watch a path or glob:
