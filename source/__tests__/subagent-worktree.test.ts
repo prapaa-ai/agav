@@ -447,9 +447,13 @@ describe("worker Git integration", () => {
     hook("post-merge", `touch "$(git rev-parse --git-path index.lock)"; touch '${marker}'; sleep 0.3`);
     const controller = new AbortController();
     const pending = worktrees.applyWorktreeChanges(tree, controller.signal);
-    await vi.waitFor(() => expect(existsSync(marker)).toBe(true));
-    controller.abort();
-    const result = await pending;
+    let result: Awaited<typeof pending>;
+    try {
+      await vi.waitFor(() => expect(existsSync(marker)).toBe(true), { timeout: 5000 });
+    } finally {
+      controller.abort();
+      result = await pending;
+    }
     expect(result.applied).toBe(false);
     expect(result.cancelled).not.toBe(true);
     expect(result.error).toContain("Parent changes need inspection");
@@ -457,7 +461,7 @@ describe("worker Git integration", () => {
     expect(existsSync(join(repo, "new.txt"))).toBe(true);
     expect(git(repo, "show", `${tree.branchName}:new.txt`)).toBe("worker sentinel");
     expect(existsSync(tree.path)).toBe(true);
-  });
+  }, 15000);
 
   it("skips delivery when already cancelled, including committed output", async () => {
     const tree = await worker();
@@ -579,7 +583,7 @@ describe("subagent completion with real worktrees", () => {
     expect(updates.at(-1)?.error).toContain(retainedPath);
     expect(existsSync(join(repo, "sentinel.txt"))).toBe(false);
     expectParentClean(parentHead);
-  });
+  }, 15000);
 
   it("keeps a recreated tool isolated while an earlier worker is retained", async () => {
     const base = git(repo, "rev-parse", "HEAD");

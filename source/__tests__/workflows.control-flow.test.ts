@@ -1,4 +1,4 @@
-import { describe, expect, it, beforeEach, afterEach } from "vitest";
+import { describe, expect, it, beforeEach, afterEach, vi } from "vitest";
 import type { AgentInvokeRequest, AgentInvoker } from "../workflows/agent-invoker.js";
 import type { AgentNodeDeps } from "../workflows/agent-node.js";
 import { runSummary } from "../workflows/background.js";
@@ -11,7 +11,7 @@ import { def, fakeHost, FakeCoordinator, jobDeps, registry, tempStore, testConfi
 
 let store: WorkflowStore, cleanup: () => Promise<void>;
 beforeEach(async () => { ({ store, cleanup } = await tempStore()); });
-afterEach(async () => { await cleanup(); });
+afterEach(async () => { vi.useRealTimers(); await cleanup(); });
 const config = testConfig();
 
 /** Invoker whose replies are taken in order (the last repeats); a function reply may throw or wait. */
@@ -150,7 +150,19 @@ describe("timeouts", () => {
   it("a job node timeout explicitly stops the job and gives timed_out", async () => {
     const coordinator = new FakeCoordinator();
     coordinator.pollStates = ["running"];
-    const done = await run(def([{ id: "j", type: "job", command: "sleep 100", timeoutSeconds: 0.1 }]), { coordinator });
+    let started!: () => void;
+    const jobStarted = new Promise<void>(resolve => { started = resolve; });
+    const start = coordinator.start.bind(coordinator);
+    vi.spyOn(coordinator, "start").mockImplementation(async request => {
+      const job = await start(request);
+      started();
+      return job;
+    });
+    vi.useFakeTimers();
+    const pending = run(def([{ id: "j", type: "job", command: "sleep 100", timeoutSeconds: 0.1 }]), { coordinator });
+    await jobStarted;
+    await vi.advanceTimersByTimeAsync(100);
+    const done = await pending;
     expect(coordinator.stops).toEqual(["job-1"]);
     expect(done.nodes[0]!.status).toBe("timed_out");
     expect(done.nodes[0]!.error).toMatch(/Timed out after 0.1s; the job was stopped/);
@@ -165,7 +177,16 @@ describe("timeouts", () => {
 
   it("the run deadline aborts the running node and gives timed_out, and is persisted", async () => {
     const created = await createRun(store, def([read("a"), { ...read("b"), dependsOn: ["a"] }], { policies: { maxRuntimeSeconds: 0.1 } }), {});
-    const done = await executeRun(store, created.id, registry, config, undefined, hangingHost());
+    let started!: () => void;
+    const nodeStarted = new Promise<void>(resolve => { started = resolve; });
+    const host = hangingHost();
+    const execute = host.executeTool!;
+    host.executeTool = async (...args) => { started(); return execute(...args); };
+    vi.useFakeTimers();
+    const pending = executeRun(store, created.id, registry, config, undefined, host);
+    await nodeStarted;
+    await vi.advanceTimersByTimeAsync(100);
+    const done = await pending;
     expect(done.status).toBe("timed_out");
     expect(statuses(done)).toEqual({ a: "timed_out", b: "pending" });
     expect(done.nodes[0]!.error).toMatch(/Run deadline exceeded/);
