@@ -87,7 +87,7 @@ OPENAI_BASE_URL=http://127.0.0.1:8080/v1 OPENAI_API_KEY=local \
 
 Here, `openai` selects the API format, not the host. Inference runs locally when the loopback URL is the effective endpoint. `local` is a placeholder for an unauthenticated server. If your server requires authentication, use its actual key.
 
-[LM Studio](https://lmstudio.ai/docs/developer/openai-compat) works the same way for GGUF models and, on Apple Silicon, MLX models. Start its local server, use `http://127.0.0.1:1234/v1` (the default), and pass the model ID shown by LM Studio. For Agav to use tools, the model and chat template must support tool calling.
+[LM Studio](https://lmstudio.ai/docs/developer/openai-compat) loads and runs GGUF models and, on Apple Silicon, MLX models locally. Agav connects to its OpenAI-compatible Chat Completions endpoint (`http://127.0.0.1:1234/v1` by default) using `--provider openai --openai-api chat` and the model ID shown by LM Studio; there is no `--provider mlx`. For Agav to use tools, the model and chat template must support tool calling. See the [GGUF and MLX setup guide](docs/docs/getting-started/local-models.md#serve-a-gguf-or-mlx-model-with-lm-studio) for step-by-step instructions.
 
 ## Why harness efficiency matters
 
