@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import render from "../ink/render.js";
 import { useAgent } from "../hooks/use-agent.js";
 import { RetryProvider } from "../providers/retry.js";
-import type { LLMProvider } from "../providers/types.js";
+import type { LLMProvider, StreamEvent, StreamParams } from "../providers/types.js";
 
 // Exercise the real agent loop and retry backoff; isolate only session side effects.
 vi.mock("../config/history.js", () => ({ saveSession: vi.fn() }));
@@ -48,4 +48,94 @@ describe("useAgent cancellation", () => {
       instance.unmount();
     }
   });
+
+  it.each([
+    { kind: "stream_error", withText: true, withTool: true },
+    { kind: "thrown_error", withText: true, withTool: true },
+    { kind: "stream_error", withText: false, withTool: false },
+    { kind: "thrown_error", withText: false, withTool: false },
+    { kind: "manual_cancel", withText: true, withTool: true },
+    { kind: "manual_cancel", withText: false, withTool: false },
+  ] as const)(
+    "preserves streamed text once without blank messages or unfinished tool calls ($kind, withText=$withText)",
+    async ({ kind, withText, withTool }) => {
+      const toolExecute = vi.fn(async () => ({ output: "should not run", isError: false }));
+      const provider: LLMProvider = {
+        name: "mock",
+        stream: (params: StreamParams) =>
+          (async function* (): AsyncGenerator<StreamEvent> {
+            if (withText) yield { type: "text_delta", text: "Partial reply" };
+            if (withTool) {
+              yield { type: "tool_call_start", toolCallId: "call_1", toolName: "echo_tool" };
+              yield { type: "tool_call_delta", toolCallId: "call_1", argsJson: '{"x":' };
+            }
+            if (kind === "stream_error") {
+              yield { type: "error", error: new Error("Stream failed") };
+              return;
+            }
+            if (kind === "thrown_error") {
+              throw new Error("Stream threw");
+            }
+            await new Promise<void>((_, reject) => {
+              if (params.signal?.aborted) return reject(new Error("Aborted"));
+              params.signal?.addEventListener("abort", () => reject(new Error("Aborted")), { once: true });
+            });
+          })(),
+      };
+      const stdout = new EventEmitter() as NodeJS.WriteStream;
+      Object.assign(stdout, { isTTY: true, columns: 80, rows: 24, write: () => true });
+      const stdin = new EventEmitter() as NodeJS.ReadStream;
+      Object.assign(stdin, { isTTY: true, setRawMode: () => stdin, resume: () => stdin, pause: () => stdin, read: () => null });
+      let agent: ReturnType<typeof useAgent>;
+      function App() {
+        agent = useAgent(provider, { provider: "anthropic", model: "mock", effort: "low", maxTokens: 1000, maxIterations: 2, errorRetries: 0, permissionMode: "auto-accept" });
+        return null;
+      }
+      const instance = render(createElement(App), { stdout, stdin, patchConsole: false, exitOnCtrlC: false });
+      try {
+        await instance.waitUntilRenderFlush();
+        agent!.toolRegistry.register({
+          schema: { name: "echo_tool", description: "echo", inputSchema: { type: "object", properties: {} } },
+          execute: toolExecute,
+        });
+        await agent!.submit("hello");
+        if (kind === "manual_cancel") {
+          if (withText) {
+            await vi.waitFor(() => expect(agent!.streamingText).toBe("Partial reply"));
+          } else {
+            await vi.waitFor(() => expect(agent!.isLoading).toBe(true));
+          }
+          agent!.cancel();
+          await vi.waitFor(() => expect(agent!.isLoading).toBe(false));
+        } else {
+          await vi.waitFor(() => expect(agent!.messages.some(m => m.isError) && !agent!.isLoading).toBe(true));
+        }
+
+        const assistants = agent!.messages.filter(m => m.role === "assistant");
+        const errors = agent!.messages.filter(m => m.isError);
+        if (withText) {
+          expect(assistants).toHaveLength(1);
+          expect(assistants[0]!.content).toBe(
+            kind === "manual_cancel" ? "Partial reply\n\n*(cancelled)*" : "Partial reply",
+          );
+        } else {
+          expect(assistants).toHaveLength(0);
+        }
+        if (kind === "manual_cancel") {
+          expect(errors).toEqual([]);
+        } else {
+          expect(errors).toHaveLength(1);
+          expect(errors[0]!.content).toContain(kind === "stream_error" ? "Stream failed" : "Stream threw");
+          expect(agent!.error).toBe(kind === "stream_error" ? "Stream failed" : "Stream threw");
+        }
+        expect(agent!.streamingText).toBe("");
+        expect(agent!.toolCalls).toEqual([]);
+        expect(toolExecute).not.toHaveBeenCalled();
+        const convBlocks = agent!.conversation.getMessages().flatMap(m => m.content);
+        expect(convBlocks.some(b => b.type === "tool_use")).toBe(false);
+      } finally {
+        instance.unmount();
+      }
+    },
+  );
 });
