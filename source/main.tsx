@@ -8,7 +8,7 @@ import {
   type ConfigOverride,
 } from "./config/cli-overrides.js";
 import { findClosest } from "./utils/suggestions.js";
-import { parseMaxTurns } from "./utils/cli-args.js";
+import { parseMaxTurns, parseOllamaPort } from "./utils/cli-args.js";
 import { createProvider } from "./providers/registry.js";
 import type { LLMProvider } from "./providers/types.js";
 import { fetchAvailableModels, findMatchingModels, type FetchedModel } from "./commands/model.js";
@@ -284,9 +284,9 @@ export function parseArgs(argv: string[]) {
     } else if (arg.startsWith("--ollama-host=")) {
       flags.ollamaHost = arg.slice("--ollama-host=".length);
     } else if (arg === "--ollama-port") {
-      flags.ollamaPort = argv[++i] ?? "";
+      flags.ollamaPort = parseOllamaPort(argv[++i] ?? "");
     } else if (arg.startsWith("--ollama-port=")) {
-      flags.ollamaPort = arg.slice("--ollama-port=".length);
+      flags.ollamaPort = parseOllamaPort(arg.slice("--ollama-port=".length));
     } else if (arg === "--ollama-endpoint") {
       flags.ollamaEndpoint = argv[++i] ?? "";
     } else if (arg.startsWith("--ollama-endpoint=")) {
@@ -1038,9 +1038,8 @@ export async function main() {
   if (typeof flags.ollamaHost === "string" && flags.ollamaHost) {
     config.ollamaHost = flags.ollamaHost as string;
   }
-  if (typeof flags.ollamaPort === "string" && flags.ollamaPort) {
-    const p = parseInt(flags.ollamaPort as string, 10);
-    if (!isNaN(p)) config.ollamaPort = p;
+  if (typeof flags.ollamaPort === "number") {
+    config.ollamaPort = flags.ollamaPort;
   }
   if (typeof flags.ollamaApiKey === "string" && flags.ollamaApiKey) {
     config.ollamaApiKey = flags.ollamaApiKey as string;
