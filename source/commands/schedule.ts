@@ -7,6 +7,7 @@ import {
   removeScheduledTask,
   setTaskEnabled,
   updateScheduledTask,
+  scheduledTaskName,
 } from "../config/scheduler.js"
 
 /**
@@ -67,9 +68,8 @@ export const scheduleCommand: SlashCommand = {
 
     /** Create a new scheduled task from a quoted cron expression and prompt. */
     if (action === "add") {
-      const rest = parts.slice(1).join(" ")
       /** Capture a quoted cron expression followed by the prompt text. */
-      const cronMatch = rest.match(/^"([^"]+)"\s+(.+)$/)
+      const cronMatch = args.trim().match(/^add\s+"([^"]+)"\s+([\s\S]+)$/i)
       if (!cronMatch) {
         return {
           type: "message",
@@ -78,8 +78,8 @@ export const scheduleCommand: SlashCommand = {
       }
       const cron = cronMatch[1]!
       const prompt = cronMatch[2]!
-      /** Derive a short display name from the first 40 prompt characters. */
-      const name = prompt.slice(0, 40)
+      /** Derive a compact display name without changing the prompt. */
+      const name = scheduledTaskName(prompt)
       try {
         const task = await addScheduledTask(name, cron, prompt)
         return {
