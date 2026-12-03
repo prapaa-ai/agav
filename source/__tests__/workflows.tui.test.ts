@@ -266,6 +266,80 @@ describe("WorkflowsTUI", () => {
       expect((await store.read(id!, registry)).inputs).toEqual({ who: "a" });
     } finally { ui.instance.unmount(); }
   });
+
+  /** Holds the next launch-preparation coordinator lookup until `release` (or `fail`) is called. */
+  function holdNextLaunchCheck() {
+    const real = deps.getCoordinator;
+    let release!: () => void, fail!: (error: Error) => void;
+    const gate = new Promise<void>((resolve, reject) => { release = resolve; fail = reject; });
+    let held = false;
+    deps.getCoordinator = async () => { if (!held) { held = true; await gate; } return real(); };
+    return { release, fail };
+  }
+
+  async function openGreeterAndSubmit() {
+    const dir = join(deps.cwd, ".agav", "workflows");
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, "greeter.json"), JSON.stringify(def([{ id: "gate", type: "approval", prompt: "hi ${inputs.who}?" }], { name: "greeter", inputs: { who: { type: "string", required: true } } })));
+    const ui = await mount();
+    await ui.key("R");
+    expect(ui.frame()).toContain("Run greeter · Inputs");
+    await ui.key("bob");
+    return ui;
+  }
+
+  it("Escape while inputs are being checked discards the late consent: no consent, no form, no launch", async () => {
+    const ui = await openGreeterAndSubmit();
+    try {
+      const check = holdNextLaunchCheck();
+      await ui.key("\r");
+      await ui.key("\x1b");
+      expect(ui.frame()).toContain("Run cancelled.");
+      check.release();
+      await ui.settle(); await ui.settle();
+      expect(ui.frame()).not.toContain("in the background?");
+      expect(ui.frame()).not.toContain("Run greeter · Inputs");
+      await ui.key("y");
+      expect(coordinator.starts).toHaveLength(0);
+      expect(await store.listIds()).toEqual([]);
+    } finally { ui.instance.unmount(); }
+  });
+
+  it("Escape while inputs are being checked discards a late error instead of reopening the form", async () => {
+    const ui = await openGreeterAndSubmit();
+    try {
+      const check = holdNextLaunchCheck();
+      await ui.key("\r");
+      await ui.key("\x1b");
+      expect(ui.frame()).toContain("Run cancelled.");
+      check.fail(new Error("background runs unavailable"));
+      await ui.settle(); await ui.settle();
+      expect(ui.frame()).not.toContain("Run greeter · Inputs");
+      expect(ui.frame()).not.toContain("background runs unavailable");
+    } finally { ui.instance.unmount(); }
+  });
+
+  it("a canceled form's late result does not replace a newly opened form", async () => {
+    const ui = await openGreeterAndSubmit();
+    try {
+      const check = holdNextLaunchCheck();
+      await ui.key("\r");
+      await ui.key("\x1b");
+      await ui.key("R");
+      expect(ui.frame()).toContain("Run greeter · Inputs");
+      check.release();
+      await ui.settle(); await ui.settle();
+      expect(ui.frame()).not.toContain("in the background?");
+      await ui.key("amy");
+      expect(ui.frame()).toContain("who: amy█");
+      await ui.key("\r");
+      expect(ui.frame()).toContain('Run workflow "greeter" in the background?');
+      await ui.key("y");
+      await vi.waitFor(() => { expect(coordinator.starts).toHaveLength(1); }, { timeout: 2500 });
+      const [id] = await store.listIds();
+      expect((await store.read(id!, registry)).inputs).toEqual({ who: "amy" });
+    } finally { ui.instance.unmount(); }
+  });
 });
 
 describe("WorkflowsTUI layout", () => {
