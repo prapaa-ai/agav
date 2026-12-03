@@ -79,3 +79,42 @@ describe("list_directory entry type", () => {
     expect(result.output).toMatch(/^Failed to list .*: permission denied$/);
   });
 });
+
+describe("list_directory directories_first", () => {
+  it("groups directories first and keeps alphabetical order within each group", async () => {
+    const result = await listDirectoryTool.execute({ directories_first: true });
+    expect(result).toEqual({
+      output: "a-dir-link/\nz-dir/\nw-file  7B\nx-other  7B\ny-unclassified",
+      isError: false,
+    });
+  });
+
+  it.each([undefined, false])("keeps the existing ordering when it is %s", async (directories_first) => {
+    const result = await listDirectoryTool.execute({ directories_first });
+    expect(result.output).toBe("a-dir-link/\nw-file  7B\nx-other  7B\ny-unclassified\nz-dir/");
+  });
+
+  it("keeps the type and hidden filters", async () => {
+    expect((await listDirectoryTool.execute({ directories_first: true, type: "files" })).output).toBe("w-file  7B");
+    expect((await listDirectoryTool.execute({ directories_first: true, type: "directories" })).output).toBe(
+      "a-dir-link/\nz-dir/",
+    );
+    mockRead.mockResolvedValue([".a-hidden-dir", "b-file", "c-dir"] as never);
+    mockStat.mockImplementation(async (path) => {
+      const name = basename(String(path));
+      return { isDirectory: () => name.endsWith("dir"), isFile: () => name === "b-file", size: 1 } as Awaited<
+        ReturnType<typeof stat>
+      >;
+    });
+    expect((await listDirectoryTool.execute({ directories_first: true })).output).toBe("c-dir/\nb-file  1B");
+    expect((await listDirectoryTool.execute({ directories_first: true, include_hidden: true })).output).toBe(
+      ".a-hidden-dir/\nc-dir/\nb-file  1B",
+    );
+  });
+
+  it("rejects a non-boolean value before reading the directory", async () => {
+    const result = await listDirectoryTool.execute({ directories_first: "yes" });
+    expect(result).toEqual({ output: "directories_first must be a boolean", isError: true });
+    expect(mockRead).not.toHaveBeenCalled();
+  });
+});

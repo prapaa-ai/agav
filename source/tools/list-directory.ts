@@ -24,6 +24,10 @@ export const listDirectoryTool: ToolDefinition = {
           type: "boolean",
           description: "Include names starting with a dot (default: false)",
         },
+        directories_first: {
+          type: "boolean",
+          description: "List directories before other entries, each group in alphabetical order (default: false)",
+        },
       },
       required: [],
     },
@@ -38,12 +42,17 @@ export const listDirectoryTool: ToolDefinition = {
     if (includeHidden !== undefined && typeof includeHidden !== "boolean") {
       return { output: "include_hidden must be a boolean", isError: true };
     }
+    const directoriesFirst = input.directories_first;
+    if (directoriesFirst !== undefined && typeof directoriesFirst !== "boolean") {
+      return { output: "directories_first must be a boolean", isError: true };
+    }
     const filter = type === "files" || type === "directories" ? type : undefined;
     const dirPath = resolve(String(input.path ?? "."));
 
     try {
       const entries = await readdir(dirPath);
       const lines: string[] = [];
+      const directoryLines: string[] = [];
 
       for (const entry of entries.sort()) {
         if (!includeHidden && entry.startsWith(".")) continue;
@@ -51,7 +60,10 @@ export const listDirectoryTool: ToolDefinition = {
           const fullPath = join(dirPath, entry);
           const info = await stat(fullPath);
           if (info.isDirectory()) {
-            if (filter !== "files") lines.push(`${entry}/`);
+            if (filter !== "files") {
+              lines.push(`${entry}/`);
+              directoryLines.push(`${entry}/`);
+            }
           } else if (!filter || (filter === "files" && info.isFile())) {
             const size = formatSize(info.size);
             lines.push(`${entry}  ${size}`);
@@ -63,6 +75,12 @@ export const listDirectoryTool: ToolDefinition = {
 
       if (lines.length === 0) {
         return { output: filter ? `No ${filter} found.` : "Directory is empty.", isError: false };
+      }
+
+      if (directoriesFirst === true) {
+        const directories = new Set(directoryLines);
+        const ordered = [...directoryLines, ...lines.filter((line) => !directories.has(line))];
+        return { output: ordered.join("\n"), isError: false };
       }
 
       return { output: lines.join("\n"), isError: false };
