@@ -91,16 +91,19 @@ function parseResults(html: string): SearchResult[] {
   const results: SearchResult[] = [];
 
   const linkRegex = /<a[^>]+class="result__a"[^>]*href="([^"]*)"[^>]*>(.*?)<\/a>/gs;
-  const snippetRegex = /<a[^>]+class="result__snippet"[^>]*>(.*?)<\/a>/gs;
+  const snippetRegex = /<a[^>]+class="result__snippet"[^>]*>(.*?)<\/a>/s;
 
   const links = [...html.matchAll(linkRegex)];
-  const snippets = [...html.matchAll(snippetRegex)];
 
   for (let i = 0; i < links.length; i++) {
     const link = links[i]!;
     let url = link[1] ?? "";
     const title = stripTags(link[2] ?? "");
-    const snippet = stripTags(snippets[i]?.[1] ?? "");
+    // Only look for a snippet between this result's link and the next one,
+    // so a result without a snippet never borrows a later result's text.
+    const start = link.index! + link[0].length;
+    const end = links[i + 1]?.index ?? html.length;
+    const snippet = stripTags(html.slice(start, end).match(snippetRegex)?.[1] ?? "");
 
     // DuckDuckGo wraps URLs in a redirect
     const uddg = url.match(/uddg=([^&]+)/);
