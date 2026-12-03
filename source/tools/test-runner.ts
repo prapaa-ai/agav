@@ -23,6 +23,24 @@ interface TestResults {
 
 type Framework = "pytest" | "vitest" | "jest" | "go" | "cargo" | "unknown";
 
+/** Config files that only count as pytest markers when they declare a pytest section. */
+const PYTEST_SECTION_MARKERS: Record<string, RegExp> = {
+  "setup.cfg": /^\s*\[(?:tool:pytest|pytest)\]/m,
+  "pyproject.toml": /^\s*\[tool\.pytest(?:\.ini_options)?\]/m,
+};
+
+/** True when a pyproject.toml or setup.cfg declares a pytest configuration section (commented-out ones do not count). */
+async function declaresPytestSection(path: string, file: string): Promise<boolean> {
+  const marker = PYTEST_SECTION_MARKERS[file];
+  if (!marker) return false;
+  try {
+    const { readFile } = await import("node:fs/promises");
+    return marker.test(await readFile(join(path, file), "utf-8"));
+  } catch {
+    return false;
+  }
+}
+
 export async function detectFramework(path: string): Promise<Framework> {
   const checks: [string, Framework][] = [
     ["pytest.ini", "pytest"],
@@ -44,6 +62,7 @@ export async function detectFramework(path: string): Promise<Framework> {
   for (const [file, fw] of checks) {
     try {
       await stat(join(path, file));
+      if (file in PYTEST_SECTION_MARKERS && !(await declaresPytestSection(path, file))) continue;
       return fw;
     } catch {}
   }

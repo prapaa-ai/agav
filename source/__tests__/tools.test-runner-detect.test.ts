@@ -26,6 +26,40 @@ describe("test-runner framework detection", () => {
   });
 
   it.each([
+    ["pyproject.toml", "[tool.pytest.ini_options]\naddopts = \"-q\"\n"],
+    ["pyproject.toml", "[tool.pytest]\nminversion = \"9.0\"\n"],
+    ["setup.cfg", "[tool:pytest]\naddopts = -q\n"],
+    ["setup.cfg", "[pytest]\naddopts = -q\n"],
+  ])("detects pytest from a pytest section in %s", async (file, content) => {
+    await writeFile(join(tempDir, file), content, "utf8");
+    await expect(detectFramework(tempDir)).resolves.toBe("pytest");
+  });
+
+  it.each([
+    ["pyproject.toml", "[project]\nname = \"demo\"\n\n[tool.ruff]\nline-length = 100\n"],
+    ["pyproject.toml", "# [tool.pytest.ini_options]\n[tool.ruff]\nline-length = 100\n"],
+    ["setup.cfg", "[metadata]\nname = demo\n\n[flake8]\nmax-line-length = 100\n"],
+    ["setup.cfg", "# [tool:pytest]\n[flake8]\nmax-line-length = 100\n"],
+  ])("does not infer pytest from %s without a pytest section", async (file, content) => {
+    await writeFile(join(tempDir, file), content, "utf8");
+    await expect(detectFramework(tempDir)).resolves.toBe("unknown");
+  });
+
+  it("lets a configured JavaScript runner win over a packaging-only pyproject.toml", async () => {
+    await writeFile(join(tempDir, "pyproject.toml"), "[build-system]\nrequires = [\"setuptools\"]\n", "utf8");
+    await writeFile(join(tempDir, "vitest.config.ts"), "export default {};\n", "utf8");
+    await expect(detectFramework(tempDir)).resolves.toBe("vitest");
+  });
+
+  it("still detects pytest from pytest.ini and from test_*.py files", async () => {
+    await writeFile(join(tempDir, "pytest.ini"), "[pytest]\n", "utf8");
+    await expect(detectFramework(tempDir)).resolves.toBe("pytest");
+    await rm(join(tempDir, "pytest.ini"));
+    await writeFile(join(tempDir, "test_sample.py"), "def test_x():\n    pass\n", "utf8");
+    await expect(detectFramework(tempDir)).resolves.toBe("pytest");
+  });
+
+  it.each([
     "vitest.config.ts",
     "vitest.config.js",
     "vitest.config.mts",
