@@ -197,5 +197,72 @@ describe("sessions-cli", () => {
       expect(consoleErrorMock.mock.calls.flat().join("\n")).toContain(message);
       expect(history.deleteSession).not.toHaveBeenCalled();
     });
+
+    describe("--json", () => {
+      const parseOutput = () => {
+        expect(consoleLogMock).toHaveBeenCalledTimes(1);
+        return JSON.parse(consoleLogMock.mock.calls[0][0]);
+      };
+
+      it("prints one JSON object with metadata and a numeric message count", async () => {
+        expect(await runSessionsCommand("show", ["abc", "--json"])).toBe(0);
+        expect(consoleLogMock.mock.calls[0][0]).not.toContain("SECRET_TRANSCRIPT");
+        expect(parseOutput()).toEqual({
+          id: "abc",
+          title: "Example",
+          provider: "test-provider",
+          model: "test-model",
+          createdAt: "2026-01-02T03:04:05Z",
+          messageCount: 1,
+        });
+        expect(consoleErrorMock).not.toHaveBeenCalled();
+        expect(history.deleteSession).not.toHaveBeenCalled();
+      });
+
+      it("accepts the flag before the ID and resolves a unique prefix", async () => {
+        expect(await runSessionsCommand("show", ["--json", "uni"])).toBe(0);
+        expect(parseOutput()).toMatchObject({ id: "unique-id", messageCount: 0 });
+      });
+
+      it.each([
+        ["2025-01-02T03:04:05Z", "2025-01-02T03:04:05Z"],
+        [undefined, null],
+      ])("falls back for legacy sessions without a creation date", async (updatedAt, expected) => {
+        const legacy = { ...sessions[0]!, createdAt: undefined, updatedAt };
+        vi.mocked(history.listSessions).mockResolvedValue([legacy as unknown as typeof sessions[number]]);
+        expect(await runSessionsCommand("show", ["abc", "--json"])).toBe(0);
+        expect(parseOutput().createdAt).toBe(expected);
+      });
+
+      it("keeps exact metadata while escaping terminal controls", async () => {
+        const title = "Safe\u001b[31m title\n\u009bforged";
+        vi.mocked(history.listSessions).mockResolvedValue([{ ...sessions[0]!, title }]);
+        expect(await runSessionsCommand("show", ["abc", "--json"])).toBe(0);
+        const raw = consoleLogMock.mock.calls[0][0] as string;
+        expect(raw).not.toMatch(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/);
+        expect(parseOutput().title).toBe(title);
+      });
+
+      it.each([
+        [["--json"], "No session ID provided"],
+        [["missing", "--json"], "not found"],
+        [["ab", "--json"], "Ambiguous session ID prefix"],
+        [["abc", "extra", "--json"], "Unexpected argument"],
+        [["abc", "--json", "--bogus"], "Unknown option '--bogus'"],
+      ])("preserves errors for %j", async (args, message) => {
+        expect(await runSessionsCommand("show", args)).toBe(1);
+        expect(consoleErrorMock.mock.calls.flat().join("\n")).toContain(message);
+        expect(consoleLogMock).not.toHaveBeenCalled();
+      });
+    });
+  });
+
+  it.each(["delete", "rm"])("rejects --json for %s without deleting", async (command) => {
+    vi.mocked(history.listSessions).mockResolvedValue([
+      { id: "session-abc-123", title: "Test", createdAt: "", model: "", provider: "", messages: [] },
+    ]);
+    expect(await runSessionsCommand(command, ["session-abc-123", "--json"])).toBe(1);
+    expect(consoleErrorMock).toHaveBeenCalledWith(expect.stringContaining("Unknown option '--json'"));
+    expect(history.deleteSession).not.toHaveBeenCalled();
   });
 });

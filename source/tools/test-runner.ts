@@ -15,6 +15,8 @@ interface TestResults {
   passed: number;
   failed: number;
   errors: number;
+  /** Only pytest reports this; a skip is neither a pass nor a failure. */
+  skipped?: number;
   failures: TestFailure[];
   raw?: string;
 }
@@ -113,6 +115,7 @@ function parsePytest(output: string): TestResults {
   passed = Number(summary.match(/(\d+)\s+passed/)?.[1] ?? 0);
   failed = Number(summary.match(/(\d+)\s+failed/)?.[1] ?? 0);
   errors = Number(summary.match(/(\d+)\s+errors?/)?.[1] ?? 0);
+  const skipped = Number(summary.match(/(\d+)\s+skipped/)?.[1] ?? 0);
 
   const failureBlocks = output.split(/^FAILED\s+/m).slice(1);
   for (const block of failureBlocks) {
@@ -144,7 +147,7 @@ function parsePytest(output: string): TestResults {
     }
   }
 
-  return { framework: "pytest", passed, failed, errors, failures };
+  return { framework: "pytest", passed, failed, errors, skipped, failures };
 }
 
 function parseJsTest(output: string, framework: string): TestResults {
@@ -250,7 +253,7 @@ function parseOutput(framework: Framework, output: string): TestResults {
 function formatResults(results: TestResults): string {
   const lines: string[] = [];
   lines.push(`Framework: ${results.framework}`);
-  lines.push(`Passed: ${results.passed} | Failed: ${results.failed}${results.errors ? ` | Errors: ${results.errors}` : ""}`);
+  lines.push(`Passed: ${results.passed} | Failed: ${results.failed}${results.errors ? ` | Errors: ${results.errors}` : ""}${results.skipped ? ` | Skipped: ${results.skipped}` : ""}`);
 
   if (results.failures.length > 0) {
     lines.push("");
