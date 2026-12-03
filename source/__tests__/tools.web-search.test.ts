@@ -37,6 +37,28 @@ describe("tools/web_search", () => {
     await expect(pending).resolves.toEqual({ output: "Search timed out after 30s.", isError: true });
   });
 
+  it.each([
+    ["absent", {}],
+    ["empty", { query: "" }],
+    ["whitespace-only", { query: "  \t\n " }],
+    ["a number", { query: 42 }],
+    ["null", { query: null }],
+  ])("rejects a query that is %s before any request", async (_label, input) => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const result = await webSearchTool.execute(input as Record<string, unknown>);
+    expect(result.isError).toBe(true);
+    expect(result.output).toMatch(/query is required/);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("still sends a nonblank query unchanged", async () => {
+    const fetchMock = vi.fn(async (_url: string | URL | Request) => new Response(""));
+    vi.stubGlobal("fetch", fetchMock);
+    await webSearchTool.execute({ query: "  agav cli " });
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain("q=" + encodeURIComponent("  agav cli "));
+  });
+
   it("keeps reporting other network errors as search failures", async () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("fetch failed")));
     await expect(search()).resolves.toEqual({ output: "Search failed: fetch failed", isError: true });
