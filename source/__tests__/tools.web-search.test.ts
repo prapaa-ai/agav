@@ -75,4 +75,30 @@ describe("tools/web_search", () => {
       isError: false,
     });
   });
+
+  it("keeps each snippet with its own result when one has no snippet", async () => {
+    const row = (n: number, snippet?: string) =>
+      `<div class="result"><a class="result__a" href="https://duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2F${n}%3Fa%3D1&rut=x">Item ${n}</a>` +
+      (snippet ? `<a class="result__snippet" href="#">${snippet}</a>` : "") +
+      "</div>";
+    const html = row(1, "First") + row(2) + row(3, "Third") + row(4, "Fourth");
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(html)));
+
+    await expect(search()).resolves.toEqual({
+      output: [
+        "1. Item 1\n   https://example.com/1?a=1\n   First",
+        "2. Item 2\n   https://example.com/2?a=1\n   ",
+        "3. Item 3\n   https://example.com/3?a=1\n   Third",
+        "4. Item 4\n   https://example.com/4?a=1\n   Fourth",
+      ].join("\n\n"),
+      isError: false,
+    });
+
+    const capped = await webSearchTool.execute({ query: "agav", max_results: 3 });
+    expect(capped.output).toBe(
+      "1. Item 1\n   https://example.com/1?a=1\n   First\n\n" +
+        "2. Item 2\n   https://example.com/2?a=1\n   \n\n" +
+        "3. Item 3\n   https://example.com/3?a=1\n   Third",
+    );
+  });
 });
