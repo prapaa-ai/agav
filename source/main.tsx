@@ -722,6 +722,7 @@ export async function main() {
     $ agav skills [command]        Manage skills
     $ agav sessions show <id-or-prefix> [--json]  Show saved session metadata
     $ agav sessions delete <id>    Delete a saved session (alias: rm)
+    $ agav mcp list                List configured MCP servers without connecting
     $ agav mcp auth <name>         Sign in to an OAuth-protected MCP server
     $ agav mcp logout <name>       Remove cached MCP OAuth credentials
     $ agav workflows help          Background JSON/YAML tool/approval/job workflows (opt-in)
@@ -839,7 +840,7 @@ export async function main() {
     return;
   }
 
-  // MCP authentication does not require an LLM provider or a running TUI.
+  // MCP commands do not require an LLM provider or a running TUI.
   if (flags.mcp) {
     const { runMCPCommand } = await import("./cli/mcp-cli.js");
     const args = (flags._ as string[]).slice(1);
