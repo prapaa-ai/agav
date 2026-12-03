@@ -22,11 +22,12 @@ function completeFencedBlocks(text: string): string[] {
 export const copyCommand: SlashCommand = {
   name: "copy",
   description: "Copy an assistant response to the clipboard",
-  argumentHint: "[N | code [N] [--response M]]",
-  usage: "Usage: /copy [N | code [N] [--response M]]\n\n"
+  argumentHint: "[N | code [N] [--response M] | prompt [N]]",
+  usage: "Usage: /copy [N | code [N] [--response M] | prompt [N]]\n\n"
     + "Use /copy [N] to copy the Nth-most-recent assistant response (default: latest).\n"
     + "Use /copy code [N] to copy the Nth complete fenced code block in the latest response (default: first).\n"
-    + "Add --response M to take the block from the Mth-most-recent response, numbered as in /copy M.",
+    + "Add --response M to take the block from the Mth-most-recent response, numbered as in /copy M.\n"
+    + "Use /copy prompt [N] to copy the Nth-most-recent prompt you typed (default: latest), without model-facing context.",
   async execute(args: string, context: CommandContext): Promise<CommandResult> {
     const messages = context.conversation.getMessages();
     // Only count assistant turns that have at least one non-blank text block.
@@ -41,6 +42,33 @@ export const copyCommand: SlashCommand = {
 
     const noMessages: CommandResult = { type: "message", text: "Nothing to copy (no assistant messages found)." };
     const input = args.trim();
+
+    if (/^prompt(?:\s|$)/.test(input)) {
+      const index = input.slice("prompt".length).trim();
+      const n = index ? Number(index) : 1;
+      if ((index && !/^\d+$/.test(index)) || !Number.isSafeInteger(n) || n < 1) {
+        return { type: "message", text: "Invalid prompt number. Expected a positive integer." };
+      }
+      // Prefer the text as typed, then the display text, then the message's own text blocks.
+      const prompts = messages.flatMap((msg) => {
+        if (msg.role !== "user" || msg.internal) return [];
+        const text = [
+          msg.sourceText,
+          msg.displayText,
+          msg.content.filter((b) => b.type === "text").map((b) => b.text).join("\n"),
+        ].find((candidate) => candidate?.trim());
+        return text?.trim() ? [text] : [];
+      });
+      if (prompts.length === 0) {
+        return { type: "message", text: "Nothing to copy (no user prompts found)." };
+      }
+      if (n > prompts.length) {
+        return { type: "message", text: `Nothing to copy (only ${prompts.length} prompt${prompts.length === 1 ? "" : "s"} available).` };
+      }
+      writeClipboard(process.stdout, prompts[prompts.length - n]!);
+      return { type: "message", text: n === 1 ? "Copied last prompt to clipboard." : `Copied prompt -${n} to clipboard.` };
+    }
+
     const copyingCode = /^code(?:\s|$)/.test(input);
     // /copy code reports a bad block or response number even when there is no history.
     if (assistantMessages.length === 0 && !copyingCode) {

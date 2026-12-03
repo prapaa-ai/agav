@@ -341,3 +341,61 @@ describe("commands/copy", () => {
     expect(writeClipboardMock).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("/copy prompt", () => {
+  const text = (value: string) => [{ type: "text" as const, text: value }];
+  const conversation: Message[] = [
+    { role: "user", content: text("model-facing: first\n<context>x</context>"), sourceText: "first typed", displayText: "first shown" },
+    { role: "assistant", content: text("reply one") },
+    { role: "user", content: text("model-facing: second"), displayText: "second shown" },
+    { role: "user", content: text("steering text"), internal: true },
+    { role: "user", content: text("   ") },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "ok" } as any] },
+    { role: "assistant", content: text("reply two") },
+    { role: "user", content: text("legacy third") },
+  ];
+
+  beforeEach(() => {
+    writeClipboardMock.mockClear();
+  });
+
+  it("copies the latest prompt by default, preferring typed text, then display text, then text blocks", async () => {
+    const context = createContext(conversation);
+    expect((await copyCommand.execute("prompt", context) as any).text).toBe("Copied last prompt to clipboard.");
+    expect(writeClipboardMock).toHaveBeenLastCalledWith(process.stdout, "legacy third");
+
+    expect((await copyCommand.execute("prompt 2", context) as any).text).toBe("Copied prompt -2 to clipboard.");
+    expect(writeClipboardMock).toHaveBeenLastCalledWith(process.stdout, "second shown");
+
+    await copyCommand.execute("prompt 3", context);
+    expect(writeClipboardMock).toHaveBeenLastCalledWith(process.stdout, "first typed");
+  });
+
+  it("skips internal, blank and tool-result messages when counting", async () => {
+    const context = createContext(conversation);
+    const result = await copyCommand.execute("prompt 4", context);
+    expect((result as any).text).toBe("Nothing to copy (only 3 prompts available).");
+    expect(writeClipboardMock).not.toHaveBeenCalled();
+  });
+
+  it.each(["prompt 0", "prompt -1", "prompt abc", "prompt 1.5", "prompt 1 2"])(
+    "leaves the clipboard alone for invalid input %s",
+    async (input) => {
+      const result = await copyCommand.execute(input, createContext(conversation));
+      expect((result as any).text).toBe("Invalid prompt number. Expected a positive integer.");
+      expect(writeClipboardMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it("reports when there are no user prompts", async () => {
+    const result = await copyCommand.execute("prompt", createContext([{ role: "assistant", content: text("hi") }]));
+    expect((result as any).text).toBe("Nothing to copy (no user prompts found).");
+    expect(writeClipboardMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps the existing reply and code behavior", async () => {
+    const context = createContext(conversation);
+    await copyCommand.execute("", context);
+    expect(writeClipboardMock).toHaveBeenLastCalledWith(process.stdout, "reply two");
+  });
+});
