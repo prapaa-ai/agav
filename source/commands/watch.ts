@@ -15,6 +15,34 @@ function stopWatcher(): void {
   activeTarget = null
 }
 
+const WATCH_TIMEOUT_MS = 30_000
+
+/** Text to report for a finished /watch command: its captured output plus a failure or timeout diagnostic. */
+export function formatWatchReport(
+  filename: string,
+  command: string,
+  error: (Error & { code?: number | string; killed?: boolean; signal?: string | null }) | null,
+  stdout: string,
+  stderr: string,
+): string | null {
+  const output = `${stdout ?? ""}${stderr ?? ""}`.trim()
+  let diagnostic = ""
+  if (error) {
+    if (error.killed || error.signal === "SIGTERM") {
+      diagnostic = `timed out after ${WATCH_TIMEOUT_MS / 1000}s`
+    } else if (typeof error.code === "number") {
+      diagnostic = `failed with exit code ${error.code}`
+    } else {
+      diagnostic = `failed: ${error.message}`
+    }
+  }
+  if (!output && !diagnostic) return null
+  const lines = [`[AUTOMATION /watch] ${filename} changed → ${command}`]
+  if (diagnostic) lines.push(`/watch command ${diagnostic}`)
+  if (output) lines.push(output)
+  return `\n${lines.join("\n")}\n`
+}
+
 export function matchGlob(
   pattern: string,
   filename: string,
@@ -117,11 +145,9 @@ export const watchCommand: SlashCommand = {
         pendingRun = setTimeout(() => {
           pendingRun = null
           _context.showStatus(`AUTOMATION  /watch · ${filename} changed → ${command}`)
-          execFile("/bin/sh", ["-c", command], { timeout: 30_000, cwd: process.cwd() }, (_err, stdout, stderr) => {
-            const output = (stdout + stderr).trim()
-            if (output) {
-              process.stderr.write(`\n[AUTOMATION /watch] ${filename} changed → ${command}\n${output}\n`)
-            }
+          execFile("/bin/sh", ["-c", command], { timeout: WATCH_TIMEOUT_MS, cwd: process.cwd() }, (err, stdout, stderr) => {
+            const report = formatWatchReport(filename, command, err, stdout, stderr)
+            if (report) process.stderr.write(report)
           })
         }, 300)
       })

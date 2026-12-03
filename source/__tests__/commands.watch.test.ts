@@ -18,7 +18,7 @@ vi.mock("node:child_process", async (importOriginal) => ({
 
 import { watch } from "node:fs";
 import { execFile } from "node:child_process";
-import { matchGlob, watchCommand } from "../commands/watch.js";
+import { formatWatchReport, matchGlob, watchCommand } from "../commands/watch.js";
 import type { CommandContext } from "../commands/types.js";
 
 const DEBOUNCE_MS = 300;
@@ -222,5 +222,69 @@ describe("/watch glob matching", () => {
       vi.advanceTimersByTime(DEBOUNCE_MS);
       expect(commandsRun()).toEqual(["echo posix-backslash"]);
     }
+  });
+});
+
+describe("/watch command failures", () => {
+  let stderrWrite: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    watchers.length = 0;
+    execFileMock.mockReset();
+    stderrWrite = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  });
+
+  afterEach(async () => {
+    await run("stop");
+    stderrWrite.mockRestore();
+    vi.useRealTimers();
+  });
+
+  const finishWith = (error: unknown, stdout: string, stderr: string) => {
+    execFileMock.mockImplementation(((_file: unknown, _args: unknown, _options: unknown, callback: (...a: unknown[]) => void) => {
+      callback(error, stdout, stderr);
+    }) as unknown as typeof execFile);
+  };
+
+  it("reports the exit code of a failing command that wrote nothing, and keeps watching", async () => {
+    finishWith(Object.assign(new Error("Command failed"), { code: 2 }), "", "");
+    await run("source false");
+    latestWatcher().listener("change", "a.ts");
+    vi.advanceTimersByTime(DEBOUNCE_MS);
+
+    const written = (stderrWrite.mock.calls as unknown[][]).map((call) => String(call[0])).join("");
+    expect(written).toContain("a.ts changed → false");
+    expect(written).toContain("exit code 2");
+
+    latestWatcher().listener("change", "b.ts");
+    vi.advanceTimersByTime(DEBOUNCE_MS);
+    expect(execFileMock).toHaveBeenCalledTimes(2);
+    expect(latestWatcher().close).not.toHaveBeenCalled();
+  });
+
+  it("reports a timeout and keeps captured output", async () => {
+    finishWith(Object.assign(new Error("timed out"), { killed: true, signal: "SIGTERM", code: null }), "partial\n", "");
+    await run("source sleep 99");
+    latestWatcher().listener("change", "a.ts");
+    vi.advanceTimersByTime(DEBOUNCE_MS);
+
+    const written = (stderrWrite.mock.calls as unknown[][]).map((call) => String(call[0])).join("");
+    expect(written).toContain("timed out after 30s");
+    expect(written).toContain("partial");
+  });
+
+  it("stays quiet when a command succeeds without output", async () => {
+    finishWith(null, "", "");
+    await run("source true");
+    latestWatcher().listener("change", "a.ts");
+    vi.advanceTimersByTime(DEBOUNCE_MS);
+    expect(stderrWrite).not.toHaveBeenCalled();
+  });
+
+  it("formats a failure together with the captured output", () => {
+    const report = formatWatchReport("a.ts", "npm test", Object.assign(new Error("x"), { code: 1 }), "out\n", "err\n");
+    expect(report).toBe("\n[AUTOMATION /watch] a.ts changed → npm test\n/watch command failed with exit code 1\nout\nerr\n");
+    expect(formatWatchReport("a.ts", "true", null, "", "")).toBeNull();
   });
 });
