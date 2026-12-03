@@ -178,11 +178,12 @@ Bundled skills are compiled into the binary and cannot be removed, but `disable`
 
 ```bash
 agav sessions show <id-or-prefix>      # Show saved session metadata
+agav sessions show <id-or-prefix> --json  # Print the metadata as a JSON object
 agav sessions delete <id>              # Delete a saved session by ID or unique prefix
 agav sessions rm <id>                  # Alias for delete
 ```
 
-`show` displays the ID, title, provider, model, creation time, and message count without resuming the session or printing its transcript. It accepts an exact ID (which takes precedence) or a unique ID prefix. `delete` (and its `rm` alias) also accept an ID or unique prefix. An unknown ID returns an error; an ambiguous prefix that matches more than one session is rejected rather than guessing. List session IDs with `--resume` or the `/resume` slash command.
+`show` displays the ID, title, provider, model, creation time, and message count without resuming the session or printing its transcript. With `--json`, it writes a single JSON object (`id`, `title`, `provider`, `model`, `createdAt`, and a numeric `messageCount`) to stdout instead. It accepts an exact ID (which takes precedence) or a unique ID prefix. `delete` (and its `rm` alias) also accept an ID or unique prefix. An unknown ID returns an error; an ambiguous prefix that matches more than one session is rejected rather than guessing. List session IDs with `--resume` or the `/resume` slash command.
 
 ## Enterprise login subcommands
 

@@ -23,9 +23,19 @@ function renderInlineToken(t: any): string {
     case "strong": return chalk.bold(inner);
     case "em": return chalk.italic(inner);
     case "del": return chalk.strikethrough(inner);
-    case "link": return t.title ? `${chalk.underline.blue(inner)} (${t.href})` : chalk.underline.blue(inner);
+    case "link": return renderLink(inner, t.href);
     default: return inner;
   }
+}
+
+/**
+ * Render a link as its label followed by the destination, or just the
+ * destination when the label already is the URL. Shared by prose and table
+ * cells so a link's destination stays visible wherever it appears.
+ */
+function renderLink(text: string, href: string): string {
+  const url = chalk.blue.underline(href);
+  return chalk.blue(text && stripAnsi(text) !== href ? `${text} (${url})` : url);
 }
 
 /** Matches a single SGR escape sequence — the only kind chalk emits. */
@@ -450,9 +460,7 @@ function getMarked(): Marked {
   instance.use({
     renderer: {
       link({ href, tokens }) {
-        const text = this.parser.parseInline(tokens);
-        const url = chalk.blue.underline(href);
-        return chalk.blue(text && stripAnsi(text) !== href ? `${text} (${url})` : url);
+        return renderLink(this.parser.parseInline(tokens), href);
       },
     },
   });
