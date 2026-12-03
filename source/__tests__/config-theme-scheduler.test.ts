@@ -116,18 +116,41 @@ describe("scheduled task persistence", () => {
     expect(writeFile).not.toHaveBeenCalled();
   });
 
-  it("keeps first-prefix behavior for remove, enable and mark-run", async () => {
-    const { markTaskRun, removeScheduledTask, setTaskEnabled } = await import("../config/scheduler.js");
+  it("rejects ambiguous remove, enable and disable prefixes without writing", async () => {
+    const { removeScheduledTask, setTaskEnabled } = await import("../config/scheduler.js");
+    readFile.mockResolvedValue(JSON.stringify([task, { ...task, id: "task-02" }]));
+    await expect(removeScheduledTask("task")).rejects.toThrow(/Ambiguous.*"task".*full task ID/);
+    await expect(setTaskEnabled("task", true)).rejects.toThrow(/Ambiguous.*"task".*full task ID/);
+    await expect(setTaskEnabled("task", false)).rejects.toThrow(/Ambiguous.*"task".*full task ID/);
+    expect(writeFile).not.toHaveBeenCalled();
+  });
+
+  it("resolves exact IDs before prefixes for remove, enable and disable, and allows a unique prefix", async () => {
+    const { removeScheduledTask, setTaskEnabled } = await import("../config/scheduler.js");
+    const longer = { ...task, id: `${task.id}-longer` };
+    readFile.mockResolvedValue(JSON.stringify([longer, task]));
+    expect(await setTaskEnabled(task.id, true)).toBe(true);
+    expect(await setTaskEnabled(`${task.id}-l`, true)).toBe(true);
+    expect(await removeScheduledTask(task.id)).toBe(true);
+    expect(await removeScheduledTask(`${task.id}-l`)).toBe(true);
+    expect(await setTaskEnabled("missing", false)).toBe(false);
+    expect(await removeScheduledTask("missing")).toBe(false);
+    const [exactEnabled, prefixEnabled, exactRemoved, prefixRemoved] = writeFile.mock.calls.map(([, json]) => JSON.parse(String(json)));
+    expect(exactEnabled).toEqual([longer, { ...task, enabled: true }]);
+    expect(prefixEnabled).toEqual([{ ...longer, enabled: true }, task]);
+    expect(exactRemoved).toEqual([longer]);
+    expect(prefixRemoved).toEqual([task]);
+    expect(writeFile).toHaveBeenCalledTimes(4);
+  });
+
+  it("keeps first-prefix behavior for mark-run", async () => {
+    const { markTaskRun } = await import("../config/scheduler.js");
     const other = { ...task, id: "task-02" };
     readFile.mockResolvedValue(JSON.stringify([task, other]));
-    expect(await setTaskEnabled("task", true)).toBe(true);
     await markTaskRun("task");
-    expect(await removeScheduledTask("task")).toBe(true);
-    const [enabled, ran, removed] = writeFile.mock.calls.map(([, json]) => JSON.parse(String(json)));
-    expect(enabled).toEqual([{ ...task, enabled: true }, other]);
+    const [ran] = writeFile.mock.calls.map(([, json]) => JSON.parse(String(json)));
     expect(ran).toEqual([{ ...task, lastRunAt: expect.any(String) }, other]);
     expect(ran[0].lastRunAt).not.toBe(task.lastRunAt);
-    expect(removed).toEqual([other]);
   });
 
   it("handles wildcard and bounded range steps with the same validation as updates", async () => {
