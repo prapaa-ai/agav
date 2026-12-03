@@ -80,6 +80,38 @@ describe("MCP list CLI", () => {
     expect(await runMCPCommand("list", [])).toBe(0);
     expect(console.log).toHaveBeenCalledWith("a\\x1b[2Jb\\x0ac  local");
   });
+  it("prints a JSON array of name and kind in the text order with --json", async () => {
+    mocks.config.mockResolvedValue({ mcpServers: {
+      zeta: { command: "node", args: ["srv.js"], env: { TOKEN: "secret-value" } },
+      figma: { url: "https://mcp.figma.com/mcp" },
+      alpha: { type: "remote", url: "https://example.test/mcp", headers: { Authorization: "Bearer xyz" } },
+    } });
+    expect(await runMCPCommand("list", ["--json"])).toBe(0);
+    expect(console.log).toHaveBeenCalledTimes(1);
+    const out = String(vi.mocked(console.log).mock.calls[0]![0]);
+    expect(JSON.parse(out)).toEqual([
+      { name: "alpha", kind: "remote" },
+      { name: "figma", kind: "remote" },
+      { name: "zeta", kind: "local" },
+    ]);
+    expect(out).not.toMatch(/example\.test|figma\.com|srv\.js|secret-value|Bearer/);
+    expect(mocks.config).toHaveBeenCalledWith({ writeTemplate: false });
+  });
+  it.each([{}, { mcpServers: {} }])("prints [] with --json when no server is configured (%j)", async config => {
+    mocks.config.mockResolvedValue(config);
+    expect(await runMCPCommand("list", ["--json"])).toBe(0);
+    expect(console.log).toHaveBeenCalledWith("[]");
+  });
+  it("keeps the default text view without --json", async () => {
+    mocks.config.mockResolvedValue({ mcpServers: { figma: { url: "https://mcp.figma.com/mcp" } } });
+    expect(await runMCPCommand("list", [])).toBe(0);
+    expect(console.log).toHaveBeenCalledWith("figma  remote");
+  });
+  it("rejects extra or unknown arguments", async () => {
+    expect(await runMCPCommand("list", ["--json", "figma"])).toBe(1);
+    expect(await runMCPCommand("list", ["--yaml"])).toBe(1);
+    expect(console.log).not.toHaveBeenCalled();
+  });
   it("rejects arguments", async () => {
     expect(await runMCPCommand("list", ["figma"])).toBe(1);
     expect(console.log).not.toHaveBeenCalled();

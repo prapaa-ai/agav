@@ -189,7 +189,7 @@ See [Figma's remote MCP setup](https://developers.figma.com/docs/figma-mcp-serve
 
 If one server fails to start, Agav continues without it. Run `/debug` to see connected server names and counts for discovered resources and prompts.
 
-To see which servers are configured without connecting to any of them, run `agav mcp list`. It prints each server name in name order with `local` or `remote`, or `No MCP servers configured.`, and never starts a subprocess, opens a connection or begins OAuth. It does not print URLs, commands, environment values or headers.
+To see which servers are configured without connecting to any of them, run `agav mcp list`. It prints each server name in name order with `local` or `remote`, or `No MCP servers configured.`, and never starts a subprocess, opens a connection or begins OAuth. It does not print URLs, commands, environment values or headers. Add `--json` for a single JSON array of `{ "name", "kind" }` objects in the same order (`[]` when nothing is configured).
 
 ## Live refresh
 
