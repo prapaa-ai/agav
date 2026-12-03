@@ -95,3 +95,44 @@ describe("/history list filters", () => {
     expect(read).not.toHaveBeenCalled();
   });
 });
+
+describe("/history list --full-ids", () => {
+  const ids = [
+    { ...records[0]!, id: "abcdef12-0000-aaaa-bbbb-000000000001" },
+    { ...records[1]!, id: "abcdef12-0000-aaaa-bbbb-000000000002", model: "other" },
+    { ...records[2]!, id: "abcdef12-0000-aaaa-bbbb-000000000003" },
+  ];
+
+  it("prints complete IDs so sessions that share a prefix can be told apart", async () => {
+    read.mockResolvedValue(ids);
+    expect(await historyCommand.execute("list --full-ids", context)).toEqual({
+      type: "message",
+      text: [
+        "abcdef12-0000-aaaa-bbbb-000000000001 · newest · 0 messages",
+        "abcdef12-0000-aaaa-bbbb-000000000002 · middle · 0 messages",
+        "abcdef12-0000-aaaa-bbbb-000000000003 · oldest · 0 messages",
+      ].join("\n"),
+    });
+  });
+
+  it("composes with --limit, --provider and --model in either order", async () => {
+    read.mockResolvedValue(ids);
+    const expected = {
+      type: "message",
+      text: "abcdef12-0000-aaaa-bbbb-000000000001 · newest · 0 messages\nShowing 1 of 2 saved sessions.",
+    };
+    expect(await historyCommand.execute("list --full-ids --limit 1 --provider ollama --model test", context)).toEqual(expected);
+    expect(await historyCommand.execute("list --model test --limit 1 --full-ids --provider ollama", context)).toEqual(expected);
+    expect(await historyCommand.execute("list --provider ollama --model test --limit 1 --full-ids", context)).toEqual(expected);
+  });
+
+  it("keeps short IDs by default and rejects a repeated flag", async () => {
+    read.mockResolvedValue(ids);
+    const short = await historyCommand.execute("list", context);
+    expect(short).toMatchObject({ text: expect.stringContaining("abcdef12 · newest") });
+    expect((short as { text: string }).text).not.toContain("abcdef12-0000");
+    read.mockClear();
+    expect((await historyCommand.execute("list --full-ids --full-ids", context)).type).toBe("message");
+    expect(read).not.toHaveBeenCalled();
+  });
+});
