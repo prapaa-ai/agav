@@ -101,6 +101,8 @@ async function runtimeSession(
     title: record.title ?? saved?.title ?? (text?.slice(0, 80) || "Empty session"),
     messages: record.messages,
     tokenUsage: record.tokenUsage ?? saved?.tokenUsage,
+    // Attribution belongs to whichever totals are shown, never mixed across the two.
+    usageAttribution: record.tokenUsage ? record.usageAttribution : saved?.usageAttribution,
     compacted: record.compacted,
     permissionMode: record.permissionMode,
     updatedAt: record.updatedAt,

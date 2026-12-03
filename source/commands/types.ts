@@ -20,6 +20,8 @@ export interface DebugState {
   mcpServers: string[]
   mcpResources: number
   mcpPrompts: number
+  /** `/usage` estimates; absent when no request has been attributed. */
+  usageAttribution?: import("../utils/usage-attribution.js").UsageAttribution
 }
 
 /** Provides command handlers with access to app state and control hooks. */
@@ -84,6 +86,8 @@ export interface CommandContext {
   handleSubmit: (text: string, invocationReason?: InvocationReason) => void
   toolRegistry: ToolRegistry
   addTokenUsage: (usage: TokenUsage) => void
+  /** Record a `/usage` estimate for a request sent outside the agent loop. */
+  addUsageAttribution?: (components: import("../utils/usage-attribution.js").UsageComponents) => void
   setRunningSkill: (name: string | null) => void
   createSkillProgressTracker?: (title: string, task: string) => (event: import("../agent/loop.js").AgentEvent) => void
   setPickerActive: (active: boolean) => void

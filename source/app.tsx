@@ -79,6 +79,7 @@ interface Props {
   resumeMessages?: Message[];
   resumeSessionId?: string;
   resumeTokenUsage?: import("./config/history.js").SessionTokenUsage;
+  resumeUsageAttribution?: import("./utils/usage-attribution.js").UsageAttribution;
   resumeCompacted?: boolean;
   resumeSessionName?: string;
   resumeRuntime?: import("./config/history.js").SessionRecord["runtime"];
@@ -120,7 +121,7 @@ function confirmationKey(confirmation: object): number {
 }
 
 /** Render the interactive terminal UI and coordinate command, tool, and subagent views. */
-export default function App({ config: initialConfig, keybindings, resumeMessages, resumeSessionId, resumeTokenUsage, resumeCompacted, resumeSessionName, resumePermissionMode, resumeRuntime, repoBranch, enhancedKeyboard = false, showChangelogOnLaunch = false, startupWarning, shutdownRef, detachedSessionRef }: Props) {
+export default function App({ config: initialConfig, keybindings, resumeMessages, resumeSessionId, resumeTokenUsage, resumeUsageAttribution, resumeCompacted, resumeSessionName, resumePermissionMode, resumeRuntime, repoBranch, enhancedKeyboard = false, showChangelogOnLaunch = false, startupWarning, shutdownRef, detachedSessionRef }: Props) {
 
   const [input, setInput] = useState("");
   const readPromptRef = useRef<(() => string) | null>(null);
@@ -340,6 +341,8 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     saveNow,
     refreshDisplay,
     addTokenUsage,
+    getUsageAttribution,
+    addUsageAttribution,
     loadSession,
     activateSession,
     renameSession,
@@ -351,7 +354,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     togglePause,
     interveneWhilePaused,
     iterationsBudget
-  } = useAgent(activeProvider, config, resumeMessages, resumeSessionId, resumeTokenUsage, resumeCompacted, resumeSessionName, resumeRuntime, resumePermissionMode);
+  } = useAgent(activeProvider, config, resumeMessages, resumeSessionId, resumeTokenUsage, resumeCompacted, resumeSessionName, resumeRuntime, resumePermissionMode, resumeUsageAttribution);
 
   const [systemMessages, setSystemMessages] = useState<DisplayMessage[]>([]);
   const [feedback, setFeedback] = useState<SessionNotice[]>([]);
@@ -1538,11 +1541,13 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
               mcpServers,
               mcpResources: mcpResourceCount,
               mcpPrompts: mcpPromptCount,
+              usageAttribution: getUsageAttribution(),
             }),
             submit,
             handleSubmit,
             toolRegistry,
             addTokenUsage,
+            addUsageAttribution,
             setRunningSkill: (name) => {
               setSkillProgress([]);
               setRunningSkillName(name);
