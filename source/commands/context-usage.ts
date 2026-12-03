@@ -87,6 +87,30 @@ export async function computeContextOccupancy(context: CommandContext): Promise<
 }
 
 /**
+ * Report aggregate usage of tokens across the session.
+ */
+export async function reportUsage(context: CommandContext): Promise<void> {
+  const usage = context.conversation.getUsageTotals();
+  const { input, output, cacheRead, cacheWrite } = usage;
+
+  console.log("--- Session Usage Totals ---");
+  console.log(`Input tokens: ${input}`);
+  console.log(`Output tokens: ${output}`);
+  console.log(`Cache Read: ${cacheRead}`);
+  console.log(`Cache Write: ${cacheWrite}`);
+  console.log("");
+  console.log("--- Estimated Cumulative Input by Component ---");
+  const breakdown = context.conversation.getUsageBreakdown();
+  if (breakdown) {
+    for (const [key, val] of Object.entries(breakdown)) {
+      console.log(`${key}: ${val}`);
+    }
+  } else {
+    console.log("Breakdown information incomplete or unavailable.");
+  }
+}
+
+/**
  * Resolve the real context window reported by the provider into the conversation
  * state, so subsequent occupancy math uses it. Shared by `/context` and `/status`
  * (both previously duplicated this). No-op when a manual or already-resolved
