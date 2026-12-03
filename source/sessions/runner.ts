@@ -8,7 +8,7 @@ import { isProviderName, orgPolicyError } from "../config/startup.js";
 import type { LLMProvider } from "../providers/types.js";
 import { createProvider } from "../providers/registry.js";
 import { saveSessionRuntime, type SessionTokenUsage } from "../config/history.js";
-import { addRequestAttribution, restoreUsageAttribution, type PromptSegment, type UsageComponents } from "../utils/usage-attribution.js";
+import { addRequestAttribution, restoreUsageAttribution, type PromptSegment, type UsageAttribution, type UsageComponents } from "../utils/usage-attribution.js";
 import { ConversationState } from "../agent/conversation.js";
 import { makeAgentProgressTracker } from "../agent/subagent-progress.js";
 import type { SubagentProgress } from "../agent/subagent-types.js";
@@ -62,6 +62,8 @@ export interface SessionToolContext {
   onSubagentProgress?: (states: import("../agent/subagent-types.js").SubagentProgress[]) => void;
   onTokenUsage?: (usage: SessionTokenUsage) => void;
   onUsageAttribution?: (components: UsageComponents) => void;
+  /** Component spans of `config.systemPrompt`, for skills that inherit it. */
+  systemPromptSegments?: PromptSegment[];
   drainSteers?: (id: string, options?: SteerDrainOptions) => Promise<string[]>;
 }
 
@@ -69,7 +71,9 @@ export interface SessionToolContext {
 export async function createSessionExecution(store: SessionRuntimeStore, config: AgavConfig,
   input: { id?: string; previousGeneration?: string; cwd?: string; conversation: ConversationState; permissionMode?: AgavConfig["permissionMode"]; iterationsBudget?: { remaining: number; total: number };
     /** Component spans of `config.systemPrompt`, for `/usage`. */
-    systemPromptSegments?: PromptSegment[] }): Promise<SessionRuntimeRecord> {
+    systemPromptSegments?: PromptSegment[];
+    /** The session's usage so far, as a pair; the worker adds its requests to it. */
+    tokenUsage?: SessionTokenUsage; usageAttribution?: UsageAttribution }): Promise<SessionRuntimeRecord> {
   const conversationPrompt = input.conversation.getSystemPrompt();
   return store.create({
     id: input.id, generation: randomUUID(), cwd: input.cwd ?? process.cwd(),
@@ -87,6 +91,7 @@ export async function createSessionExecution(store: SessionRuntimeStore, config:
     allowedTools: config.allowedTools, hooks: config.hooks,
     messages: input.conversation.getMessages(), compacted: input.conversation.wasCompacted,
     iterationsBudget: { ...(input.iterationsBudget ?? { remaining: config.maxIterations, total: config.maxIterations }) },
+    ...(input.tokenUsage ? { tokenUsage: input.tokenUsage, usageAttribution: input.usageAttribution } : {}),
   }, input.previousGeneration);
 }
 
@@ -154,7 +159,8 @@ export async function prepareSessionTools(ctx: SessionToolContext): Promise<() =
     registry.registerBuiltin(subagent);
     const skill = createSkillTool({
       provider, parentRegistry: registry,
-      getConfig: () => ({ model: config.model, systemPrompt: config.systemPrompt ?? "", permissionMode: config.permissionMode, backgroundPermissionMode,
+      getConfig: () => ({ model: config.model, systemPrompt: config.systemPrompt ?? "", systemPromptSegments: ctx.systemPromptSegments,
+        permissionMode: config.permissionMode, backgroundPermissionMode,
         effort: config.effort, iterationsBudget, providerIdleTimeout: config.providerIdleTimeout }),
       getProviderConfig: () => config,
       confirmTool: (toolName, input, diffLines, mcpServerName, warning, childSignal) =>
@@ -307,6 +313,7 @@ export function startSessionExecution(id: string, deps: SessionExecutionDeps): S
         registerSubagentCancellation: cancel => { cancelChild = cancel; },
         onTokenUsage: addTokenUsage,
         onUsageAttribution: addUsageAttribution,
+        systemPromptSegments: initial.systemPromptSegments,
         drainSteers: async (childId, options) => {
           // Publish newly started children before accepting steering for them.
           await flushProgress();

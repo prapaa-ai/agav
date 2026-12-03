@@ -14,7 +14,7 @@ import { saveSession, type SessionRecord } from "../config/history.js";
 import { saveSessionState } from "../config/session-state.js";
 import { reserveAttachmentIds } from "../utils/attachments.js";
 import { clearAttachmentRegistry } from "../utils/attachment-registry.js";
-import { addRequestAttribution, attributeRequest, offsetPromptSegments, restoreUsageAttribution, type PromptSegment, type UsageAttribution, type UsageComponents } from "../utils/usage-attribution.js";
+import { addRequestAttribution, attributeRequest, hasRecordedUsage, includesRecordedUsage, offsetPromptSegments, restoreUsageAttribution, type PromptSegment, type UsageAttribution, type UsageComponents } from "../utils/usage-attribution.js";
 import {
   shouldAutoPlan,
   savePlan,
@@ -241,7 +241,14 @@ export function useAgent(
   const [pendingConfirmation, setPendingConfirmation] = useState<PendingConfirmation | null>(null);
   const [pendingContextWindowRequest, setPendingContextWindowRequest] = useState<PendingContextWindowRequest | null>(null);
   const pendingContextWindowRequestRef = useRef<PendingContextWindowRequest | null>(null);
-  const [tokenUsage, setTokenUsage] = useState<TokenUsage>(resumeTokenUsage ?? { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
+  const [tokenUsage, setTokenUsageState] = useState<TokenUsage>(resumeTokenUsage ?? { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
+  // Mirrors `tokenUsage` synchronously, so a worker launched right after a local
+  // request (planning) starts from totals that already include it.
+  const tokenUsageRef = useRef<TokenUsage>(tokenUsage);
+  const setTokenUsage = useCallback((next: TokenUsage | ((prev: TokenUsage) => TokenUsage)) => {
+    tokenUsageRef.current = typeof next === "function" ? next(tokenUsageRef.current) : next;
+    setTokenUsageState(tokenUsageRef.current);
+  }, []);
   // Read on demand by `/usage` and when saving; changing it needs no re-render.
   const usageAttributionRef = useRef<UsageAttribution | undefined>(restoreUsageAttribution(resumeUsageAttribution, resumeTokenUsage));
   const addUsageAttribution = useCallback((components: UsageComponents) => {
@@ -801,6 +808,27 @@ export function useAgent(
     }));
   }, []);
 
+  // Usage added here after a worker finished (`/compact`, skills) must reach its
+  // record, or resuming would drop it. Writes numbers only, never this transcript.
+  const saveCompletedWorkerUsage = useCallback((extraUsage?: TokenUsage) => {
+    const { attached, live, snapshot } = attachmentRef.current;
+    const record = snapshot?.record;
+    if (!attached || live || !record) return;
+    const current = tokenUsageRef.current;
+    const tokenUsage = extraUsage ? {
+      inputTokens: current.inputTokens + extraUsage.inputTokens,
+      outputTokens: current.outputTokens + extraUsage.outputTokens,
+      cacheReadTokens: current.cacheReadTokens + extraUsage.cacheReadTokens,
+      cacheWriteTokens: current.cacheWriteTokens + extraUsage.cacheWriteTokens,
+    } : current;
+    const local = { tokenUsage, usageAttribution: usageAttributionRef.current };
+    // Unchanged since the worker's final snapshot: nothing to write.
+    if (includesRecordedUsage(record, local) && includesRecordedUsage(local, record)) return;
+    void import("../config/history.js").then(({ saveSessionUsage }) =>
+      saveSessionUsage(record.id, record.generation, tokenUsage, local.usageAttribution),
+    ).catch(error => setError(error instanceof Error ? error.message : String(error)));
+  }, []);
+
   const saveNow = useCallback((extraUsage?: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number }) => {
     // The worker is the sole transcript writer; a presentation exit must not overwrite it.
     if (attachmentRef.current.attached) {
@@ -811,6 +839,7 @@ export function useAgent(
           saveSessionPermissionMode(record.id, record.generation, mode),
         ).catch(error => setError(error instanceof Error ? error.message : String(error)));
       }
+      saveCompletedWorkerUsage(extraUsage);
       return;
     }
     setTokenUsage((currentUsage) => {
@@ -1272,6 +1301,10 @@ export function useAgent(
                 id: sessionIdRef.current ?? undefined,
                 previousGeneration: previousExecutionRef.current,
                 permissionMode: getEffectivePermissionMode(), iterationsBudget, systemPromptSegments,
+                // The session's usage so far, including requests made here before launch
+                // (planning), as a pair; the worker adds its own requests to it.
+                ...(hasRecordedUsage(tokenUsageRef.current) || usageAttributionRef.current
+                  ? { tokenUsage: tokenUsageRef.current, usageAttribution: usageAttributionRef.current } : {}),
                 signal: abortController.signal,
                 onCreated: async created => {
                   abortController.signal.throwIfAborted();
@@ -1517,6 +1550,8 @@ export function useAgent(
                     // so it is still findable after the session ends.
                     adoptPlanScope(id);
                   }).catch(() => { });
+                  // An in-process turn (an explicit skill) after a worker finished.
+                  saveCompletedWorkerUsage();
                   return currentUsage;
                 });
                 saveSessionState(

@@ -9,6 +9,7 @@ import type { Message } from "../providers/types.js";
 import { createExclusive, readJsonIfExists, writeAtomic } from "../background-jobs/storage/atomic-file.js";
 import { BackgroundJobError } from "../background-jobs/types.js";
 import { withJobLock } from "../background-jobs/storage/single-writer-lock.js";
+import { includesRecordedUsage } from "../utils/usage-attribution.js";
 
 export type SessionRuntimeStatus = "starting" | "running" | "needs-approval" | "completed" | "failed" | "interrupted" | "cancelled";
 export interface SessionSteer {
@@ -150,10 +151,12 @@ export class SessionRuntimeStore {
         record.createdAt = previous.createdAt;
         record.title ??= previous.title;
         record.name ??= previous.name;
-        // A continuation keeps its totals and their attribution together.
-        if (record.tokenUsage === undefined) {
+        // A continuation keeps its totals and their attribution together. The
+        // launching client's pair (which may add local requests, such as
+        // planning) replaces the previous one only if it includes all of it.
+        if (record.tokenUsage === undefined || !includesRecordedUsage(record, previous)) {
           record.tokenUsage = previous.tokenUsage;
-          record.usageAttribution ??= previous.usageAttribution;
+          record.usageAttribution = previous.usageAttribution;
         }
         await writeAtomic(this.path(record.id), JSON.stringify(record, null, 2) + "\n");
       } else if (!await createExclusive(this.path(record.id), JSON.stringify(record, null, 2) + "\n")) {

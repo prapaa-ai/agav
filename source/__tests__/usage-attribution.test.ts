@@ -8,6 +8,7 @@ import {
   attributeRequest,
   attributeSystemPrompt,
   emptyUsageAttribution,
+  includesRecordedUsage,
   normalizeUsageAttribution,
   offsetPromptSegments,
   restoreUsageAttribution,
@@ -98,10 +99,16 @@ describe("attributeMessages", () => {
     expect(result.conversation).toBe(0);
   });
 
-  it("lets a classifier claim a whole message", () => {
-    const skill: Message = { role: "user", content: [{ type: "text", text: "Skill body: always check the spec" }] };
-    const result = attributeMessages([skill], (message) => message === skill ? "skillInstructions" : undefined);
-    expect(nonZero(result)).toEqual({ skillInstructions: estimateTokens("Skill body: always check the spec") + 4 });
+  it("lets a claim split a known text block, matching compacted copies by content", () => {
+    const text = "Skill body: always check the spec\n\nUser request: review a.ts";
+    const skill: Message = { role: "user", content: [{ type: "text", text }] };
+    const claim = (candidate: string) => candidate === text ? { skillInstructions: 9, conversation: 6 } : undefined;
+    // Compaction rebuilds message objects; the claim must still apply.
+    for (const message of [skill, structuredClone(skill)]) {
+      expect(nonZero(attributeMessages([message], claim))).toEqual({ skillInstructions: 9 + 4, conversation: 6 });
+    }
+    const other: Message = { role: "user", content: [{ type: "text", text: "unrelated" }] };
+    expect(nonZero(attributeMessages([other], claim))).toEqual({ conversation: estimateTokens("unrelated") + 4 });
   });
 });
 
@@ -129,6 +136,25 @@ describe("attributeRequest", () => {
     const thrice = addRequestAttribution(addRequestAttribution(once, request), request);
     expect(thrice.requests).toBe(3);
     expect(thrice.components.toolResults).toBe(3 * request.toolResults);
+  });
+});
+
+describe("includesRecordedUsage", () => {
+  const usage = { inputTokens: 100, outputTokens: 10, cacheReadTokens: 5, cacheWriteTokens: 0 };
+  const attribution = addRequestAttribution(undefined, attributeRequest({ systemPrompt: "x", messages: [] }));
+
+  it("accepts a pair that adds to the recorded one and rejects a lower, stale pair", () => {
+    const recorded = { tokenUsage: usage, usageAttribution: attribution };
+    const grown = { tokenUsage: { ...usage, inputTokens: 150 }, usageAttribution: addRequestAttribution(attribution, attribution.components) };
+    expect(includesRecordedUsage(grown, recorded)).toBe(true);
+    expect(includesRecordedUsage(recorded, recorded)).toBe(true);
+    expect(includesRecordedUsage(recorded, grown)).toBe(false);
+    // Lower in a single field, or fewer attributed requests, is still stale.
+    expect(includesRecordedUsage({ tokenUsage: { ...usage, cacheReadTokens: 4 }, usageAttribution: attribution }, recorded)).toBe(false);
+    expect(includesRecordedUsage({ tokenUsage: usage }, recorded)).toBe(false);
+    // Anything includes nothing.
+    expect(includesRecordedUsage({}, {})).toBe(true);
+    expect(includesRecordedUsage(recorded, {})).toBe(true);
   });
 });
 

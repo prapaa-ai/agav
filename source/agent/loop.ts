@@ -9,7 +9,7 @@ import type { ConversationState } from "./conversation.js";
 import type { ToolRegistry } from "../tools/registry.js";
 import { clampPermissionMode } from "../config/org-config.js";
 import { isMutatingFetchCall } from "../utils/http-method.js";
-import { attributeRequest, type PromptSegment, type UsageComponent, type UsageComponents } from "../utils/usage-attribution.js";
+import { attributeRequest, type PromptSegment, type TextClaim, type UsageComponents } from "../utils/usage-attribution.js";
 import {
   MAX_STEPS_PROMPT,
   NEEDS_VERIFY_PROMPT,
@@ -258,8 +258,8 @@ interface LoopParams {
     onRequest: (components: UsageComponents) => void;
     /** Component spans of `systemPrompt`; text outside them counts as the base prompt. */
     systemPromptSegments?: PromptSegment[];
-    /** Claim whole messages for a component (a skill's instructions, for example). */
-    classifyMessage?: (message: Message) => UsageComponent | undefined;
+    /** Assign known text blocks to components (a skill's instructions and arguments, for example). */
+    claimText?: TextClaim;
   };
 }
 
@@ -428,7 +428,7 @@ export async function* runAgentLoop(
     // summarized messages are the session's own content, sent once more.
     attribution?.onRequest(attributeRequest({
       systemPrompt: SUMMARY_SYSTEM_PROMPT, systemPromptFallback: "other",
-      messages: msgs, classifyMessage: attribution.classifyMessage,
+      messages: msgs, claimText: attribution.claimText,
     }));
 
     const timeoutMs =
@@ -690,7 +690,7 @@ export async function* runAgentLoop(
         attribution?.onRequest(attributeRequest({
           systemPrompt, systemPromptSegments: attribution.systemPromptSegments,
           tools: request.tools, isMcpTool: mcpToolMatcher(),
-          messages: request.messages, classifyMessage: attribution.classifyMessage,
+          messages: request.messages, claimText: attribution.claimText,
         }));
         if (continuationReserved) {
           continuationReserved = false;
@@ -1058,7 +1058,7 @@ export async function* runAgentLoop(
         entries.map(async (entry) => {
           const result = await toolRegistry.execute(entry.name, entry.input, {
             signal,
-            ...(dispatchContext ? { conversation: dispatchContext, systemPrompt, permissionMode } : {}),
+            ...(dispatchContext ? { conversation: dispatchContext, systemPrompt, systemPromptSegments: attribution?.systemPromptSegments, permissionMode } : {}),
             // Host-supplied, never from tool input.
             ...(entry.name === "run_background_job" && params.headless === true ? { headless: true } : {}),
             backgroundPolicy: entry.name === "run_background_job" ? {

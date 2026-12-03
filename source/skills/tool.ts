@@ -13,6 +13,8 @@ interface SkillToolDeps {
   getConfig: () => {
     model: string;
     systemPrompt: string;
+    /** `/usage` component spans of `systemPrompt`, when it embeds stable context. */
+    systemPromptSegments?: import("../utils/usage-attribution.js").PromptSegment[];
     permissionMode: PermissionMode;
     /** Original background consent mode, independent of generic Always. */
     backgroundPermissionMode?: PermissionMode;
@@ -79,7 +81,10 @@ export function createSkillTool(deps: SkillToolDeps): ToolDefinition & { cancelS
           provider: deps.provider,
           parentRegistry: deps.parentRegistry,
           model: config.model,
-          systemPrompt: context?.systemPrompt ?? config.systemPrompt,
+          // Spans always come from the same source as the prompt they describe.
+          ...(context?.systemPrompt !== undefined
+            ? { systemPrompt: context.systemPrompt, systemPromptSegments: context.systemPromptSegments }
+            : { systemPrompt: config.systemPrompt, systemPromptSegments: config.systemPromptSegments }),
           permissionMode: context?.permissionMode ?? config.permissionMode,
           backgroundPermissionMode: config.backgroundPermissionMode,
           contextMessages: context?.conversation,

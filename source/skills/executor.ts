@@ -1,9 +1,10 @@
 import { runInSandbox } from "../utils/sandbox.js";
 import { MAX_TOOL_OUTPUT_BYTES, MAX_TOOL_OUTPUT_LINES, truncateToolText } from "../utils/tool-output.js";
 import type { SkillDefinition } from "./types.js";
-import type { LLMProvider, Message } from "../providers/types.js";
+import type { LLMProvider } from "../providers/types.js";
 import type { ToolRegistry } from "../tools/registry.js";
 import type { PromptSegment, UsageComponents } from "../utils/usage-attribution.js";
+import { estimateTokens } from "../utils/tokens.js";
 import { ToolRegistry as ToolRegistryClass } from "../tools/registry.js";
 import { ConversationState } from "../agent/conversation.js";
 import { runAgentLoop } from "../agent/loop.js";
@@ -49,6 +50,8 @@ interface SkillExecDeps {
   onTokenUsage?: (usage: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number }) => void;
   /** `/usage` estimate for each request the skill sends. */
   onUsageAttribution?: (components: UsageComponents) => void;
+  /** Component spans of `systemPrompt` (memory, skill catalog) inherited from the parent. */
+  systemPromptSegments?: PromptSegment[];
   signal?: AbortSignal;
   contextMessages?: import("../providers/types.js").Message[];
   onEvent?: (event: AgentEvent) => void;
@@ -165,6 +168,11 @@ async function processShellBlocks(text: string, opts: ShellBlockOpts): Promise<s
   return result;
 }
 
+/** Non-overlapping occurrences of `needle` in `text`. */
+function occurrences(text: string, needle: string): number {
+  return needle ? text.split(needle).length - 1 : 0;
+}
+
 function processDynamicContext(body: string, args: string): string {
   return body.replace(/\$ARGUMENTS|\$CWD/g, placeholder =>
     placeholder === "$ARGUMENTS" ? args || "(no arguments)" : process.cwd());
@@ -223,19 +231,32 @@ export async function executeSkill(
     // Shell preprocessing can consume an embedded argument; retain the request
     // unless the original template embedded it and the final prompt still has it.
     const argumentsEmbedded = skill.body.includes("$ARGUMENTS") && prompt.includes(args);
-    const userMessage = args && !argumentsEmbedded
-      ? `${prompt}\n\nUser request: ${args}`
-      : prompt;
+    const requestSuffix = args && !argumentsEmbedded ? `\n\nUser request: ${args}` : "";
+    const userMessage = prompt + requestSuffix;
     conversation.addUserMessage(userMessage);
-    const instructionMessage = conversation.getMessages().at(-1);
+    // The skill's text is its loaded instructions; the user's arguments are
+    // conversation, whether appended or substituted for $ARGUMENTS. Matched by
+    // content rather than identity, so compacted copies keep the split.
+    const substituted = argumentsEmbedded && args
+      ? Math.min(occurrences(skill.body, "$ARGUMENTS"), Math.max(0, occurrences(prompt, args) - occurrences(skill.body, args)))
+      : 0;
+    const substitutedTokens = Math.min(estimateTokens(prompt), substituted * estimateTokens(args));
+    const instructionSplit = {
+      skillInstructions: estimateTokens(prompt) - substitutedTokens,
+      conversation: substitutedTokens + estimateTokens(requestSuffix),
+    };
 
     const steers = formatSteersForPrompt();
     const skillPreamble = `\n\nYou are executing the "${skill.name}" skill. ${skill.description}. ` +
       "Focus exclusively on the skill's task. Be thorough but concise.";
     const skillSystemPrompt = deps.systemPrompt + skillPreamble + (steers ? "\n\n" + steers : "");
-    // The skill's body and preamble are its loaded instructions; the inherited
-    // prompt is the base prompt and steering directives are neither.
+    // The inherited prompt keeps the parent's spans (memory, skill catalog), clipped
+    // to its own text; the preamble is the skill's instructions, steers neither.
+    const inheritedSegments = (deps.systemPromptSegments ?? [])
+      .filter((segment) => segment.start < deps.systemPrompt.length)
+      .map((segment) => ({ ...segment, end: Math.min(segment.end, deps.systemPrompt.length) }));
     const promptSegments: PromptSegment[] = [
+      ...inheritedSegments,
       { component: "skillInstructions", start: deps.systemPrompt.length, end: deps.systemPrompt.length + skillPreamble.length },
       ...(steers ? [{ component: "other" as const, start: deps.systemPrompt.length + skillPreamble.length, end: skillSystemPrompt.length }] : []),
     ];
@@ -260,7 +281,7 @@ export async function executeSkill(
         usageAttribution: {
           onRequest: deps.onUsageAttribution,
           systemPromptSegments: promptSegments,
-          classifyMessage: (message: Message) => message === instructionMessage ? "skillInstructions" as const : undefined,
+          claimText: (text: string) => text === userMessage ? instructionSplit : undefined,
         },
       } : {}),
     });

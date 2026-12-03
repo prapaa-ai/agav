@@ -8,7 +8,7 @@ import { getAgavDir } from "./config.js";
 import { isInternalUserMessage } from "../agent/internal-prompts.js";
 import { ensureDir } from "../utils/fs.js";
 import { writeAtomic } from "../background-jobs/storage/atomic-file.js";
-import type { UsageAttribution } from "../utils/usage-attribution.js";
+import { includesRecordedUsage, type UsageAttribution } from "../utils/usage-attribution.js";
 
 export interface SessionTokenUsage {
   inputTokens: number;
@@ -190,6 +190,26 @@ export async function saveSessionPermissionMode(id: string, generation: string, 
     const { clampPermissionMode } = await import("./org-config.js");
     const updated = await store.update(id, generation, current => {
       current.permissionMode = clampPermissionMode(mode, current.permissionFloor);
+    });
+    await saveSessionRuntime(updated, store);
+  });
+}
+
+/**
+ * Record usage added locally (for example by `/compact` or a skill) after a
+ * worker finished, so resuming does not lose it. Fenced by generation; a live
+ * worker owns its totals, and a pair that does not include the recorded one is
+ * stale and ignored.
+ */
+export async function saveSessionUsage(id: string, generation: string, tokenUsage: SessionTokenUsage, usageAttribution?: UsageAttribution): Promise<void> {
+  const store = new SessionRuntimeStore();
+  await store.lock(id, async () => {
+    const runtime = await store.read(id);
+    if (!runtime || runtime.generation !== generation) throw new Error(`Missing or stale session runtime generation: ${id}`);
+    if (!terminal(runtime.status) || !includesRecordedUsage({ tokenUsage, usageAttribution }, runtime)) return;
+    const updated = await store.update(id, generation, current => {
+      current.tokenUsage = tokenUsage;
+      current.usageAttribution = usageAttribution;
     });
     await saveSessionRuntime(updated, store);
   });

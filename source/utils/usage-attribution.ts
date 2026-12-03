@@ -81,6 +81,23 @@ export function addRequestAttribution(total: UsageAttribution | undefined, reque
   return { ...base, requests: base.requests + 1, components };
 }
 
+/** Recorded totals and their attribution, which are always stored and replaced together. */
+export interface RecordedUsage {
+  tokenUsage?: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number };
+  usageAttribution?: UsageAttribution;
+}
+
+/**
+ * Whether `next` includes everything recorded in `previous`. Totals and the
+ * attributed request count only ever grow, so a pair that is lower in any of
+ * them comes from a stale copy and must not replace the recorded one.
+ */
+export function includesRecordedUsage(next: RecordedUsage, previous: RecordedUsage): boolean {
+  const fields = ["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens"] as const;
+  if (fields.some((field) => (next.tokenUsage?.[field] ?? 0) < (previous.tokenUsage?.[field] ?? 0))) return false;
+  return (next.usageAttribution?.requests ?? 0) >= (previous.usageAttribution?.requests ?? 0);
+}
+
 /** Whether recorded totals contain any usage at all. */
 export function hasRecordedUsage(usage: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number } | undefined): boolean {
   return !!usage && usage.inputTokens + usage.outputTokens + usage.cacheReadTokens + usage.cacheWriteTokens > 0;
@@ -164,20 +181,27 @@ export function attributeToolSchemas(schemas: ToolSchema[], isMcpTool: (name: st
  * block Agav appends to the newest user message (other) and tool rounds that a
  * prefix change rewrote as text (tool results). Tool results — including their
  * images — count as tool results; tool calls and replayed thinking count as
- * conversation. Per-message and per-call overhead goes to the component of the
- * content it frames, so nothing is counted twice. `classify` may claim a whole
- * message for another component (a skill's instructions, for example).
+ * conversation. Per-message overhead goes to the component of the first content
+ * it frames, so nothing is counted twice. `claimText` may assign a text block's
+ * tokens to other components (a skill's instructions and its arguments, for
+ * example); it matches on content, so it also applies to compacted copies.
  */
-export function attributeMessages(
-  messages: Message[],
-  classify?: (message: Message) => UsageComponent | undefined,
-): UsageComponents {
+export function attributeMessages(messages: Message[], claimText?: TextClaim): UsageComponents {
   const totals = emptyUsageComponents();
   for (const message of messages) {
-    const claimed = classify?.(message);
-    let overheadComponent: UsageComponent | undefined = claimed;
+    let overheadComponent: UsageComponent | undefined;
     for (const block of message.content) {
-      const component = claimed ?? blockComponent(block);
+      const claimed = block.type === "text" && block.text ? claimText?.(block.text) : undefined;
+      if (claimed) {
+        for (const component of USAGE_COMPONENTS) {
+          const tokens = claimed[component] ?? 0;
+          if (tokens <= 0) continue;
+          totals[component] += tokens;
+          overheadComponent ??= component;
+        }
+        continue;
+      }
+      const component = blockComponent(block);
       overheadComponent ??= component;
       totals[component] += estimateBlock(block);
     }
@@ -185,6 +209,9 @@ export function attributeMessages(
   }
   return totals;
 }
+
+/** Splits a known text block's tokens across components; `undefined` leaves it to the default rules. */
+export type TextClaim = (text: string) => Partial<UsageComponents> | undefined;
 
 function blockComponent(block: ContentBlock): UsageComponent {
   if (block.type === "tool_result") return "toolResults";
@@ -219,7 +246,7 @@ export interface RequestAttributionInput {
   tools?: ToolSchema[];
   isMcpTool?: (name: string) => boolean;
   messages: Message[];
-  classifyMessage?: (message: Message) => UsageComponent | undefined;
+  claimText?: TextClaim;
 }
 
 /** Estimate one request from the content actually sent with it. */
@@ -228,7 +255,7 @@ export function attributeRequest(input: RequestAttributionInput): UsageComponent
   const parts = [
     attributeSystemPrompt(input.systemPrompt, input.systemPromptSegments, input.systemPromptFallback),
     attributeToolSchemas(input.tools ?? [], input.isMcpTool ?? (() => false)),
-    attributeMessages(input.messages, input.classifyMessage),
+    attributeMessages(input.messages, input.claimText),
   ];
   for (const part of parts) {
     for (const component of USAGE_COMPONENTS) totals[component] += part[component];

@@ -30,6 +30,8 @@ export interface ToolContext {
   /** Parent context for an explicitly dispatched skill, separate from arguments. */
   conversation?: import("../providers/types.js").Message[];
   systemPrompt?: string;
+  /** `/usage` component spans of `systemPrompt`; only meaningful alongside it. */
+  systemPromptSegments?: import("../utils/usage-attribution.js").PromptSegment[];
   permissionMode?: import("../config/config.js").PermissionMode;
 }
 
