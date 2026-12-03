@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StreamEvent } from "../providers/types.js";
 
 const chat = vi.fn();
@@ -151,6 +151,42 @@ describe("OllamaProvider context window", () => {
   });
 
   it("passes the resolved window to the chat request as num_ctx", async () => {
+    replay([done]);
+    await collect();
+    expect(chat.mock.calls[0]?.[0].options.num_ctx).toBe(32_768);
+  });
+});
+
+describe("OllamaProvider AGAV_OLLAMA_NUM_CTX override", () => {
+  const original = process.env["AGAV_OLLAMA_NUM_CTX"];
+  afterEach(() => {
+    if (original === undefined) delete process.env["AGAV_OLLAMA_NUM_CTX"];
+    else process.env["AGAV_OLLAMA_NUM_CTX"] = original;
+  });
+
+  async function window(value: string): Promise<number | undefined> {
+    process.env["AGAV_OLLAMA_NUM_CTX"] = value;
+    return new OllamaProvider("http://localhost:11434").getContextWindow("llama3.2:1b");
+  }
+
+  it("uses a positive integer override as the cap", async () => {
+    expect(await window("16384")).toBe(16_384);
+  });
+
+  it("does not raise a model's trained limit", async () => {
+    show.mockResolvedValue({ model_info: { "llama.context_length": 8_192 } });
+    expect(await window("65536")).toBe(8_192);
+  });
+
+  it.each(["", "  ", "-1", "0", "1.5", "abc", "Infinity", "NaN", "9007199254740993"])(
+    "ignores the invalid override %j and keeps the default cap",
+    async (value) => {
+      expect(await window(value)).toBe(32_768);
+    },
+  );
+
+  it("sends the same resolved size as num_ctx", async () => {
+    process.env["AGAV_OLLAMA_NUM_CTX"] = "-1";
     replay([done]);
     await collect();
     expect(chat.mock.calls[0]?.[0].options.num_ctx).toBe(32_768);

@@ -14,6 +14,16 @@ import { applyOllamaEffortPrompt } from "./effort.js";
 // lose its instructions — and often the user's own message — without any error.
 const CONTEXT_CAP = 32768;
 
+/**
+ * AGAV_OLLAMA_NUM_CTX only counts when it is a positive safe integer. Empty,
+ * negative, zero, fractional, non-finite and unsafe values are treated as unset.
+ */
+export function contextCapOverride(raw: string | undefined): number | undefined {
+  if (raw === undefined || raw.trim() === "") return undefined;
+  const value = Number(raw);
+  return Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
 export class OllamaProvider implements LLMProvider {
   readonly name = "ollama";
   private client: Ollama;
@@ -67,7 +77,7 @@ export class OllamaProvider implements LLMProvider {
     const cached = this.contextSizes.get(model);
     if (cached) return cached;
 
-    const cap = Number(process.env["AGAV_OLLAMA_NUM_CTX"]) || CONTEXT_CAP;
+    const cap = contextCapOverride(process.env["AGAV_OLLAMA_NUM_CTX"]) ?? CONTEXT_CAP;
     let trained = cap;
 
     try {
