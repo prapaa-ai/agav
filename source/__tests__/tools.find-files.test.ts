@@ -154,6 +154,27 @@ for (const backend of ["native", "fallback"] as const) {
       expect(await findFilesTool.execute({ pattern: "absent*", path: directory })).toEqual({ output: "No files found.", isError: false });
     });
 
+    it("matches case the same way on both backends when ignore_case is explicit", async () => {
+      const lower = await file("readme.md");
+      const upper = await file("sub/README.MD");
+      await file("notes.txt");
+      const find = async (ignore_case: boolean, pattern: string) =>
+        (await findFilesTool.execute({ pattern, path: directory, ignore_case })).output.split("\n").sort();
+      expect(await find(true, "readme.*")).toEqual([lower, upper].sort());
+      expect(await find(true, "README.MD")).toEqual([lower, upper].sort());
+      expect(await find(false, "readme.*")).toEqual([lower]);
+      expect(await find(false, "README.MD")).toEqual([upper]);
+      expect(await find(false, "Readme.*")).toEqual(["No files found."]);
+    });
+
+    it("applies an explicit ignore_case to a file used as the search root", async () => {
+      const upper = await file("REPORT.TXT");
+      const search = (pattern: string, ignore_case: boolean) => findFilesTool.execute({ pattern, path: upper, ignore_case });
+      expect(await search("report.txt", true)).toEqual({ output: upper, isError: false });
+      expect(await search("report.txt", false)).toEqual({ output: "No files found.", isError: false });
+      expect(await search("REPORT.TXT", false)).toEqual({ output: upper, isError: false });
+    });
+
     it("does not exclude ordinary files whose basenames are excluded directory names", async () => {
       const targets = await Promise.all(excludedDirectories.map((name) => file(`src/${name}`)));
       await expectFiles(directory, targets, "*");
@@ -260,4 +281,15 @@ it("rejects a non-boolean relative_paths before selecting a backend", async () =
     output: "relative_paths must be a boolean", isError: true,
   });
   expect(platform).not.toHaveBeenCalled();
+});
+
+describe("find_files ignore_case validation", () => {
+  it("rejects a non-boolean ignore_case before traversing", async () => {
+    for (const ignore_case of ["yes", 1, null]) {
+      expect(await findFilesTool.execute({ pattern: "*.ts", path: directory, ignore_case })).toEqual({
+        output: "ignore_case must be a boolean", isError: true,
+      });
+    }
+    expect(execFile).not.toHaveBeenCalled();
+  });
 });
