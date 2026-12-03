@@ -70,6 +70,46 @@ describe("read_notebook", () => {
     expect(mockWrite).not.toHaveBeenCalled();
   });
 
+  it("shows saved exception output in order without running anything", async () => {
+    mockRead.mockResolvedValue(JSON.stringify({
+      ...notebook,
+      cells: [
+        notebook.cells[0],
+        {
+          cell_type: "code",
+          source: ["print('before')\n", "1 / 0"],
+          outputs: [
+            { output_type: "stream", name: "stdout", text: ["before\n"] },
+            {
+              output_type: "error",
+              ename: "ZeroDivisionError",
+              evalue: "division by zero",
+              traceback: ["\u001b[0;31mZeroDivisionError\u001b[0m Traceback (most recent call last)"],
+            },
+          ],
+        },
+        { cell_type: "code", source: ["raise"], outputs: [{ output_type: "error", ename: "RuntimeError", evalue: "" }] },
+        { cell_type: "code", source: ["raise"], outputs: [{ output_type: "error", evalue: "only a message" }] },
+        { cell_type: "code", source: ["raise"], outputs: [{ output_type: "error", ename: 7, evalue: null }] },
+      ],
+    }));
+
+    const result = await readNotebookTool.execute({ path });
+    expect(result.isError).toBe(false);
+    expect(result.output).toContain("--- Cell 2 [code] ---\nprint('before')\n1 / 0\n  Output:\n  before\n\n  ZeroDivisionError: division by zero\n");
+    expect(result.output).toContain("--- Cell 3 [code] ---\nraise\n  Output:\n  RuntimeError\n");
+    expect(result.output).toContain("--- Cell 4 [code] ---\nraise\n  Output:\n  only a message\n");
+    expect(result.output).toContain("--- Cell 5 [code] ---\nraise\n  Output:\n  Error (no name or message saved)\n");
+    expect(result.output).not.toContain("Traceback");
+
+    const ranged = await readNotebookTool.execute({ path, start_cell: 2, end_cell: 2, cell_type: "code" });
+    expect(ranged.output).toContain("ZeroDivisionError: division by zero");
+    expect(ranged.output).not.toContain("RuntimeError");
+    expect((await readNotebookTool.execute({ path, include_outputs: false })).output).not.toMatch(/Output:|ZeroDivisionError/);
+    expect((await readNotebookTool.execute({ path, cell_type: "markdown" })).output).not.toContain("ZeroDivisionError");
+    expect(mockWrite).not.toHaveBeenCalled();
+  });
+
   it("omits cached outputs while preserving source, original indices, and the file", async () => {
     const result = await readNotebookTool.execute({ path, include_outputs: false });
     expect(result.isError).toBe(false);
