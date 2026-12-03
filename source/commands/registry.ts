@@ -138,6 +138,11 @@ export class CommandRegistry {
       return command.execute(input.slice(1 + name.length).trim(), context)
     }
 
+    // A loop prompt keeps its internal spaces and line breaks (a pasted checklist or code example).
+    if (name === "loop") {
+      return command.execute(commandTail.trimStart(), context)
+    }
+
     if (name === "schedule" && /^(?:add|update)(?:\s|$)/i.test(rawArgs)) {
       return command.execute(commandTail.trimStart(), context)
     }

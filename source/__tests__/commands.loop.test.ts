@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getLoopStatus, loopCommand, stopActiveLoop } from "../commands/loop.js";
+import { CommandRegistry } from "../commands/registry.js";
 import type { CommandContext } from "../commands/types.js";
 
 describe("/loop intervals", () => {
@@ -48,6 +49,29 @@ describe("/loop intervals", () => {
     expect(handleSubmit).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1);
     expect(handleSubmit).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps spaces and line breaks inside the prompt after an explicit interval", async () => {
+    const prompt = "check:\n  - git status\n  - run  tests\n\n```ts\nconst a  =  1;\n```";
+    await loopCommand.execute(`5m ${prompt}`, context);
+
+    expect(getLoopStatus()).toMatchObject({ prompt, interval: "5m" });
+    vi.advanceTimersByTime(5 * 60_000);
+    expect(handleSubmit).toHaveBeenCalledExactlyOnceWith(prompt, expect.objectContaining({ source: "loop" }));
+  });
+
+  it("keeps a multiline prompt as it is when there is no interval, with the default interval", async () => {
+    const prompt = "first line\nsecond   line";
+    await loopCommand.execute(prompt, context);
+
+    expect(getLoopStatus()).toMatchObject({ prompt, interval: "10m" });
+  });
+
+  it("keeps the prompt whitespace when the command goes through the registry", async () => {
+    const registry = new CommandRegistry();
+    await registry.execute("/loop 30s run  these:\n- one\n- two", context);
+
+    expect(getLoopStatus()).toMatchObject({ prompt: "run  these:\n- one\n- two", interval: "30s" });
   });
 
   it("uses ten minutes when the command contains only a prompt", async () => {

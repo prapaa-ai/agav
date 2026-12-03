@@ -128,12 +128,13 @@ export const loopCommand: SlashCommand = {
       return { type: "message", text: `Loop stopped after ${ticks} ticks.` };
     }
 
-    const parts = trimmed.split(/\s+/);
+    // Split off the first token only, so the prompt keeps its internal spaces and line breaks.
+    const firstSplit = trimmed.match(/^(\S+)\s+([\s\S]+)$/);
     let intervalMs: number;
     let prompt: string;
 
-    const parsed = parseInterval(parts[0]!);
-    if (parsed !== null && parts.length > 1) {
+    const parsed = firstSplit ? parseInterval(firstSplit[1]!) : null;
+    if (parsed !== null && firstSplit) {
       if (parsed > MAX_LOOP_INTERVAL_MS) {
         return {
           type: "message",
@@ -141,7 +142,7 @@ export const loopCommand: SlashCommand = {
         };
       }
       intervalMs = parsed;
-      prompt = parts.slice(1).join(" ");
+      prompt = firstSplit[2]!;
     } else {
       intervalMs = 10 * 60_000;
       prompt = trimmed;
