@@ -10,7 +10,10 @@ export async function runSessionsCommand(
   command: string | undefined,
   args: string[],
 ): Promise<number> {
-  // Reject any flags early (e.g. `agav sessions delete <id> --bogus`)
+  // `--json` is only accepted by `show`; every other flag is rejected early
+  // (e.g. `agav sessions delete <id> --bogus`).
+  const json = command === "show" && args.includes("--json");
+  if (json) args = args.filter((arg) => arg !== "--json");
   for (const arg of args) {
     if (arg.startsWith("-")) {
       console.error(`\nError: Unknown option '${command === "show" ? safe(arg) : arg}'\n`);
@@ -36,7 +39,7 @@ export async function runSessionsCommand(
       const id = args[0]?.trim();
       if (!id) {
         console.error("\nError: No session ID provided.");
-        console.error(command === "show" ? "Usage: agav sessions show <id-or-prefix>\n" : "Usage: agav sessions delete <session-id>\n");
+        console.error(command === "show" ? "Usage: agav sessions show <id-or-prefix> [--json]\n" : "Usage: agav sessions delete <session-id>\n");
         return 1;
       }
 
@@ -61,6 +64,20 @@ export async function runSessionsCommand(
       const targetId = matching[0]!.id;
       if (command === "show") {
         const session = matching[0]!;
+        if (json) {
+          const metadata = {
+            id: session.id,
+            title: session.title,
+            provider: session.provider,
+            model: session.model,
+            createdAt: session.createdAt ?? session.updatedAt ?? null,
+            messageCount: session.messages.length,
+          };
+          // JSON.stringify escapes C0 controls; also escape DEL and C1 controls so
+          // persisted metadata cannot emit raw terminal sequences.
+          console.log(JSON.stringify(metadata, null, 2).replace(/[\x7f-\x9f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`));
+          return 0;
+        }
         console.log(`ID: ${safe(session.id)}\nTitle: ${safe(session.title)}\nProvider: ${safe(session.provider)}\nModel: ${safe(session.model)}\nCreated: ${safe(session.createdAt ?? session.updatedAt ?? "Unknown")}\nMessages: ${session.messages.length}`);
         return 0;
       }
