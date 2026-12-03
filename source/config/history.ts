@@ -8,6 +8,7 @@ import { getAgavDir } from "./config.js";
 import { isInternalUserMessage } from "../agent/internal-prompts.js";
 import { ensureDir } from "../utils/fs.js";
 import { writeAtomic } from "../background-jobs/storage/atomic-file.js";
+import type { UsageAttribution } from "../utils/usage-attribution.js";
 
 export interface SessionTokenUsage {
   inputTokens: number;
@@ -28,6 +29,8 @@ export interface SessionRecord {
   branchMarkers?: true;
   messages: Message[];
   tokenUsage?: SessionTokenUsage;
+  /** `/usage` estimates paired with `tokenUsage`; numbers only, never prompt or tool-result text. */
+  usageAttribution?: UsageAttribution;
   compacted?: boolean;
   runtime?: { generation: string; status: SessionRuntimeStatus; pendingCount: number; cwd: string };
   /**
@@ -131,6 +134,7 @@ export async function saveSession(
   parentId?: string,
   permissionMode?: PermissionMode,
   branchMarkers?: true,
+  usageAttribution?: UsageAttribution,
 ): Promise<string> {
   const id = existingId ?? generateId();
   return withRuntimeLock(id, async store => {
@@ -151,6 +155,7 @@ export async function saveSession(
       ...(branchParentId ? { parentId: branchParentId } : {}),
       ...(recordedBranchMarkers ? { branchMarkers: recordedBranchMarkers } : {}),
       messages, tokenUsage, compacted,
+      ...(usageAttribution ? { usageAttribution } : {}),
       ...(effectivePermissionMode ? { permissionMode: effectivePermissionMode } : {}),
     };
     await writeAtomic(historyPath(id), JSON.stringify(record, null, 2));
@@ -160,6 +165,7 @@ export async function saveSession(
         current.messages = messages;
         current.compacted = compacted;
         current.tokenUsage = tokenUsage;
+        current.usageAttribution = usageAttribution;
         current.model = model;
         if (["anthropic", "openai", "openrouter", "nvidia", "deepseek", "ollama", "gemini", "vertex-ai"].includes(provider)) {
           current.provider = provider as typeof current.provider;
@@ -207,6 +213,7 @@ export async function saveSessionRuntime(record: SessionRuntimeRecord, store = n
       title: name ?? extractTitle(record.messages),
       ...(name ? { name } : {}),
       messages: record.messages, compacted: record.compacted, tokenUsage: record.tokenUsage,
+      usageAttribution: record.usageAttribution,
       permissionMode: current.permissionMode,
     };
     await writeAtomic(historyPath(record.id), JSON.stringify(saved, null, 2));
@@ -272,6 +279,7 @@ export async function renameSession(id: string, name: string): Promise<SessionRe
       const pendingCount = (await listPendingApprovals(store!, id)).length;
       return { ...saved, id, createdAt: saved?.createdAt ?? saved?.updatedAt ?? updated.createdAt, model: updated.model, provider: updated.provider,
         title: trimmedName, name: trimmedName, messages: updated.messages, compacted: updated.compacted, tokenUsage: updated.tokenUsage ?? saved?.tokenUsage,
+        usageAttribution: updated.tokenUsage ? updated.usageAttribution : saved?.usageAttribution,
         updatedAt: updated.updatedAt, cwd: updated.cwd,
         runtime: { generation: updated.generation, status: updated.status, pendingCount, cwd: updated.cwd } };
     }

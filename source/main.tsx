@@ -1102,6 +1102,7 @@ export async function main() {
   let resumeMessages: import("./providers/types.js").Message[] | undefined;
   let resumeSessionId: string | undefined;
   let resumeTokenUsage: import("./config/history.js").SessionTokenUsage | undefined;
+  let resumeUsageAttribution: import("./utils/usage-attribution.js").UsageAttribution | undefined;
   let resumeCompacted: boolean | undefined;
   let resumeSessionName: string | undefined;
   let resumeRuntime: import("./config/history.js").SessionRecord["runtime"];
@@ -1133,6 +1134,7 @@ export async function main() {
         resumeMessages = session.messages;
         resumeSessionId = session.id;
         resumeTokenUsage = session.tokenUsage;
+        resumeUsageAttribution = session.usageAttribution;
         resumeCompacted = session.compacted;
         resumeSessionName = session.name;
         resumeRuntime = session.runtime;
@@ -1160,6 +1162,7 @@ export async function main() {
       resumeMessages = session.messages;
       resumeSessionId = session.id;
       resumeTokenUsage = session.tokenUsage;
+      resumeUsageAttribution = session.usageAttribution;
       resumeCompacted = session.compacted;
       resumeSessionName = session.name;
       resumeRuntime = session.runtime;
@@ -1421,7 +1424,7 @@ export async function main() {
     // Never block startup on changelog/launch-state failures.
   }
 
-  const instance = render(<App config={config} keybindings={keybindings} resumeMessages={resumeMessages} resumeSessionId={resumeSessionId} resumeTokenUsage={resumeTokenUsage} resumeCompacted={resumeCompacted} resumeSessionName={initialSessionName} resumePermissionMode={resumePermissionMode} resumeRuntime={resumeRuntime} repoBranch={gitContext?.branch} enhancedKeyboard={enhancedKeyboard} showChangelogOnLaunch={showChangelogOnLaunch} startupWarning={startupWarning} shutdownRef={shutdownRef} detachedSessionRef={detachedSessionRef} />, {
+  const instance = render(<App config={config} keybindings={keybindings} resumeMessages={resumeMessages} resumeSessionId={resumeSessionId} resumeTokenUsage={resumeTokenUsage} resumeUsageAttribution={resumeUsageAttribution} resumeCompacted={resumeCompacted} resumeSessionName={initialSessionName} resumePermissionMode={resumePermissionMode} resumeRuntime={resumeRuntime} repoBranch={gitContext?.branch} enhancedKeyboard={enhancedKeyboard} showChangelogOnLaunch={showChangelogOnLaunch} startupWarning={startupWarning} shutdownRef={shutdownRef} detachedSessionRef={detachedSessionRef} />, {
     // App owns Ctrl+C so foreground workflows can abort and checkpoint before exit.
     exitOnCtrlC: false,
     // Alt-screen keeps the UI self-contained (no scrollback pollution, no

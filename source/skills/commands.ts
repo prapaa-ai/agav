@@ -82,6 +82,7 @@ export function createSkillSlashCommand(skill: SkillDefinition): SlashCommand {
               orgAllowedProviders: context.config.orgAllowedProviders,
             },
             onTokenUsage: context.addTokenUsage,
+            onUsageAttribution: context.addUsageAttribution,
             onEvent: context.createSkillProgressTracker?.(skill.name, args.trim() || skill.description),
           });
           // Usage was already merged live; saveNow must not add the total again.

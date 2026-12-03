@@ -25,7 +25,9 @@ export function sessionWorkerEnvironmentNames(): string[] {
 
 /** Start execution in its permanent owner before tools or model streaming begin. */
 export async function startInteractiveSessionWorker(config: AgavConfig, conversation: ConversationState,
-  options: { id?: string; previousGeneration?: string; permissionMode: AgavConfig["permissionMode"]; iterationsBudget: { remaining: number; total: number }; signal: AbortSignal; onCreated?: (record: import("./store.js").SessionRuntimeRecord) => void | Promise<void> }) {
+  options: { id?: string; previousGeneration?: string; permissionMode: AgavConfig["permissionMode"]; iterationsBudget: { remaining: number; total: number }; signal: AbortSignal; onCreated?: (record: import("./store.js").SessionRuntimeRecord) => void | Promise<void>;
+    /** Component spans of `config.systemPrompt`, for `/usage`. */
+    systemPromptSegments?: import("../utils/usage-attribution.js").PromptSegment[] }) {
   if (config.backgroundJobsEnabled !== true) throw new Error("Detached execution requires backgroundJobsEnabled=true.");
   // Enablement selects worker ownership; submitting the turn authorizes only its exact
   // process owner. Arbitrary background commands and worker tools retain separate consent.

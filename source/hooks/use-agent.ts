@@ -14,6 +14,7 @@ import { saveSession, type SessionRecord } from "../config/history.js";
 import { saveSessionState } from "../config/session-state.js";
 import { reserveAttachmentIds } from "../utils/attachments.js";
 import { clearAttachmentRegistry } from "../utils/attachment-registry.js";
+import { addRequestAttribution, attributeRequest, offsetPromptSegments, restoreUsageAttribution, type PromptSegment, type UsageAttribution, type UsageComponents } from "../utils/usage-attribution.js";
 import {
   shouldAutoPlan,
   savePlan,
@@ -182,6 +183,10 @@ interface UseAgentReturn {
   saveNow: (extraUsage?: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number }) => void;
   refreshDisplay: () => void;
   addTokenUsage: (usage: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number }) => void;
+  /** `/usage`: estimated cumulative input by component for this session, if any request was attributed. */
+  getUsageAttribution: () => UsageAttribution | undefined;
+  /** Record one request's estimate (requests made outside the agent loop, e.g. `/compact`). */
+  addUsageAttribution: (components: UsageComponents) => void;
   loadSession: (session: SessionRecord) => void;
   activateSession: (id: string, name?: string) => void;
   renameSession: (name: string) => void;
@@ -207,6 +212,7 @@ export function useAgent(
   resumeSessionName?: string,
   resumeRuntime?: SessionRecord["runtime"],
   resumePermissionMode?: AgavConfig["permissionMode"],
+  resumeUsageAttribution?: UsageAttribution,
 ): UseAgentReturn {
   const { resetDisplay } = useApp();
   const [messages, setMessages] = useState<DisplayMessage[]>([]);
@@ -236,6 +242,12 @@ export function useAgent(
   const [pendingContextWindowRequest, setPendingContextWindowRequest] = useState<PendingContextWindowRequest | null>(null);
   const pendingContextWindowRequestRef = useRef<PendingContextWindowRequest | null>(null);
   const [tokenUsage, setTokenUsage] = useState<TokenUsage>(resumeTokenUsage ?? { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
+  // Read on demand by `/usage` and when saving; changing it needs no re-render.
+  const usageAttributionRef = useRef<UsageAttribution | undefined>(restoreUsageAttribution(resumeUsageAttribution, resumeTokenUsage));
+  const addUsageAttribution = useCallback((components: UsageComponents) => {
+    usageAttributionRef.current = addRequestAttribution(usageAttributionRef.current, components);
+  }, []);
+  const getUsageAttribution = useCallback(() => usageAttributionRef.current, []);
   const [loadedPlugins, setLoadedPlugins] = useState<string[]>([]);
   const sessionIdRef = useRef<string | null>(resumeSessionId ?? null);
   const [sessionId, setSessionId] = useState<string | undefined>(resumeSessionId);
@@ -327,7 +339,10 @@ export function useAgent(
         setMessages(messagesToDisplay(record.messages));
         setTranscriptRevision(revision => revision + 1);
       }
-      if (record.tokenUsage) setTokenUsage(record.tokenUsage);
+      if (record.tokenUsage) {
+        setTokenUsage(record.tokenUsage);
+        usageAttributionRef.current = restoreUsageAttribution(record.usageAttribution, record.tokenUsage);
+      }
       if (record.error) setError(record.error);
     },
     onError: error => setError(error.message),
@@ -529,6 +544,7 @@ export function useAgent(
             cacheReadTokens: prev.cacheReadTokens + usage.cacheReadTokens,
             cacheWriteTokens: prev.cacheWriteTokens + usage.cacheWriteTokens,
           })),
+          onUsageAttribution: addUsageAttribution,
           getSignal: () => abortRef.current?.signal,
           createProgressTracker: (title, task) => makeAgentProgressTracker(
             nextId(), title, task, setSubagentStates,
@@ -656,6 +672,7 @@ export function useAgent(
     sessionPermissionModeRef.current = undefined;
     localPermissionOverrideRef.current = false;
     setTokenUsage({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
+    usageAttributionRef.current = undefined;
     resetPlanContinue();
     // Back to the draft slot, and drop whatever the last unsaved session left
     // there so the new session does not inherit a plan it never made.
@@ -815,6 +832,8 @@ export function useAgent(
         sessionNameRef.current,
         undefined,
         getEffectivePermissionMode(),
+        undefined,
+        usageAttributionRef.current,
       ).then((id) => {
         sessionIdRef.current = id;
         setSessionId(id);
@@ -858,6 +877,7 @@ export function useAgent(
       ? clampPermissionMode(session.permissionMode, configRef.current.orgPermissionFloor)
       : undefined;
     setTokenUsage(session.tokenUsage ?? { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
+    usageAttributionRef.current = restoreUsageAttribution(session.usageAttribution, session.tokenUsage);
     setError(null);
     // Show the plan belonging to the session being loaded — not whichever plan
     // happened to be on screen, and without deleting either one.
@@ -1057,14 +1077,20 @@ export function useAgent(
           // the tool schemas and the whole conversation from the provider's prefix cache.
           const { refreshStableContext, refreshVolatileContext, formatTurnContext } =
             await import("../utils/system-prompt.js");
+          const stableSegments: PromptSegment[] = [];
           const [stableCtx, { context: volatileCtx }] = await Promise.all([
-            refreshStableContext(mcpManagerRef.current),
+            refreshStableContext(mcpManagerRef.current, stableSegments),
             refreshVolatileContext(trimmed),
           ]);
           abortController.signal.throwIfAborted();
           const effectiveSystemPrompt = stableCtx
             ? (config.systemPrompt ?? "") + "\n\n" + stableCtx
             : config.systemPrompt;
+          // Where memory, the skill catalog and MCP resources sit in the prompt, so
+          // `/usage` never also counts them as the base prompt.
+          const systemPromptSegments = stableCtx
+            ? offsetPromptSegments(stableSegments, (config.systemPrompt ?? "").length + 2)
+            : [];
 
           const turnContextParts: string[] = [];
           if (volatileCtx) turnContextParts.push(volatileCtx);
@@ -1141,9 +1167,12 @@ export function useAgent(
               '{"goal":"...","steps":[{"id":1,"title":"...","description":"...","verifyCommand":"..."}]}';
 
             let planJson = "";
+            const planMessages: import("../providers/types.js").Message[] = [{ role: "user", content: [{ type: "text", text: trimmed }] }];
+            // The planning instruction is Agav's; the user's request is conversation.
+            addUsageAttribution(attributeRequest({ systemPrompt: planPrompt, systemPromptFallback: "other", messages: planMessages }));
             for await (const event of provider.stream({
               model: config.model,
-              messages: [{ role: "user", content: [{ type: "text", text: trimmed }] }],
+              messages: planMessages,
               systemPrompt: planPrompt,
               effort: config.effort,
               maxTokens: config.maxTokens,
@@ -1242,7 +1271,7 @@ export function useAgent(
               const record = await startInteractiveSessionWorker({ ...config, systemPrompt: effectiveSystemPrompt }, turnConversation, {
                 id: sessionIdRef.current ?? undefined,
                 previousGeneration: previousExecutionRef.current,
-                permissionMode: getEffectivePermissionMode(), iterationsBudget,
+                permissionMode: getEffectivePermissionMode(), iterationsBudget, systemPromptSegments,
                 signal: abortController.signal,
                 onCreated: async created => {
                   abortController.signal.throwIfAborted();
@@ -1319,6 +1348,7 @@ export function useAgent(
             } : undefined,
             requestManualContextWindow,
             providerIdleTimeout: configRef.current.providerIdleTimeout,
+            usageAttribution: { onRequest: addUsageAttribution, systemPromptSegments },
           });
 
           for await (const event of loop) {
@@ -1477,6 +1507,8 @@ export function useAgent(
                     sessionNameRef.current,
                     undefined,
                     getEffectivePermissionMode(),
+                    undefined,
+                    usageAttributionRef.current,
                   ).then((id) => {
                     if (abortController.signal.aborted || requestEpoch !== requestEpochRef.current) return;
                     sessionIdRef.current = id;
@@ -1917,6 +1949,8 @@ export function useAgent(
     saveNow,
     refreshDisplay,
     addTokenUsage,
+    getUsageAttribution,
+    addUsageAttribution,
     loadSession,
     activateSession,
     renameSession,

@@ -37,6 +37,8 @@ export interface SessionRuntimeRecord {
   /** Non-secret provider routing selected by the ongoing session. Headers/credentials are reloaded. */
   connection?: Pick<AgavConfig, "openaiApi" | "openaiBaseURL" | "ollamaEndpoint" | "ollamaHost" | "ollamaPort" | "vertexAILocation">;
   systemPrompt?: string;
+  /** Component spans of `systemPrompt` for `/usage` attribution. */
+  systemPromptSegments?: import("../utils/usage-attribution.js").PromptSegment[];
   allowedTools?: string[];
   hooks?: AgavConfig["hooks"];
   iterationsBudget?: { remaining: number; total: number };
@@ -49,6 +51,8 @@ export interface SessionRuntimeRecord {
   title?: string;
   name?: string;
   tokenUsage?: SessionTokenUsage;
+  /** `/usage` estimates paired with `tokenUsage`; numbers only. */
+  usageAttribution?: import("../utils/usage-attribution.js").UsageAttribution;
   status: SessionRuntimeStatus;
   createdAt: string;
   updatedAt: string;
@@ -146,7 +150,11 @@ export class SessionRuntimeStore {
         record.createdAt = previous.createdAt;
         record.title ??= previous.title;
         record.name ??= previous.name;
-        record.tokenUsage ??= previous.tokenUsage;
+        // A continuation keeps its totals and their attribution together.
+        if (record.tokenUsage === undefined) {
+          record.tokenUsage = previous.tokenUsage;
+          record.usageAttribution ??= previous.usageAttribution;
+        }
         await writeAtomic(this.path(record.id), JSON.stringify(record, null, 2) + "\n");
       } else if (!await createExclusive(this.path(record.id), JSON.stringify(record, null, 2) + "\n")) {
         throw new Error(`Session runtime already exists: ${record.id}`);

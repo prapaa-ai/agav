@@ -14,7 +14,7 @@ Built-in commands are grouped by when they dispatch while Agav is streaming, exe
 
 | Behavior | Commands |
 | --- | --- |
-| Immediate | `/help`, `/exit`, `/detach`, `/loop`, `/steer`, `/context`, `/status`, `/name`, `/copy`, `/export`, `/open`, `/debug`, `/changelog`, `/remember`, `/forget` |
+| Immediate | `/help`, `/exit`, `/detach`, `/loop`, `/steer`, `/context`, `/usage`, `/status`, `/name`, `/copy`, `/export`, `/open`, `/debug`, `/changelog`, `/remember`, `/forget` |
 | Deferred until idle | `/clear`, `/new`, `/model`, `/effort`, `/permission`, `/resume`, `/history`, `/search`, `/search-history`, `/watch`, `/branch`, `/compact`, `/memory`, `/fast`, `/deep`, `/undo`, `/plan`, `/schedule`, `/job`, `/workflows`, `/skills`, `/agents`, `/agent`, `/mcp`, `/customize`, `/login`, `/logout` |
 | Rejected while busy (never queued) | `/voice` |
 | Immediate app handlers (outside the registry) | `/ps <question>`, `/queue`, `/queue retry` |
@@ -38,6 +38,7 @@ Ordinary immediate slash dispatch requires **no pending attachments**. With atta
 | `/fast`, `/deep` | Switch to the current provider's fast or most capable model shortcut. Vertex AI `/deep` requires location `global`, `us`, or `eu`; regional locations are rejected without changing the model or location. |
 | `/compact` | Summarize older conversation content to free context-window space. |
 | `/context` | Show the estimated current context-window occupancy: a breakdown for the system prompt, tools, MCP tools, skills, and messages, with Used and Free totals. While a turn is running, it excludes in-flight output. Session totals are cumulative across requests and can exceed the context window. |
+| `/usage [--json]` | Show where this session's tokens went. Recorded provider totals for input, output, cache reads, and cache writes are listed separately, followed by an estimate of cumulative input by component: base system prompt and project instructions, skill catalog, loaded skill instructions, injected memory, built-in and MCP tool schemas, conversation text, tool results, and other. Estimates count the content Agav sent with each request, including content resent on later requests; they are not billing or cache figures. Subagents and background jobs are not included. |
 | `/status` | Show session, model, permissions, working directory, and token usage at a glance. |
 | `/permission [ask\|auto-accept\|deny-writes]` | Show the current permission mode, or change it for this session. Run bare `/permission` to open an interactive picker. The chosen mode persists for the session and is restored when you resume it. Organization policy may enforce a stricter minimum that cannot be loosened. Interactive sessions only. See [Security → Permission modes](/reference/security#permission-modes). |
 | `/export [json\|--full] [sanitize\|--sanitize] [--branch-only]` | Write the retained conversation to a timestamped Markdown or JSON file. Add `--branch-only` to export messages added to the active conversation branch, `--full` for complete retained tool text in Markdown, or `sanitize` for best-effort redaction. See [export details](/workflows/sessions-and-memory#export-a-conversation). |

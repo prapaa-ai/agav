@@ -1,8 +1,9 @@
 import { runInSandbox } from "../utils/sandbox.js";
 import { MAX_TOOL_OUTPUT_BYTES, MAX_TOOL_OUTPUT_LINES, truncateToolText } from "../utils/tool-output.js";
 import type { SkillDefinition } from "./types.js";
-import type { LLMProvider } from "../providers/types.js";
+import type { LLMProvider, Message } from "../providers/types.js";
 import type { ToolRegistry } from "../tools/registry.js";
+import type { PromptSegment, UsageComponents } from "../utils/usage-attribution.js";
 import { ToolRegistry as ToolRegistryClass } from "../tools/registry.js";
 import { ConversationState } from "../agent/conversation.js";
 import { runAgentLoop } from "../agent/loop.js";
@@ -46,6 +47,8 @@ interface SkillExecDeps {
   // Reports usage deltas as they arrive. The returned tokenUsage is the total;
   // callers using this callback must not add that total again.
   onTokenUsage?: (usage: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number }) => void;
+  /** `/usage` estimate for each request the skill sends. */
+  onUsageAttribution?: (components: UsageComponents) => void;
   signal?: AbortSignal;
   contextMessages?: import("../providers/types.js").Message[];
   onEvent?: (event: AgentEvent) => void;
@@ -224,12 +227,18 @@ export async function executeSkill(
       ? `${prompt}\n\nUser request: ${args}`
       : prompt;
     conversation.addUserMessage(userMessage);
+    const instructionMessage = conversation.getMessages().at(-1);
 
     const steers = formatSteersForPrompt();
-    const skillSystemPrompt = deps.systemPrompt +
-      `\n\nYou are executing the "${skill.name}" skill. ${skill.description}. ` +
-      "Focus exclusively on the skill's task. Be thorough but concise." +
-      (steers ? "\n\n" + steers : "");
+    const skillPreamble = `\n\nYou are executing the "${skill.name}" skill. ${skill.description}. ` +
+      "Focus exclusively on the skill's task. Be thorough but concise.";
+    const skillSystemPrompt = deps.systemPrompt + skillPreamble + (steers ? "\n\n" + steers : "");
+    // The skill's body and preamble are its loaded instructions; the inherited
+    // prompt is the base prompt and steering directives are neither.
+    const promptSegments: PromptSegment[] = [
+      { component: "skillInstructions", start: deps.systemPrompt.length, end: deps.systemPrompt.length + skillPreamble.length },
+      ...(steers ? [{ component: "other" as const, start: deps.systemPrompt.length + skillPreamble.length, end: skillSystemPrompt.length }] : []),
+    ];
 
     const loop = runAgentLoop({
       provider: deps.provider,
@@ -247,6 +256,13 @@ export async function executeSkill(
       permissionFloor: deps.policy?.orgPermissionFloor,
       iterationsBudget: deps.iterationsBudget,
       providerIdleTimeout: deps.providerIdleTimeout,
+      ...(deps.onUsageAttribution ? {
+        usageAttribution: {
+          onRequest: deps.onUsageAttribution,
+          systemPromptSegments: promptSegments,
+          classifyMessage: (message: Message) => message === instructionMessage ? "skillInstructions" as const : undefined,
+        },
+      } : {}),
     });
 
     // Account for each usage event immediately, including tokens spent before

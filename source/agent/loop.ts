@@ -9,6 +9,7 @@ import type { ConversationState } from "./conversation.js";
 import type { ToolRegistry } from "../tools/registry.js";
 import { clampPermissionMode } from "../config/org-config.js";
 import { isMutatingFetchCall } from "../utils/http-method.js";
+import { attributeRequest, type PromptSegment, type UsageComponent, type UsageComponents } from "../utils/usage-attribution.js";
 import {
   MAX_STEPS_PROMPT,
   NEEDS_VERIFY_PROMPT,
@@ -248,7 +249,29 @@ interface LoopParams {
    * When unset or <= 0, no timer is set and SDK defaults stay unchanged.
    */
   providerIdleTimeout?: number;
+  /**
+   * `/usage` attribution. When set, every model request this loop sends —
+   * including compaction summaries — is estimated by component and reported
+   * to `onRequest` as it is sent. Only numbers leave the loop.
+   */
+  usageAttribution?: {
+    onRequest: (components: UsageComponents) => void;
+    /** Component spans of `systemPrompt`; text outside them counts as the base prompt. */
+    systemPromptSegments?: PromptSegment[];
+    /** Claim whole messages for a component (a skill's instructions, for example). */
+    classifyMessage?: (message: Message) => UsageComponent | undefined;
+  };
 }
+
+/** Instruction for compaction summaries; shared with the manual `/compact` command. */
+export const SUMMARY_SYSTEM_PROMPT =
+  "Summarize this conversation concisely. Structure your summary as:\n\n" +
+  "## Task\nWhat the user asked for (1 sentence)\n\n" +
+  "## Changes Made\n- File paths modified and what was changed\n\n" +
+  "## Key Findings\n- Bugs found, errors encountered, important observations\n\n" +
+  "## Current State\n- What has been completed vs what remains\n- Last approach tried and whether it worked\n\n" +
+  "Be brief but preserve ALL file paths, function names, and specific error messages. " +
+  "This summary replaces earlier messages — anything not included here is lost.";
 
 /** Assumed window for a model no catalog can report and the user declined to specify. */
 export const DEFAULT_UNKNOWN_CONTEXT_WINDOW = 200_000;
@@ -391,9 +414,22 @@ export async function* runAgentLoop(
 
   let pendingSummarizeUsage: Record<string, number> | null = null;
 
+  const attribution = params.usageAttribution;
+  // MCP tools are told apart by registry metadata, matching `/context`.
+  const mcpToolMatcher = (): ((name: string) => boolean) => {
+    const names = new Set(toolRegistry.list().filter((tool) => tool.mcpServerName !== undefined).map((tool) => tool.schema.name));
+    return (name) => name === "mcp_read_resource" || names.has(name);
+  };
+
   const summarize = async (msgs: Message[]): Promise<string> => {
     let result = "";
     pendingSummarizeUsage = null;
+    // The summary instruction is Agav's, not the session's prompt; the
+    // summarized messages are the session's own content, sent once more.
+    attribution?.onRequest(attributeRequest({
+      systemPrompt: SUMMARY_SYSTEM_PROMPT, systemPromptFallback: "other",
+      messages: msgs, classifyMessage: attribution.classifyMessage,
+    }));
 
     const timeoutMs =
       typeof params.providerIdleTimeout === "number" && params.providerIdleTimeout > 0
@@ -412,14 +448,7 @@ export async function* runAgentLoop(
       for await (const event of provider.stream({
         model,
         messages: msgs,
-        systemPrompt:
-          "Summarize this conversation concisely. Structure your summary as:\n\n" +
-          "## Task\nWhat the user asked for (1 sentence)\n\n" +
-          "## Changes Made\n- File paths modified and what was changed\n\n" +
-          "## Key Findings\n- Bugs found, errors encountered, important observations\n\n" +
-          "## Current State\n- What has been completed vs what remains\n- Last approach tried and whether it worked\n\n" +
-          "Be brief but preserve ALL file paths, function names, and specific error messages. " +
-          "This summary replaces earlier messages — anything not included here is lost.",
+        systemPrompt: SUMMARY_SYSTEM_PROMPT,
         effort,
         maxTokens: 2048,
         signal: summarizeController.signal,
@@ -513,7 +542,7 @@ export async function* runAgentLoop(
 
     conversation.setContextWindow(resolved);
   }
-  conversation.setSystemPrompt?.(systemPrompt ?? "");
+  conversation.setSystemPrompt?.(systemPrompt ?? "", params.usageAttribution?.systemPromptSegments);
   let reservations = budgetReservations.get(iterationsBudget);
   if (!reservations) {
     reservations = { count: 0, waiters: new Set() };
@@ -658,6 +687,11 @@ export async function* runAgentLoop(
           .update(JSON.stringify([provider.name, model, systemPrompt ?? "", request.tools, effort])).digest("hex");
         conversation.prepareThinkingPrefix?.(prefix);
         request.messages = conversation.getMessages();
+        attribution?.onRequest(attributeRequest({
+          systemPrompt, systemPromptSegments: attribution.systemPromptSegments,
+          tools: request.tools, isMcpTool: mcpToolMatcher(),
+          messages: request.messages, classifyMessage: attribution.classifyMessage,
+        }));
         if (continuationReserved) {
           continuationReserved = false;
           settleReservation();

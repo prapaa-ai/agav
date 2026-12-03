@@ -80,6 +80,8 @@ export const branchCommand: SlashCommand = {
       context.currentSessionId,
       undefined,
       true,
+      // The branch inherits the totals, so it inherits their attribution too.
+      debug.usageAttribution,
     );
     context.activateSession(branchId, name);
     context.conversation.setMessages(messages, context.conversation.wasCompacted);

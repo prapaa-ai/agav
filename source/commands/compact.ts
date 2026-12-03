@@ -1,4 +1,6 @@
 import type { SlashCommand, CommandResult, CommandContext } from "./types.js";
+import { SUMMARY_SYSTEM_PROMPT } from "../agent/loop.js";
+import { attributeRequest } from "../utils/usage-attribution.js";
 
 /** Handles the /compact command. */
 export const compactCommand: SlashCommand = {
@@ -22,18 +24,13 @@ export const compactCommand: SlashCommand = {
       const model = context.config.model;
       summarize = async (msgs) => {
         let result = "";
+        // As in automatic compaction: the instruction is Agav's, the messages the session's.
+        context.addUsageAttribution?.(attributeRequest({ systemPrompt: SUMMARY_SYSTEM_PROMPT, systemPromptFallback: "other", messages: msgs }));
         try {
           for await (const event of provider.stream({
             model,
             messages: msgs,
-            systemPrompt:
-              "Summarize this conversation concisely. Structure your summary as:\n\n" +
-              "## Task\nWhat the user asked for (1 sentence)\n\n" +
-              "## Changes Made\n- File paths modified and what was changed\n\n" +
-              "## Key Findings\n- Bugs found, errors encountered, important observations\n\n" +
-              "## Current State\n- What has been completed vs what remains\n- Last approach tried and whether it worked\n\n" +
-              "Be brief but preserve ALL file paths, function names, and specific error messages. " +
-              "This summary replaces earlier messages — anything not included here is lost.",
+            systemPrompt: SUMMARY_SYSTEM_PROMPT,
             maxTokens: 2048,
             effort: context.config.effort,
           })) {

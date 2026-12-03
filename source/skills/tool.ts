@@ -24,6 +24,8 @@ interface SkillToolDeps {
   getProviderConfig?: () => AgavConfig;
   confirmTool?: (...args: [...Parameters<ConfirmToolFn>, signal?: AbortSignal]) => Promise<ConfirmResult>;
   onTokenUsage?: (usage: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number }) => void;
+  /** `/usage` estimate for each request a skill sends. */
+  onUsageAttribution?: (components: import("../utils/usage-attribution.js").UsageComponents) => void;
   getSignal: () => AbortSignal | undefined;
   createProgressTracker?: (title: string, task: string, id: string) => (event: AgentEvent) => void;
 }
@@ -95,6 +97,7 @@ export function createSkillTool(deps: SkillToolDeps): ToolDefinition & { cancelS
           confirmTool: deps.confirmTool ? (...[toolName, input, diffLines, mcpServerName, warning]: Parameters<ConfirmToolFn>) =>
             deps.confirmTool!(toolName, input, diffLines, mcpServerName, warning, signal) : undefined,
           onTokenUsage: deps.onTokenUsage,
+          onUsageAttribution: deps.onUsageAttribution,
           signal,
           onEvent: deps.createProgressTracker?.(`Skill: ${skill.name}`, args || skill.description, id),
         });
