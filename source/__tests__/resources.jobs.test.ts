@@ -171,6 +171,19 @@ describe("jobs adapter", () => {
     await expect(createJobsAdapter().get("abc")).rejects.toThrow("No matching background job was found: abc");
   });
 
+  it("keeps the summary and the readable stream when one log stream cannot be read", async () => {
+    mocks.coordinator.poll.mockResolvedValue(summary);
+    mocks.coordinator.log.mockImplementation(async (_id: string, opts: { stream?: string }) => {
+      if (opts.stream === "stderr") throw new Error("EACCES: permission denied");
+      return { text: "out line\n", truncated: false, cursor: "" };
+    });
+    const detail = (await createJobsAdapter().get(summary.jobId))!.detail;
+    expect(detail).toContain(`jobId: ${summary.jobId}`);
+    expect(detail).toContain("── stdout ──\nout line");
+    expect(detail).toContain("── stderr ──\n(could not read: Background job operation failed: EACCES: permission denied)");
+    expect(detail).not.toContain("(no output captured)");
+  });
+
   it("stops jobs with the session policy and reports capabilities", async () => {
     mocks.coordinator.stop.mockResolvedValue({ ...summary, stopState: "requested" });
     expect(await stopJob(summary.jobId, session)).toBe("Stop requested for 01234567 (state: running, stop: requested).");

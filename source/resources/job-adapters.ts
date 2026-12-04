@@ -5,6 +5,7 @@ import type { ScheduleRun } from "../background-jobs/schedule/engine.js";
 import { classifyOccurrence } from "../background-jobs/schedule/ownership.js";
 import {
   BackgroundJobError,
+  type CoordinatorClient,
   DEFAULT_RESOURCE_LIMITS,
   isLiveLifecycle,
   isScheduleRevoked,
@@ -192,6 +193,15 @@ function logSection(label: string, tail: { text: string; truncated: boolean }): 
   return `── ${label}${tail.truncated ? ` (last ${LOG_VIEW_BYTES / 1024} KB)` : ""} ──\n${body}`;
 }
 
+/** A stream that cannot be read is marked in its own section, so the summary and the other stream still show. */
+async function readLogSection(coordinator: CoordinatorClient, id: string, stream: "stdout" | "stderr"): Promise<string> {
+  try {
+    return logSection(stream, await coordinator.log(id, { maxBytes: LOG_VIEW_BYTES, stream }));
+  } catch (error) {
+    return `── ${stream} ──\n(could not read: ${describeBackgroundJobError(error)})`;
+  }
+}
+
 export function createJobsAdapter(includeAbandoned = false): ResourceAdapter {
   return {
     title: "Background jobs",
@@ -210,12 +220,12 @@ export function createJobsAdapter(includeAbandoned = false): ResourceAdapter {
       const coordinator = await getSharedCoordinator();
       const [summary, stdout, stderr, origins] = await Promise.all([
         coordinator.poll(id),
-        coordinator.log(id, { maxBytes: LOG_VIEW_BYTES, stream: "stdout" }),
-        coordinator.log(id, { maxBytes: LOG_VIEW_BYTES, stream: "stderr" }),
+        readLogSection(coordinator, id, "stdout"),
+        readLogSection(coordinator, id, "stderr"),
         loadJobOrigins(),
       ]);
       const item = jobItem(summary, origins);
-      return { ...item, detail: `${item.detail}\n\n${logSection("stdout", stdout)}\n\n${logSection("stderr", stderr)}` };
+      return { ...item, detail: `${item.detail}\n\n${stdout}\n\n${stderr}` };
     }),
   };
 }
