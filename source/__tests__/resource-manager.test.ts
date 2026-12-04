@@ -166,6 +166,33 @@ describe("shared resource manager", () => {
     } finally { ui.instance.unmount(); }
   });
 
+  it("jumps to the first and last filtered resources with Home and End", async () => {
+    const ui = await mount();
+    try {
+      await ui.key("\x1b[F");
+      expect(ui.frame()).toContain("→ Item 11");
+      expect(ui.output()).toContain("Page 2/2");
+      await ui.key("\x1b[H");
+      expect(ui.frame()).toContain("→ Item 0");
+      expect(ui.output()).toContain("Page 1/2");
+      await ui.key("s");
+      await ui.key("Item 1");
+      await ui.key("\r");
+      await ui.key("\x1b[F");
+      expect(ui.frame()).toContain("→ Item 11");
+      await ui.key("\x1b[H");
+      expect(ui.frame()).toContain("→ Item 1");
+      await ui.key("\x1b");
+      await ui.key("s");
+      await ui.key("zzz");
+      await ui.key("\r");
+      expect(ui.frame()).toContain("No resources found.");
+      await ui.key("\x1b[F");
+      await ui.key("\x1b[H");
+      expect(ui.frame()).toContain("No resources found.");
+    } finally { ui.instance.unmount(); }
+  });
+
   it("appends bracketed paste to search, resets the page, and clears before exiting", async () => {
     const ui = await mount();
     try {
