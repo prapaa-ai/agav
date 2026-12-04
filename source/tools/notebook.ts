@@ -54,7 +54,13 @@ interface NotebookCell {
   source: NotebookText;
   metadata?: Record<string, unknown>;
   execution_count?: number | null;
-  outputs?: Array<{ text?: NotebookText; output_type?: string; data?: Record<string, NotebookText> }>;
+  outputs?: Array<{
+    text?: NotebookText;
+    output_type?: string;
+    data?: Record<string, NotebookText>;
+    ename?: unknown;
+    evalue?: unknown;
+  }>;
 }
 
 interface Notebook {
@@ -233,6 +239,10 @@ function* notebookParts(nb: Notebook, first: number, last: number, options: Note
     if (options.includeOutputs && cell.outputs?.length) {
       yield "  Output:\n";
       for (const out of cell.outputs) {
+        if (out.output_type === "error") {
+          yield `  ${notebookError(out.ename, out.evalue)}\n`;
+          continue;
+        }
         for (const text of [out.text, out.data?.["text/plain"]]) {
           if (text === undefined) continue;
           yield "  ";
@@ -252,6 +262,14 @@ function* notebookParts(nb: Notebook, first: number, last: number, options: Note
     }
   }
   if (options.hasRange && emitted) yield `\n(Showing cells ${first}-${last} of ${nb.cells.length}.)`;
+}
+
+/** Saved Jupyter error output as `name: message`, tolerating missing or non-string fields. */
+function notebookError(ename: unknown, evalue: unknown): string {
+  const name = typeof ename === "string" ? ename : "";
+  const message = typeof evalue === "string" ? evalue : "";
+  if (name && message) return `${name}: ${message}`;
+  return name || message || "Error (no name or message saved)";
 }
 
 function utf8Length(char: string): number {
