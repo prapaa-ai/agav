@@ -14,6 +14,7 @@ order: 3
 | `agav --resume <id>` | Resume the saved session whose ID starts with `<id>`. |
 | `agav --name <title>` | Start a new interactive session with an initial name. |
 | `agav sessions show <id-or-prefix>` | Show saved session metadata without resuming it. |
+| `agav sessions export <id-or-prefix\|--all> [-o <path>] [--sanitize]` | Export saved session(s) as OpenAI tool-calling JSONL for SFT/distillation. |
 | `agav sessions delete <id>` | Delete a saved session by ID or unique prefix (alias: `rm`). |
 | `/resume [id]` | List saved sessions, or resume one by ID or prefix match. |
 | `/history [list]` | Browse saved sessions; use `list` for plain text. |
@@ -21,7 +22,7 @@ order: 3
 | `/search <query>` | Find saved sessions that match `<query>`. |
 | `/name <name>` | Give the active session a recognizable name. |
 | `/clear` or `/new` | Start a clean chat while keeping saved sessions. |
-| `/export [json\|--full] [sanitize\|--sanitize] [--branch-only]` | Export the retained conversation as Markdown or JSON, optionally limited to the active branch or with best-effort redaction. |
+| `/export [json\|jsonl\|--full] [sanitize\|--sanitize] [--branch-only]` | Export the conversation as Markdown, JSON, or OpenAI tool-calling JSONL, optionally limited to the active branch or with best-effort redaction. |
 | `/exit` | Save the current session and exit. |
 
 Agav auto-saves interactive conversations after each completed turn under `~/.agav/history`. To keep a task executing after closing the UI, set `backgroundJobsEnabled: true` in global config before submitting it and use `/detach` or the configurable `detachSession` shortcut (default Ctrl+D); see [Detached sessions](/features/detached-sessions). The resume picker also includes live runtimes and their pending approval counts. Workers checkpoint visible conversation history and token usage; live and saved session totals include subagent and skill usage. Resuming observes that progress without replaying the task.
@@ -47,14 +48,26 @@ A session also remembers its permission mode. If you changed the mode mid-sessio
 /export --full           Markdown with complete retained tool text
 /export --full --sanitize Complete retained tool text with best-effort redaction
 /export json             Structured JSON
+/export jsonl            OpenAI tool-calling JSONL (SFT/distillation)
 /export sanitize         Markdown with best-effort redaction
 /export json sanitize    JSON with best-effort redaction
+/export jsonl sanitize   JSONL with best-effort redaction
 /export --branch-only    Markdown of messages added to the active branch
 /export json --branch-only JSON of messages added to the active branch
+/export jsonl --branch-only JSONL of messages added to the active branch
 ```
 
-`sanitize` and `json` work in either order; `--sanitize` is an alias for `sanitize`.
-`--full` is for Markdown only. It includes complete retained tool input and result text, but not images or opaque provider metadata. JSON already retains tool text and does not accept `--full`.
+You can also export saved sessions in batch or headless runs directly from the CLI:
+
+```text
+agav sessions export <id-or-prefix>                 # Print OpenAI tool-calling JSONL to stdout
+agav sessions export --all -o dataset.jsonl         # Export all saved sessions (1 per line)
+agav sessions export --all -o dataset.jsonl --sanitize
+agav run "Fix tests" --export-jsonl run.jsonl       # Export a headless run directly to JSONL
+```
+
+`sanitize` and `json`/`jsonl` work in either order; `--sanitize` is an alias for `sanitize`.
+`--full` is for Markdown only. It includes complete retained tool input and result text, but not images or opaque provider metadata. JSON and JSONL already retain tool text and do not accept `--full`.
 
 Use `/help export` or `/export --help` for usage. Unknown options produce an error
 without creating a file. `/export` can run while Agav is working (with no pending
@@ -131,6 +144,19 @@ The UTF-8 file is indented JSON with a trailing newline:
 - Opaque provider replay metadata is excluded in either mode; `omissions.providerMetadata`
   counts blocks where it was removed. The file is for reading and processing, not
   a provider replay checkpoint or an import/resume guarantee.
+
+### OpenAI tool-calling JSONL format (SFT / distillation)
+
+Each line of a `.jsonl` export is one OpenAI Chat Completions training record:
+
+```json
+{"messages":[{"role":"system","content":"You are Agav..."},{"role":"user","content":"Inspect a.ts"},{"role":"assistant","reasoning_content":"Let me read a.ts first.","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"a.ts\"}"}}]},{"role":"tool","tool_call_id":"call_1","name":"read_file","content":"export const x = 1;"},{"role":"assistant","reasoning_content":"Looks clear.","content":"a.ts exports x = 1."}],"tools":[{"type":"function","function":{"name":"read_file","description":"Read a file","parameters":{"type":"object","properties":{"path":{"type":"string"}}}}}]}
+```
+
+- Includes the effective `system` message, OpenAI-format `tools` schemas, paired `tool_calls` / `role: "tool"` turns, and full assistant reasoning traces in `reasoning_content` across all supported providers (Anthropic, OpenAI, Gemini, Vertex AI, DeepSeek, OpenRouter, NVIDIA, Ollama).
+- In-session `/export jsonl` and headless `--export-jsonl` draw from the pre-compaction transcript so earlier tool outputs and reasoning traces are preserved even after compaction.
+- Dangling unanswered `tool_calls` and orphaned `tool_result` blocks are dropped automatically so every row maintains strict tool-call/result pairing.
+- With `sanitize` / `--sanitize`, best-effort redaction runs across system prompt, tool schemas, user text, `reasoning_content`, assistant text, tool arguments, and tool results, and base64 image payloads are omitted.
 
 ### Sanitization limits
 

@@ -73,6 +73,8 @@ export const branchCommand: SlashCommand = {
     }
 
     const debug = context.getDebugState();
+    const systemPrompt = context.conversation.getSystemPrompt?.();
+    const tools = context.conversation.getTools?.();
     const branchId = await saveSession(
       messages,
       context.config.model,
@@ -86,9 +88,12 @@ export const branchCommand: SlashCommand = {
       true,
       // The branch inherits the totals, so it inherits their attribution too.
       debug.usageAttribution,
+      { systemPrompt, tools },
     );
     context.activateSession(branchId, name);
     context.conversation.setMessages(messages, context.conversation.wasCompacted);
+    if (systemPrompt !== undefined) context.conversation.setSystemPrompt?.(systemPrompt);
+    if (tools !== undefined) context.conversation.setTools?.(tools);
 
     const shortId = branchId.slice(0, 8);
     return {

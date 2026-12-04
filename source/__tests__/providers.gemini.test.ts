@@ -567,6 +567,56 @@ describe("GeminiProvider effort mapping", () => {
     expect(capturedBody.generationConfig.thinkingConfig).toEqual({ thinkingBudget: 0 });
   });
 
+  it("sets includeThoughts: true when thinkingBudget > 0 so full thought traces stream", async () => {
+    let capturedBody: any;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, opts: any) => {
+        capturedBody = JSON.parse(opts.body);
+        return { ok: true, body: sseBody([]) };
+      }),
+    );
+
+    const provider = new GeminiProvider("test-key");
+    for await (const _ of provider.stream({
+      model: "gemini-2.5-pro",
+      effort: "high",
+      messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+    })) {
+      /* drain */
+    }
+
+    expect(capturedBody.generationConfig.thinkingConfig).toEqual({ thinkingBudget: 8192, includeThoughts: true });
+  });
+
+  it.each([
+    ["high", { includeThoughts: true, thinkingLevel: "HIGH" }],
+    ["minimal", { includeThoughts: true, thinkingLevel: "LOW" }],
+    [undefined, { includeThoughts: true }],
+  ] as const)("requests thought summaries with thinkingLevel (never thinkingBudget) on Gemini 4 for effort %s", async (effort, expected) => {
+    let capturedBody: any;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, opts: any) => {
+        capturedBody = JSON.parse(opts.body);
+        return { ok: true, body: sseBody([]) };
+      }),
+    );
+
+    for await (const _ of new GeminiProvider("test-key").stream({
+      model: "gemini-4-carbon",
+      effort,
+      systemPrompt: "My system prompt",
+      messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+    })) {
+      /* drain */
+    }
+
+    expect(capturedBody.generationConfig.thinkingConfig).toEqual(expected);
+    // Native thinking control replaces the prompt-steering fallback.
+    expect(capturedBody.systemInstruction.parts[0].text).toBe("My system prompt");
+  });
+
   it("steers with concise prompt when Gemini model lacks native effort", async () => {
     let capturedBody: any;
     vi.stubGlobal(

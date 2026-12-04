@@ -388,6 +388,10 @@ export function startSessionExecution(id: string, deps: SessionExecutionDeps): S
           pendingSnapshot.messages = structuredClone(conversation.getMessages());
           pendingSnapshot.compacted = conversation.wasCompacted;
           pendingSnapshot.iterationsBudget = { ...iterationsBudget };
+          const currentSystemPrompt = conversation.getSystemPrompt();
+          if (currentSystemPrompt !== undefined) pendingSnapshot.systemPrompt = currentSystemPrompt;
+          const currentTools = conversation.getTools();
+          if (currentTools !== undefined) pendingSnapshot.tools = currentTools;
         }
         // Consent and actual tool execution are ordering boundaries. Token/input deltas are
         // coalesced to at most ten snapshots per second, even if the provider pauses midstream.
@@ -411,6 +415,10 @@ export function startSessionExecution(id: string, deps: SessionExecutionDeps): S
     const settled = await deps.store.update(id, initial.generation, record => {
       record.messages = conversation.getMessages().length ? conversation.getMessages() : record.messages;
       record.compacted = conversation.wasCompacted;
+      const finalSystemPrompt = conversation.getSystemPrompt();
+      if (finalSystemPrompt !== undefined) record.systemPrompt = finalSystemPrompt;
+      const finalTools = conversation.getTools();
+      if (finalTools !== undefined) record.tools = finalTools;
       record.status = controller.signal.aborted ? "interrupted" : failure || !completed ? "failed" : "completed";
       record.streamingText = "";
       record.thinkingText = "";

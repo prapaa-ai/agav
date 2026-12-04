@@ -477,3 +477,30 @@ it("persists signed prefix provenance through saved history and worker checkpoin
   expect(JSON.stringify(restored.getMessages())).toContain("completed action");
   expect(restored.getTranscript()).toEqual(original);
 });
+
+it("persists reasoning traces, systemPrompt, and tool schemas through saved history", async () => {
+  const tools = [{
+    name: "read_file",
+    description: "Read a file",
+    inputSchema: { type: "object", properties: { path: { type: "string" } } },
+  }];
+  const messages: Message[] = [
+    { role: "user", content: [{ type: "text", text: "inspect" }] },
+    { role: "assistant", reasoning: "Full reasoning trace", content: [{ type: "text", text: "done" }] },
+  ];
+  const id = await saveSession(
+    messages, "qwen3:32b", "ollama", undefined, undefined, false,
+    undefined, undefined, undefined, undefined, undefined,
+    { systemPrompt: "You are Agav.", tools },
+  );
+  const loaded = await loadSession(id);
+  expect(loaded?.systemPrompt).toBe("You are Agav.");
+  expect(loaded?.tools).toEqual(tools);
+  expect(loaded?.messages[1]?.reasoning).toBe("Full reasoning trace");
+
+  // Subsequent save without explicit exportContext preserves saved systemPrompt and tools.
+  await saveSession(messages, "qwen3:32b", "ollama", id, undefined, false, "Renamed");
+  const afterRename = await loadSession(id);
+  expect(afterRename?.systemPrompt).toBe("You are Agav.");
+  expect(afterRename?.tools).toEqual(tools);
+});

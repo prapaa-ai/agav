@@ -1,4 +1,4 @@
-import type { Message, ContentBlock, InvocationReason } from "../providers/types.js";
+import type { Message, ContentBlock, InvocationReason, ToolSchema } from "../providers/types.js";
 import { COMPACTION_PLACEHOLDER_PREFIX } from "./internal-prompts.js";
 import type { PromptSegment } from "../utils/usage-attribution.js";
 import {
@@ -39,6 +39,8 @@ export class ConversationState {
   private systemPrompt?: string;
   // Component spans of `systemPrompt` for `/usage`; always replaced with it.
   private systemPromptSegments?: PromptSegment[];
+  // Effective tool schemas last sent to the provider (for SFT/distillation export).
+  private tools?: ToolSchema[];
 
   setSystemPrompt(prompt: string, segments?: PromptSegment[]): void {
     this.systemPrompt = prompt;
@@ -51,6 +53,14 @@ export class ConversationState {
 
   getSystemPromptSegments(): PromptSegment[] | undefined {
     return this.systemPromptSegments;
+  }
+
+  setTools(tools: ToolSchema[]): void {
+    this.tools = structuredClone(tools);
+  }
+
+  getTools(): ToolSchema[] | undefined {
+    return this.tools ? structuredClone(this.tools) : undefined;
   }
 
   private model = "";
@@ -204,8 +214,11 @@ export class ConversationState {
     this.invalidateTokenCache();
   }
 
-  addAssistantMessage(content: ContentBlock[]): void {
-    this.appendMessage({ role: "assistant", content,
+  addAssistantMessage(content: ContentBlock[], reasoning?: string): void {
+    this.appendMessage({
+      role: "assistant",
+      content,
+      ...(reasoning ? { reasoning } : {}),
       ...(this.thinkingPrefix && content.some(block => block.type === "thinking" || block.type === "redacted_thinking")
         ? { thinkingPrefix: this.thinkingPrefix } : {}),
     });
@@ -225,6 +238,7 @@ export class ConversationState {
     this.thinkingPrefix = undefined;
     this.systemPrompt = undefined;
     this.systemPromptSegments = undefined;
+    this.tools = undefined;
     this.messages = [];
     if (this.transcript) this.transcript = [];
     this.transcriptCopies = new WeakMap();
@@ -259,6 +273,7 @@ export class ConversationState {
     this.thinkingPrefix = undefined;
     this.systemPrompt = undefined;
     this.systemPromptSegments = undefined;
+    this.tools = undefined;
     this.messages = this.sanitizeMessages([...messages]);
     if (this.transcript) {
       this.transcript = [];

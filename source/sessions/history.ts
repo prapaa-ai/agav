@@ -105,6 +105,8 @@ async function runtimeSession(
     usageAttribution: record.tokenUsage ? record.usageAttribution : saved?.usageAttribution,
     compacted: record.compacted,
     permissionMode: record.permissionMode,
+    ...(record.systemPrompt !== undefined ? { systemPrompt: record.systemPrompt } : {}),
+    ...(record.tools !== undefined ? { tools: record.tools } : {}),
     updatedAt: record.updatedAt,
     cwd: record.cwd,
     runtime: {

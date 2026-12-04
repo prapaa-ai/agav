@@ -5,7 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
 import { getAgavDir, type PermissionMode, type EffortLevel, type AgavConfig } from "../config/config.js";
 import type { SessionTokenUsage } from "../config/history.js";
-import type { Message } from "../providers/types.js";
+import type { Message, ToolSchema } from "../providers/types.js";
 import { createExclusive, readJsonIfExists, writeAtomic } from "../background-jobs/storage/atomic-file.js";
 import { BackgroundJobError } from "../background-jobs/types.js";
 import { withJobLock } from "../background-jobs/storage/single-writer-lock.js";
@@ -40,6 +40,8 @@ export interface SessionRuntimeRecord {
   systemPrompt?: string;
   /** Component spans of `systemPrompt` for `/usage` attribution. */
   systemPromptSegments?: import("../utils/usage-attribution.js").PromptSegment[];
+  /** Effective tool schemas sent to the provider (for SFT/distillation export). */
+  tools?: ToolSchema[];
   allowedTools?: string[];
   hooks?: AgavConfig["hooks"];
   iterationsBudget?: { remaining: number; total: number };

@@ -57,14 +57,14 @@ export function supportsNativeEffort(provider: string, model: string): boolean {
   }
 
   if (provider === "openai") {
-    return /^(?:o[134](?:-|$)|gpt-5(?:[.-]|$))/.test(normalized)
+    return /^(?:o[134](?:-|$)|gpt-[5-9](?:[.-]|$))/.test(normalized)
       || normalized.includes("codex");
   }
 
   if (provider === "anthropic") {
     // Anthropic added effort controls to the newer 4.5+ model generation.
     return /^claude-(?:opus|sonnet)-4-[5-9](?:[-@]|$)/.test(normalized)
-      || /^claude-(?:fable|mythos)-5(?:[-@]|$)/.test(normalized);
+      || isClaudeAlwaysThinkingModel(normalized);
   }
 
   if (provider === "gemini" || provider === "vertex-ai") {
@@ -72,6 +72,29 @@ export function supportsNativeEffort(provider: string, model: string): boolean {
   }
 
   return false;
+}
+
+/**
+ * Claude 5+ models and Mythos Preview think adaptively without a `thinking`
+ * field, but default `display` to "omitted" (signature-only thinking blocks).
+ */
+export function isClaudeAlwaysThinkingModel(model: string): boolean {
+  return /^claude-(?:(?:opus|sonnet|haiku|fable|mythos)-[5-9]|mythos-preview)(?:[-@]|$)/.test(model.toLowerCase());
+}
+
+/** Gemini 3+ select reasoning depth with thinking_level; thinking_budget is for 2.5. */
+export function usesGeminiThinkingLevel(model: string): boolean {
+  return /(?:^|\/)gemini-[3-9](?:[.-]|$)/.test(model.toLowerCase());
+}
+
+export type GeminiThinkingLevel = "LOW" | "MEDIUM" | "HIGH" | "XHIGH";
+
+/** Translate Agav effort to Gemini 3+ thinking_level; XHIGH exists only on Gemini 4 Neon/Hydrogen. */
+export function mapGeminiThinkingLevel(model: string, effort: EffortLevel): GeminiThinkingLevel {
+  if (effort === "minimal" || effort === "low") return "LOW";
+  if (effort === "medium") return "MEDIUM";
+  if (effort === "high") return "HIGH";
+  return /(?:^|\/)gemini-4-(?:neon|hydrogen)(?:[-@]|$)/.test(model.toLowerCase()) ? "XHIGH" : "HIGH";
 }
 
 /** Whether Chat Completions accepts reasoning_effort alongside function tools. */

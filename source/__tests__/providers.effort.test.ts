@@ -3,8 +3,12 @@ import {
   applyEffortPrompt,
   applyOllamaEffortPrompt,
   mapAnthropicEffort,
+  isClaudeAlwaysThinkingModel,
   mapGeminiThinkingBudget,
+  mapGeminiThinkingLevel,
   mapOpenAIEffort,
+  supportsNativeEffort,
+  usesGeminiThinkingLevel,
 } from "../providers/effort.js";
 
 describe("providers/effort mapping", () => {
@@ -44,6 +48,62 @@ describe("providers/effort mapping", () => {
       expect(mapGeminiThinkingBudget("medium")).toBe(1024);
       expect(mapGeminiThinkingBudget("high")).toBe(8192);
       expect(mapGeminiThinkingBudget("max")).toBe(24576);
+    });
+  });
+
+  describe("supportsNativeEffort model families", () => {
+    it.each(["gpt-6.2-astra", "gpt-6-luna", "gpt-5.5", "o3-mini"])("accepts OpenAI reasoning model %s", (model) => {
+      expect(supportsNativeEffort("openai", model)).toBe(true);
+    });
+
+    it.each(["gpt-4o", "gpt-4.1-mini"])("rejects non-reasoning OpenAI model %s", (model) => {
+      expect(supportsNativeEffort("openai", model)).toBe(false);
+    });
+
+    it.each(["claude-opus-5-5", "claude-sonnet-5", "claude-haiku-5-5", "claude-fable-5-2", "claude-mythos-preview", "claude-opus-4-8"])(
+      "accepts effort-capable Claude model %s",
+      (model) => {
+        expect(supportsNativeEffort("anthropic", model)).toBe(true);
+      },
+    );
+
+    it.each(["claude-haiku-4-5-20251001", "claude-3-7-sonnet"])("rejects Claude model without effort %s", (model) => {
+      expect(supportsNativeEffort("anthropic", model)).toBe(false);
+    });
+  });
+
+  describe("isClaudeAlwaysThinkingModel", () => {
+    it.each(["claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5@20261001", "claude-haiku-5-5", "claude-mythos-5-2", "claude-mythos-preview"])(
+      "treats %s as thinking by default",
+      (model) => {
+        expect(isClaudeAlwaysThinkingModel(model)).toBe(true);
+      },
+    );
+
+    it.each(["claude-opus-4-8", "claude-sonnet-4-6", "claude-haiku-4-5-20251001", "claude-opus-50"])(
+      "does not treat %s as thinking by default",
+      (model) => {
+        expect(isClaudeAlwaysThinkingModel(model)).toBe(false);
+      },
+    );
+  });
+
+  describe("Gemini thinking level mapping", () => {
+    it.each(["gemini-3.1-pro-preview", "google/gemini-4-carbon", "models/gemini-3-flash-preview"])("uses thinking_level for %s", (model) => {
+      expect(usesGeminiThinkingLevel(model)).toBe(true);
+    });
+
+    it.each(["gemini-2.5-pro", "gemini-1.5-flash"])("keeps thinking_budget for %s", (model) => {
+      expect(usesGeminiThinkingLevel(model)).toBe(false);
+    });
+
+    it("maps effort tiers and reserves XHIGH for Gemini 4 Neon and Hydrogen", () => {
+      expect(mapGeminiThinkingLevel("gemini-4-carbon", "minimal")).toBe("LOW");
+      expect(mapGeminiThinkingLevel("gemini-4-carbon", "medium")).toBe("MEDIUM");
+      expect(mapGeminiThinkingLevel("gemini-4-carbon", "high")).toBe("HIGH");
+      expect(mapGeminiThinkingLevel("gemini-4-carbon", "max")).toBe("HIGH");
+      expect(mapGeminiThinkingLevel("google/gemini-4-neon", "max")).toBe("XHIGH");
+      expect(mapGeminiThinkingLevel("gemini-4-hydrogen", "max")).toBe("XHIGH");
     });
   });
 

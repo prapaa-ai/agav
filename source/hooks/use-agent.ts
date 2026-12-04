@@ -322,7 +322,7 @@ export function useAgent(
 
   const subagentToolRef = useRef<{ cancelSubagent: (id: string) => void } | null>(null);
   const confirmationQueueRef = useRef(new ConfirmationQueue());
-  const conversationRef = useRef(new ConversationState());
+  const conversationRef = useRef(new ConversationState(true));
   conversationRef.current.setModel(config.model);
   const previousExecutionRef = useRef<string | undefined>(resumeRuntime?.generation);
   const attachedTranscriptRef = useRef("");
@@ -667,7 +667,7 @@ export function useAgent(
     invalidateContinuation();
     sessionRevisionRef.current++;
     setMessages([]);
-    conversationRef.current = new ConversationState();
+    conversationRef.current = new ConversationState(true);
     conversationRef.current.setModel(configRef.current.model);
     setError(null);
     sessionIdRef.current = null;
@@ -863,6 +863,10 @@ export function useAgent(
         getEffectivePermissionMode(),
         undefined,
         usageAttributionRef.current,
+        {
+          systemPrompt: conversationRef.current.getSystemPrompt(),
+          tools: conversationRef.current.getTools(),
+        },
       ).then((id) => {
         sessionIdRef.current = id;
         setSessionId(id);
@@ -886,7 +890,7 @@ export function useAgent(
     attachment.detach();
     invalidateContinuation();
     sessionRevisionRef.current++;
-    conversationRef.current = new ConversationState();
+    conversationRef.current = new ConversationState(true);
     conversationRef.current.setModel(configRef.current.model);
     // Attachment records are process-local. Forget the prior session before
     // reserving this transcript's ids, so its persisted tiles cannot resolve
@@ -894,6 +898,8 @@ export function useAgent(
     clearAttachmentRegistry();
     reserveAttachmentIds(session.messages.flatMap((message) => [message.displayText, message.sourceText]).filter((text): text is string => typeof text === "string"));
     conversationRef.current.setMessages(session.messages, session.compacted);
+    if (session.systemPrompt !== undefined) conversationRef.current.setSystemPrompt(session.systemPrompt);
+    if (session.tools !== undefined) conversationRef.current.setTools(session.tools);
     sessionIdRef.current = session.id;
     previousExecutionRef.current = session.runtime?.generation;
     setSessionId(session.id);
@@ -1542,6 +1548,10 @@ export function useAgent(
                     getEffectivePermissionMode(),
                     undefined,
                     usageAttributionRef.current,
+                    {
+                      systemPrompt: turnConversation.getSystemPrompt(),
+                      tools: turnConversation.getTools(),
+                    },
                   ).then((id) => {
                     if (abortController.signal.aborted || requestEpoch !== requestEpochRef.current) return;
                     sessionIdRef.current = id;

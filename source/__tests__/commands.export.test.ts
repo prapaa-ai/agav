@@ -414,3 +414,145 @@ describe("export file lifecycle", () => {
     } finally { await rm(directory, { recursive: true, force: true }); }
   });
 });
+
+describe("export jsonl (OpenAI tool-calling SFT/distillation)", () => {
+  it("exports OpenAI tool-calling JSONL with system prompt, tools, and reasoning_content", async () => {
+    const conversation = new ConversationState(true);
+    conversation.setSystemPrompt("You are Agav.");
+    conversation.setTools([{
+      name: "read_file",
+      description: "Read a file",
+      inputSchema: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+      destructive: false,
+    }]);
+    conversation.addUserMessage("Inspect a.ts");
+    conversation.addAssistantMessage([
+      { type: "tool_use", toolCallId: "call-1", toolName: "read_file", toolInput: { path: "a.ts" } },
+    ], "Let me read a.ts first.");
+    conversation.addToolResults([
+      { type: "tool_result", toolCallId: "call-1", toolResult: "const a = 1;", isError: false },
+    ]);
+    conversation.addAssistantMessage([{ type: "text", text: "a.ts defines `a = 1`." }], "Clear and simple.");
+
+    const ctx = context();
+    ctx.conversation = conversation;
+    const result = await exportCommand.execute("jsonl", ctx);
+
+    expect(text(result)).toContain("Exported JSONL to");
+    expect(text(result)).not.toContain("No reasoning traces");
+    expect(open).toHaveBeenCalledWith(expect.stringMatching(/\.jsonl$/), "wx", 0o600);
+    const lines = output().trim().split("\n");
+    expect(lines).toHaveLength(1);
+    const parsed = JSON.parse(lines[0]!);
+    expect(parsed).toEqual({
+      messages: [
+        { role: "system", content: "You are Agav." },
+        { role: "user", content: "Inspect a.ts" },
+        {
+          role: "assistant",
+          reasoning_content: "Let me read a.ts first.",
+          content: null,
+          tool_calls: [{ id: "call-1", type: "function", function: { name: "read_file", arguments: '{"path":"a.ts"}' } }],
+        },
+        { role: "tool", tool_call_id: "call-1", name: "read_file", content: "const a = 1;" },
+        { role: "assistant", reasoning_content: "Clear and simple.", content: "a.ts defines `a = 1`." },
+      ],
+      tools: [{
+        type: "function",
+        function: {
+          name: "read_file",
+          description: "Read a file",
+          parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+        },
+      }],
+    });
+  });
+
+  it("warns when the jsonl export contains no reasoning traces", async () => {
+    const conversation = new ConversationState(true);
+    conversation.addUserMessage("hi");
+    conversation.addAssistantMessage([{ type: "thinking", thinking: "", signature: "sig" }, { type: "text", text: "Hello" }]);
+
+    const ctx = context();
+    ctx.conversation = conversation;
+    const result = await exportCommand.execute("jsonl", ctx);
+
+    expect(text(result)).toContain("Exported JSONL to");
+    expect(text(result)).toContain("No reasoning traces: reasoning_content is missing from the only assistant turn. 1 had reasoning the provider hid");
+    expect(JSON.parse(output().trim()).messages[1]).toEqual({ role: "assistant", content: "Hello" });
+  });
+
+  it("recovers full pre-compaction transcript and reasoning in jsonl export", async () => {
+    const conversation = new ConversationState(true);
+    conversation.setSystemPrompt("System prompt");
+    for (let i = 0; i < 12; i++) {
+      conversation.addUserMessage(`question ${i} ` + "x".repeat(500));
+      conversation.addAssistantMessage([{ type: "text", text: `answer ${i}` }], `reasoning ${i}`);
+    }
+    await conversation.compactIfNeeded(true);
+    expect(conversation.wasCompacted).toBe(true);
+    expect(conversation.getMessages().length).toBeLessThan(24);
+
+    const ctx = context();
+    ctx.conversation = conversation;
+    const result = await exportCommand.execute("jsonl", ctx);
+    expect(text(result)).not.toContain("Earlier messages were compacted");
+    const parsed = JSON.parse(output().trim());
+    // system + 12 user + 12 assistant = 25 messages
+    expect(parsed.messages).toHaveLength(25);
+    expect(parsed.messages[1]).toEqual({ role: "user", content: expect.stringContaining("question 0") });
+    expect(parsed.messages[2]).toEqual({ role: "assistant", reasoning_content: "reasoning 0", content: "answer 0" });
+  });
+
+  it.each(["jsonl sanitize", "sanitize jsonl", "jsonl --sanitize"])("sanitizes jsonl output and omits images (%s)", async (args) => {
+    const secret = "sk-abcdefgh123456789";
+    const input: Message[] = [
+      {
+        role: "user",
+        content: [
+          { type: "text", text: `Look at /home/ann/secret with ${secret}` },
+          { type: "image", imageData: "c2VjcmV0", imageMediaType: "image/png" },
+        ],
+      },
+      { role: "assistant", reasoning: `Reasoning with ${secret}`, content: [{ type: "text", text: "Done" }] },
+    ];
+    const result = await exportCommand.execute(args, context(input));
+    expect(open).toHaveBeenCalledWith(expect.stringMatching(/-sanitized\.jsonl$/), "wx", 0o600);
+    expect(output()).not.toContain(secret);
+    expect(output()).not.toContain("/home/ann");
+    expect(output()).not.toContain("c2VjcmV0");
+    expect(text(result)).toContain("Omitted 1 image payload(s)");
+  });
+
+  it("supports --branch-only with jsonl", async () => {
+    const sessionId = "0da34d29-867e-43c6-ac4d-61a9ddd1298e";
+    const input: Message[] = [
+      { role: "user", inherited: true, content: [{ type: "text", text: "PARENT_ONLY" }] },
+      { role: "user", content: [{ type: "text", text: "Branch prompt" }] },
+      { role: "assistant", reasoning: "Branch thought", content: [{ type: "text", text: "Branch reply" }] },
+    ];
+    vi.spyOn(history, "loadSession").mockResolvedValue({ id: sessionId, branchMarkers: true } as history.SessionRecord);
+    const result = await exportCommand.execute("jsonl --branch-only", { ...context(input), currentSessionId: sessionId });
+    expect(text(result)).toContain("Exported JSONL");
+    expect(output()).not.toContain("PARENT_ONLY");
+    expect(JSON.parse(output().trim()).messages).toEqual([
+      { role: "user", content: "Branch prompt" },
+      { role: "assistant", reasoning_content: "Branch thought", content: "Branch reply" },
+    ]);
+  });
+
+  it.each(["json jsonl", "jsonl --full"])("rejects incompatible format combination %s", async (args) => {
+    const result = text(await exportCommand.execute(args, context()));
+    expect(result).toMatch(/Choose only one|JSONL already preserves/);
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("preserves and redacts reasoning in /export json", async () => {
+    const input: Message[] = [
+      { role: "user", content: [{ type: "text", text: "hi" }] },
+      { role: "assistant", reasoning: "Check /home/ann/key sk-abcdefgh123456789", content: [{ type: "text", text: "ok" }] },
+    ];
+    await exportCommand.execute("json sanitize", context(input));
+    expect(json().messages[1].reasoning).toBe("Check ~/key ***REDACTED***");
+  });
+});

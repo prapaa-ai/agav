@@ -1,7 +1,7 @@
 import { readFile, readdir, unlink, rm } from "node:fs/promises";
 import { join } from "node:path";
 import crypto from "node:crypto";
-import type { Message } from "../providers/types.js";
+import type { Message, ToolSchema } from "../providers/types.js";
 import { SessionRuntimeStore, assertSessionRuntimeId, type SessionRuntimeRecord, type SessionRuntimeStatus } from "../sessions/store.js";
 import type { PermissionMode } from "./config.js";
 import { getAgavDir } from "./config.js";
@@ -53,6 +53,10 @@ export interface SessionRecord {
    * field existed; resume treats that as "use the config default".
    */
   permissionMode?: PermissionMode;
+  /** Effective system prompt used during this session (for SFT/distillation export). */
+  systemPrompt?: string;
+  /** Effective tool schemas sent to the model during this session (for SFT/distillation export). */
+  tools?: ToolSchema[];
 }
 
 /** Resolve the directory where serialized chat sessions are stored on disk. */
@@ -135,6 +139,7 @@ export async function saveSession(
   permissionMode?: PermissionMode,
   branchMarkers?: true,
   usageAttribution?: UsageAttribution,
+  exportContext?: { systemPrompt?: string; tools?: ToolSchema[] },
 ): Promise<string> {
   const id = existingId ?? generateId();
   return withRuntimeLock(id, async store => {
@@ -147,6 +152,8 @@ export async function saveSession(
     const recordedBranchMarkers = branchMarkers ?? existing?.branchMarkers;
     // An explicit mode wins; otherwise the runtime is authoritative, then saved history.
     const effectivePermissionMode = permissionMode ?? runtime?.permissionMode ?? existing?.permissionMode;
+    const effectiveSystemPrompt = exportContext?.systemPrompt ?? runtime?.systemPrompt ?? existing?.systemPrompt;
+    const effectiveTools = exportContext?.tools ?? runtime?.tools ?? existing?.tools;
     const now = new Date().toISOString();
     const record: SessionRecord = {
       id, createdAt: existing?.createdAt ?? existing?.updatedAt ?? runtime?.createdAt ?? now, updatedAt: now, model, provider,
@@ -157,6 +164,8 @@ export async function saveSession(
       messages, tokenUsage, compacted,
       ...(usageAttribution ? { usageAttribution } : {}),
       ...(effectivePermissionMode ? { permissionMode: effectivePermissionMode } : {}),
+      ...(effectiveSystemPrompt !== undefined ? { systemPrompt: effectiveSystemPrompt } : {}),
+      ...(effectiveTools !== undefined ? { tools: effectiveTools } : {}),
     };
     await writeAtomic(historyPath(id), JSON.stringify(record, null, 2));
     // Local continuations may update a terminal snapshot, never a live owner.
@@ -173,6 +182,8 @@ export async function saveSession(
         current.title = record.title;
         current.name = sessionName;
         if (effectivePermissionMode) current.permissionMode = effectivePermissionMode;
+        if (effectiveSystemPrompt !== undefined) current.systemPrompt = effectiveSystemPrompt;
+        if (effectiveTools !== undefined) current.tools = effectiveTools;
       });
     }
     return id;
@@ -235,6 +246,12 @@ export async function saveSessionRuntime(record: SessionRuntimeRecord, store = n
       messages: record.messages, compacted: record.compacted, tokenUsage: record.tokenUsage,
       usageAttribution: record.usageAttribution,
       permissionMode: current.permissionMode,
+      ...(record.systemPrompt !== undefined
+        ? { systemPrompt: record.systemPrompt }
+        : existing?.systemPrompt !== undefined ? { systemPrompt: existing.systemPrompt } : {}),
+      ...(record.tools !== undefined
+        ? { tools: record.tools }
+        : existing?.tools !== undefined ? { tools: existing.tools } : {}),
     };
     await writeAtomic(historyPath(record.id), JSON.stringify(saved, null, 2));
     return record.id;
