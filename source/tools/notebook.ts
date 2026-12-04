@@ -288,7 +288,7 @@ export const editNotebookTool: ToolDefinition = {
         path: { type: "string", description: "Path to the .ipynb file" },
         cell: { type: "number", description: "Cell index (1-based)" },
         source: { type: "string", description: "New source content for the cell" },
-        cell_type: { type: "string", enum: ["code", "markdown"], description: "Optional: change cell type" },
+        cell_type: { type: "string", enum: ["code", "markdown", "raw"], description: "Optional: change cell type" },
       },
       required: ["path", "cell", "source"],
     },
@@ -316,11 +316,11 @@ export const editNotebookTool: ToolDefinition = {
         cell.cell_type = String(input.cell_type);
       }
 
-      // Reset execution state on edited code cells and remove code-only fields on markdown cells.
+      // Reset execution state on edited code cells and remove code-only fields from markdown cells and cells converted to raw.
       if (cell.cell_type === "code") {
         cell.outputs = [];
         cell.execution_count = null;
-      } else if (cell.cell_type === "markdown") {
+      } else if (cell.cell_type === "markdown" || input.cell_type === "raw") {
         delete cell.outputs;
         delete cell.execution_count;
       }
