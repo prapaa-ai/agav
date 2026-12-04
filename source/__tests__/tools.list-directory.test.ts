@@ -95,6 +95,23 @@ describe("list_directory entry type", () => {
     );
   });
 
+  it("lists directories first in a directory too large to spread into one call", async () => {
+    const count = 250_000;
+    const names = Array.from({ length: count }, (_, i) => `d${String(i).padStart(6, "0")}`);
+    mockRead.mockResolvedValue([...names, "z-file"] as never);
+    mockStat.mockImplementation(async (path) => {
+      const isDir = basename(String(path)) !== "z-file";
+      return { isDirectory: () => isDir, isFile: () => !isDir, size: 7 } as Awaited<ReturnType<typeof stat>>;
+    });
+
+    const result = await listDirectoryTool.execute({ directories_first: true });
+    expect(result.isError).toBe(false);
+    const lines = result.output.split("\n");
+    expect(lines).toHaveLength(count + 1);
+    expect(lines[0]).toBe("d000000/");
+    expect(lines.at(-1)).toBe("z-file  7B");
+  });
+
   it.each([null, 1, "true"])("rejects directories_first %s before reading", async (directories_first) => {
     const result = await listDirectoryTool.execute({ directories_first });
     expect(result).toEqual({ output: "directories_first must be a boolean", isError: true });

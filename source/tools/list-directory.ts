@@ -71,13 +71,15 @@ export const listDirectoryTool: ToolDefinition = {
         }
       }
 
-      lines.unshift(...directories);
+      // concat, not unshift(...directories): spreading one argument per entry
+      // overflows the call stack for very large directories.
+      const output = directories.concat(lines);
 
-      if (lines.length === 0) {
+      if (output.length === 0) {
         return { output: filter ? `No ${filter} found.` : "Directory is empty.", isError: false };
       }
 
-      return { output: lines.join("\n"), isError: false };
+      return { output: output.join("\n"), isError: false };
     } catch (err) {
       return {
         output: `Failed to list ${dirPath}: ${err instanceof Error ? err.message : String(err)}`,
