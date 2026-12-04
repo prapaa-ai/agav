@@ -64,14 +64,17 @@ it.each(["anthropic", "vertex"])("handles refreshed instructions through consecu
 describe("effective Claude prefix", () => {
   it("tracks only wire tools and effective effort prompt, not permission flags", () => {
     const provider = new AnthropicProvider("key");
-    const params = { model: "claude-opus-5-5", messages: [], systemPrompt: "system",
+    // Haiku 4.5 lacks native effort, so effort is steered through the system prompt.
+    const params = { model: "claude-haiku-4-5-20251001", messages: [], systemPrompt: "system",
       tools: [{ name: "read", description: "read", inputSchema: { type: "object" }, destructive: false }] };
     const original = provider.getThinkingPrefix(params);
     params.tools[0]!.destructive = true;
     expect(provider.getThinkingPrefix(params)).toBe(original);
     expect(provider.getThinkingPrefix({ ...params, effort: "high" })).not.toBe(original);
-    const native = { ...params, model: "claude-sonnet-4-5" };
-    expect(provider.getThinkingPrefix({ ...native, effort: "high" })).toBe(provider.getThinkingPrefix({ ...native, effort: "low" }));
+    for (const model of ["claude-sonnet-4-5", "claude-opus-5-5"]) {
+      const native = { ...params, model };
+      expect(provider.getThinkingPrefix({ ...native, effort: "high" })).toBe(provider.getThinkingPrefix({ ...native, effort: "low" }));
+    }
     params.tools[0]!.inputSchema = { type: "string" };
     expect(provider.getThinkingPrefix(params)).not.toBe(original);
   });
