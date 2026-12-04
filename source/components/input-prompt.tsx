@@ -28,7 +28,7 @@ interface Props {
   onPaste?: (text: string, insertLabel: (label: string) => void) => void;
   /** Whether App is tracking a compact paste eligible for immediate-repeat expansion. */
   canExpandPaste?: boolean;
-  onRemoveAttachment?: () => void;
+  onRemoveAttachment?: (id?: number) => void;
   onClearAttachments?: () => void;
   /** Replace externally owned text without reporting it as a user edit. */
   onRegisterReplace?: (replace: (text: string, preserveCursor?: boolean) => void) => void;
@@ -90,13 +90,32 @@ interface FileSuggestion {
 }
 
 /** Finds the current @file token being edited, if any. */
-function getActiveFileToken(value: string, cursorPos: number): ActiveFileToken | null {
+export function getActiveFileToken(value: string, cursorPos: number): ActiveFileToken | null {
   const before = value.slice(0, cursorPos);
   const match = before.match(/(^|[\s([{])@(?:(?:"([^"]*))|([^\s)\]}>,;]*))$/);
   if (!match || match[0].includes("@@")) return null;
   const prefixLength = (match[1] ?? "").length;
   const start = before.length - match[0].length + prefixLength;
-  return { start, end: cursorPos, query: match[2] ?? match[3] ?? "", quoted: match[2] !== undefined };
+  const after = value.slice(cursorPos);
+  const openingQuoteAfterCursor = match[2] === undefined && match[3] === "" && after.startsWith("\"");
+  const quoted = match[2] !== undefined || openingQuoteAfterCursor;
+
+  let end = cursorPos;
+  if (quoted) {
+    const scanStart = openingQuoteAfterCursor ? 1 : 0;
+    const closeQuote = after.slice(scanStart).search(/["\r\n]/);
+    if (closeQuote >= 0 && after[scanStart + closeQuote] === "\"") {
+      end = cursorPos + scanStart + closeQuote + 1;
+    } else {
+      const tail = after.slice(scanStart).match(/^[^\s)\]}>,;]*/)?.[0] ?? "";
+      end = cursorPos + scanStart + tail.length;
+    }
+  } else {
+    const tail = after.match(/^[^\s)\]}>,;]*/)?.[0] ?? "";
+    end = cursorPos + tail.length;
+  }
+
+  return { start, end, query: match[2] ?? match[3] ?? "", quoted };
 }
 
 /**
@@ -126,6 +145,7 @@ export function isEscapeResidue(input: string): boolean {
  * actually built.
  */
 const ATTACHMENT_BEFORE_CURSOR_RE = new RegExp(ATTACHMENT_TILE_RE.source + " ?$");
+const ATTACHMENT_AFTER_CURSOR_RE = new RegExp("^" + ATTACHMENT_TILE_RE.source + " ?");
 
 
 /**
@@ -596,14 +616,19 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
   const completeFileSuggestion = (selected: FileSuggestion, token: ActiveFileToken) => {
     const completedPath = `${selected.path}${selected.isDirectory ? "/" : ""}`;
     const needsQuotes = completedPath.includes(" ");
+    const buf = liveRef.current.value;
+    const hadClosingQuote = token.quoted && buf[token.end - 1] === "\"";
+    const keepClosingQuote = selected.isDirectory && needsQuotes && hadClosingQuote;
     const mention = needsQuotes
-      ? `@"${completedPath}${selected.isDirectory ? "" : "\""}`
+      ? `@"${completedPath}${!selected.isDirectory || keepClosingQuote ? "\"" : ""}`
       : `@${completedPath}`;
     const suffix = selected.isDirectory ? "" : " ";
-    const buf = liveRef.current.value;
     const nextValue = buf.slice(0, token.start) + mention + suffix + buf.slice(token.end);
+    const nextCursor = keepClosingQuote
+      ? token.start + mention.length - 1
+      : token.start + mention.length + suffix.length;
     clearSelection();
-    applyEdit(nextValue, token.start + mention.length + suffix.length);
+    applyEdit(nextValue, nextCursor);
     setSelectedSuggestion(0);
   };
 
@@ -818,11 +843,13 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
       // Modified arrows remain global transcript-scroll shortcuts.
       if ((key.upArrow || key.downArrow)
         && (!match.action || match.action === "historyUp" || match.action === "historyDown")
-        && historyIndexRef.current < 0
+        && (historyIndexRef.current < 0 || value.includes("\n"))
         && !key.ctrl && !key.meta && !key.super && !key.shift) {
         const lines = wrapPrompt(value, usable);
         const row = caretRow(lines, cursorPos);
-        if (lines.length > 1 && (!key.upArrow || row > 0)) {
+        // A recalled multiline entry keeps caret movement between its rows; only
+        // the top (Up) and bottom (Down) rows hand the key to history.
+        if (lines.length > 1 && (!key.upArrow || row > 0) && (!key.downArrow || row < lines.length - 1 || historyIndexRef.current < 0)) {
           const column = preferredColumnRef.current ?? stringWidth(lines[row]!.text.slice(0, cursorPos - lines[row]!.offset));
           const target = lines[Math.max(0, Math.min(lines.length - 1, row + (key.upArrow ? -1 : 1)))]!;
           let offset = 0;
@@ -847,7 +874,9 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
 
       // Up arrow — message history (suppressed during agent runs to prevent
       // mouse-wheel-as-arrow-key from triggering costly re-renders).
-      if (match.action === "historyUp" && !value.includes("\n") && !suppressHistory) {
+      // While already browsing, a recalled multiline entry must still allow Up
+      // once its caret is on the top row (the caret branch above handles the rest).
+      if (match.action === "historyUp" && (historyIndexRef.current >= 0 || !value.includes("\n")) && !suppressHistory) {
         const history = historyRef.current;
         if (history.length === 0) return;
         // Save the in-progress input the first time the user enters history,
@@ -866,7 +895,7 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
       // browsing history (historyIndexRef >= 0). Without this guard, pressing
       // Down while typing (historyIndexRef === -1) would wipe the input
       // because draftRef is null and the fallback is an empty string.
-      if (match.action === "historyDown" && historyIndexRef.current >= 0 && !value.includes("\n") && !suppressHistory) {
+      if (match.action === "historyDown" && historyIndexRef.current >= 0 && !suppressHistory) {
         const history = historyRef.current;
         if (historyIndexRef.current <= 0) {
           historyIndexRef.current = -1;
@@ -937,7 +966,7 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
           if (labelMatch && onRemoveAttachment) {
             const labelStart = cursorPos - labelMatch[0].length;
             applyEdit(value.slice(0, labelStart) + value.slice(cursorPos), labelStart);
-            onRemoveAttachment();
+            onRemoveAttachment(Number(labelMatch[1]));
           } else {
             const prev = prevGraphemeOffset(value, cursorPos);
             applyEdit(value.slice(0, prev) + value.slice(cursorPos), prev);
@@ -953,8 +982,15 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
           return;
         }
         if (cursorPos < value.length) {
-          const next = nextGraphemeOffset(value, cursorPos);
-          applyEdit(value.slice(0, cursorPos) + value.slice(next), cursorPos);
+          const textAfter = value.slice(cursorPos);
+          const labelMatch = textAfter.match(ATTACHMENT_AFTER_CURSOR_RE);
+          if (labelMatch && onRemoveAttachment) {
+            applyEdit(value.slice(0, cursorPos) + value.slice(cursorPos + labelMatch[0].length), cursorPos);
+            onRemoveAttachment(Number(labelMatch[1]));
+          } else {
+            const next = nextGraphemeOffset(value, cursorPos);
+            applyEdit(value.slice(0, cursorPos) + value.slice(next), cursorPos);
+          }
           setSelectedSuggestion(0);
         }
         return;

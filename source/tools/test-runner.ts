@@ -15,19 +15,25 @@ interface TestResults {
   passed: number;
   failed: number;
   errors: number;
+  /** Only pytest reports this; a skip is neither a pass nor a failure. */
+  skipped?: number;
   failures: TestFailure[];
   raw?: string;
 }
 
 type Framework = "pytest" | "vitest" | "jest" | "go" | "cargo" | "unknown";
 
-async function detectFramework(path: string): Promise<Framework> {
+export async function detectFramework(path: string): Promise<Framework> {
   const checks: [string, Framework][] = [
     ["pytest.ini", "pytest"],
     ["setup.cfg", "pytest"],
     ["pyproject.toml", "pytest"],
     ["vitest.config.ts", "vitest"],
     ["vitest.config.js", "vitest"],
+    ["vitest.config.mts", "vitest"],
+    ["vitest.config.cts", "vitest"],
+    ["vitest.config.mjs", "vitest"],
+    ["vitest.config.cjs", "vitest"],
     ["jest.config.ts", "jest"],
     ["jest.config.js", "jest"],
     ["jest.config.cjs", "jest"],
@@ -109,6 +115,7 @@ function parsePytest(output: string): TestResults {
   passed = Number(summary.match(/(\d+)\s+passed/)?.[1] ?? 0);
   failed = Number(summary.match(/(\d+)\s+failed/)?.[1] ?? 0);
   errors = Number(summary.match(/(\d+)\s+errors?/)?.[1] ?? 0);
+  const skipped = Number(summary.match(/(\d+)\s+skipped/)?.[1] ?? 0);
 
   const failureBlocks = output.split(/^FAILED\s+/m).slice(1);
   for (const block of failureBlocks) {
@@ -140,7 +147,7 @@ function parsePytest(output: string): TestResults {
     }
   }
 
-  return { framework: "pytest", passed, failed, errors, failures };
+  return { framework: "pytest", passed, failed, errors, skipped, failures };
 }
 
 function parseJsTest(output: string, framework: string): TestResults {
@@ -203,24 +210,33 @@ function parseCargoTest(output: string): TestResults {
   const failures: TestFailure[] = [];
   let passed = 0;
   let failed = 0;
+  let targetStart = 0;
 
-  for (const summaryMatch of output.matchAll(/^test result:.*?(\d+)\s+passed.*?(\d+)\s+failed/gm)) {
+  for (const summaryMatch of output.matchAll(/^test result:.*?(\d+)\s+passed.*?(\d+)\s+failed[^\r\n]*/gm)) {
+    const targetFailed = parseInt(summaryMatch[2]!, 10);
     passed += parseInt(summaryMatch[1]!, 10);
-    failed += parseInt(summaryMatch[2]!, 10);
-  }
+    failed += targetFailed;
 
-  const failSection = output.split("failures:").slice(1);
-  if (failSection.length > 0) {
-    const lines = failSection[0]!.split("\n");
-    for (const line of lines) {
-      const match = line.match(/^\s{4}(\S+)/);
-      if (match && match[1] && !match[1].startsWith("---")) {
-        failures.push({ test: match[1], error: "Test failed" });
+    if (targetFailed > 0) {
+      const targetOutput = output.slice(targetStart, summaryMatch.index);
+      for (const test of parseCargoFailureNames(targetOutput)) {
+        failures.push({ test, error: "Test failed" });
       }
     }
+    targetStart = summaryMatch.index + summaryMatch[0].length;
   }
 
   return { framework: "cargo test", passed, failed, errors: 0, failures };
+}
+
+function parseCargoFailureNames(output: string): string[] {
+  // Stop at libtest's first failures header, where captured output begins.
+  const [statusOutput = "", ...failureSections] = output.split(/^failures:\r?$/m);
+  const names = Array.from(statusOutput.matchAll(/^test (.+) \.\.\. FAILED\r?$/gm), (match) => match[1]!);
+  if (names.length > 0) return names;
+
+  const failureList = failureSections.at(-1) ?? "";
+  return Array.from(failureList.matchAll(/^ {4}(\S[^\r\n]*)/gm), (match) => match[1]!);
 }
 
 function parseOutput(framework: Framework, output: string): TestResults {
@@ -237,7 +253,7 @@ function parseOutput(framework: Framework, output: string): TestResults {
 function formatResults(results: TestResults): string {
   const lines: string[] = [];
   lines.push(`Framework: ${results.framework}`);
-  lines.push(`Passed: ${results.passed} | Failed: ${results.failed}${results.errors ? ` | Errors: ${results.errors}` : ""}`);
+  lines.push(`Passed: ${results.passed} | Failed: ${results.failed}${results.errors ? ` | Errors: ${results.errors}` : ""}${results.skipped ? ` | Skipped: ${results.skipped}` : ""}`);
 
   if (results.failures.length > 0) {
     lines.push("");

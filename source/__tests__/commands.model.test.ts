@@ -128,6 +128,41 @@ describe("commands/model", () => {
     }
   });
 
+  it.each(["jamba", "kimi"])("types j and k into the filter for %s", async (query) => {
+    const { context, stdout, result, send } = await openPicker(["claude-demo", "jamba-demo", "kimi-demo"]);
+    try {
+      for (const key of query) send(key);
+      expect(stdout.write.mock.lastCall?.[0]).toContain(`Filter: ${query}`);
+      expect(stdout.write.mock.lastCall?.[0]).toContain(`❯ ${query}-demo`);
+      send("\r");
+      expect(messageText(await result)).toContain(`Model changed to: ${query}-demo`);
+      expect(context.setModel).toHaveBeenCalledWith(`${query}-demo`);
+    } finally {
+      send("\x1b");
+      await result;
+    }
+  });
+
+  it("keeps Up and Down as navigation after typing j or k", async () => {
+    const { result, stdout, send } = await openPicker(["jk-a", "jk-b"]);
+    try {
+      send("j");
+      send("k");
+      expect(stdout.write.mock.lastCall?.[0]).toContain("Filter: jk");
+      expect(stdout.write.mock.lastCall?.[0]).toContain("❯ jk-a");
+      send("\x1b[B");
+      expect(stdout.write.mock.lastCall?.[0]).toContain("❯ jk-b");
+      send("\x1b[A");
+      expect(stdout.write.mock.lastCall?.[0]).toContain("❯ jk-a");
+      send("\x1b[B");
+      send("\r");
+      expect(messageText(await result)).toContain("Model changed to: jk-b");
+    } finally {
+      send("\x1b");
+      await result;
+    }
+  });
+
   it("preserves filter input delivered with mouse reports", async () => {
     const { stdout, result, send } = await openPicker();
     try {

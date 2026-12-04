@@ -13,6 +13,7 @@ order: 3
 | `agav --resume` | Open an interactive picker for a saved session at startup. |
 | `agav --resume <id>` | Resume the saved session whose ID starts with `<id>`. |
 | `agav --name <title>` | Start a new interactive session with an initial name. |
+| `agav sessions show <id-or-prefix>` | Show saved session metadata without resuming it. |
 | `agav sessions delete <id>` | Delete a saved session by ID or unique prefix (alias: `rm`). |
 | `/resume [id]` | List saved sessions, or resume one by ID or prefix match. |
 | `/history [list]` | Browse saved sessions; use `list` for plain text. |
@@ -180,8 +181,11 @@ A practical pattern is to branch before a risky refactor, compare the result wit
 | --- | --- |
 | `/compact` | Summarize older conversation context now to make room for continued work. |
 | `/context` | Show the estimated current context-window occupancy: system prompt, tools, skills, MCP, and messages. |
+| `/usage` | Show the session's recorded token totals and estimated cumulative input by component across its requests. |
 
 Agav automatically compacts long histories and preserves a summary of important decisions, paths, bugs, and preferences. Run `/compact` to force compaction. Use `/context` to see what the context window currently holds. Its Used and Free rows are an estimate of current occupancy, not cumulative token usage. The session totals it also lists add up every request in the session, so they can exceed the context window. While a turn is running, `/context` is a snapshot of committed messages and excludes the output still being generated. When a compaction summary exists, press `Ctrl+O` in the UI to show or hide it.
+
+`/context` answers what the window holds now; `/usage` answers where the session's tokens went. Below the recorded totals, `/usage` estimates cumulative input by component from the content Agav sent with each request, so a tool result resent on three requests counts three times, even after compaction removes it from view. The breakdown is saved with the session as numbers only. A session saved before `/usage` existed reports its breakdown as unavailable, or as incomplete once new requests are added, rather than reconstructing it from the current transcript.
 
 ## Project memory
 

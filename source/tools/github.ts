@@ -60,12 +60,62 @@ export const githubTool: ToolDefinition = {
           type: "number",
           description: "PR or issue number (required for view and comment operations).",
         },
+        state: {
+          type: "string",
+          enum: ["open", "closed", "merged", "all"],
+          description: "Filter state for list_prs (open, closed, merged, all) and list_issues (open, closed, all). Defaults to open.",
+        },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: 100,
+          description: "Maximum number of items to return for list_prs and list_issues (1 to 100).",
+        },
+        label: {
+          type: "string",
+          description: "Filter list_prs and list_issues by a single label name, such as \"good first issue\".",
+        },
       },
       required: ["operation"],
     },
   },
 
   async execute(input: Record<string, unknown>): Promise<ToolResult> {
+    const op = String(input.operation ?? "");
+    const state = input.state;
+    if (state !== undefined) {
+      if (op !== "list_prs" && op !== "list_issues") {
+        return { output: `state filter is only supported for list_prs and list_issues, not ${op}.`, isError: true };
+      }
+      const allowedStates = op === "list_prs"
+        ? ["open", "closed", "merged", "all"]
+        : ["open", "closed", "all"];
+      if (typeof state !== "string" || !allowedStates.includes(state)) {
+        return { output: `Invalid state for ${op}: expected ${allowedStates.join(", ")}.`, isError: true };
+      }
+    }
+    const limit = input.limit;
+    if (limit !== undefined) {
+      if (op !== "list_prs" && op !== "list_issues") {
+        return { output: `limit is only supported for list_prs and list_issues, not ${op}.`, isError: true };
+      }
+      if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+        return { output: "Invalid limit: expected an integer from 1 to 100.", isError: true };
+      }
+    }
+    const label = input.label;
+    if (label !== undefined) {
+      if (op !== "list_prs" && op !== "list_issues") {
+        return { output: `label is only supported for list_prs and list_issues, not ${op}.`, isError: true };
+      }
+      if (typeof label !== "string" || !label.trim()) {
+        return { output: "Invalid label: expected a nonblank string.", isError: true };
+      }
+      if (/[,"]/.test(label)) {
+        return { output: "Invalid label: provide one label name without commas or quotes.", isError: true };
+      }
+    }
+    const labelName = typeof label === "string" ? label.trim() : undefined;
     const repo = input.repo;
     const repoMatch = typeof repo === "string"
       ? /^(?:([a-z0-9]+(?:[.-][a-z0-9]+)*)\/)?[a-z0-9]+(?:-[a-z0-9]+)*\/(?!\.{1,2}$)[a-z0-9_.-]+$/i.exec(repo)
@@ -77,7 +127,6 @@ export const githubTool: ToolDefinition = {
     const authErr = await checkGh(repoMatch?.[1]);
     if (authErr) return { output: authErr, isError: true };
 
-    const op = String(input.operation ?? "");
     const title = String(input.title ?? "");
     const body = String(input.body ?? "");
     const base = String(input.base ?? "");
@@ -107,9 +156,14 @@ export const githubTool: ToolDefinition = {
       }
 
       case "list_prs": {
-        const result = await runInRepo(["pr", "list"]);
+        const args = ["pr", "list"];
+        if (typeof state === "string") args.push("--state", state);
+        if (typeof limit === "number") args.push("--limit", String(limit));
+        if (labelName) args.push("--label", labelName);
+        const emptyMsg = state === "all" ? "No PRs found." : `No ${typeof state === "string" ? state : "open"} PRs.`;
+        const result = await runInRepo(args);
         return {
-          output: result.stdout || result.stderr || "No open PRs.",
+          output: result.stdout || result.stderr || emptyMsg,
           isError: result.exitCode !== 0,
         };
       }
@@ -135,9 +189,14 @@ export const githubTool: ToolDefinition = {
       }
 
       case "list_issues": {
-        const result = await runInRepo(["issue", "list"]);
+        const args = ["issue", "list"];
+        if (typeof state === "string") args.push("--state", state);
+        if (typeof limit === "number") args.push("--limit", String(limit));
+        if (labelName) args.push("--label", labelName);
+        const emptyMsg = state === "all" ? "No issues found." : `No ${typeof state === "string" ? state : "open"} issues.`;
+        const result = await runInRepo(args);
         return {
-          output: result.stdout || result.stderr || "No open issues.",
+          output: result.stdout || result.stderr || emptyMsg,
           isError: result.exitCode !== 0,
         };
       }

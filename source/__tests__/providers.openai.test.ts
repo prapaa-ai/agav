@@ -109,6 +109,19 @@ describe("OpenAIProvider chat streaming", () => {
     expect(events).toContainEqual({ type: "text_delta", text: "Final answer" });
   });
 
+  it("leaves non-deepseek providers unchanged when reasoning_content is present", async () => {
+    mockChatStream([
+      { choices: [{ delta: { reasoning_content: "Ignored for openai" } }] },
+      { choices: [{ delta: { content: "Final answer" }, finish_reason: "stop" }] },
+    ]);
+
+    const provider = new OpenAIProvider("test-key", "chat");
+    const events = await collectEvents(provider);
+
+    expect(events.filter((e) => e.type === "thinking_delta")).toEqual([]);
+    expect(events).toContainEqual({ type: "text_delta", text: "Final answer" });
+  });
+
   it("does not emit thinking_delta when reasoning is empty or not a string", async () => {
     mockChatStream([
       { choices: [{ delta: { reasoning: "" } }] },

@@ -26,6 +26,7 @@ import { skillsCommand } from "../skills/commands.js"
 import { steerCommand } from "./steer.js"
 import { changelogCommand } from "./changelog.js"
 import { contextCommand } from "./context.js"
+import { usageCommand } from "./usage.js"
 import { statusCommand } from "./status.js"
 import { agentsCommand } from "./agents.js"
 import { agentLockCommand } from "./agent-lock.js"
@@ -77,6 +78,7 @@ export class CommandRegistry {
     this.register(steerCommand)
     this.register(changelogCommand)
     this.register(contextCommand)
+    this.register(usageCommand)
     this.register(statusCommand)
     this.register(agentsCommand)
     this.register(agentLockCommand)
@@ -136,7 +138,7 @@ export class CommandRegistry {
       return command.execute(input.slice(1 + name.length).trim(), context)
     }
 
-    if (name === "schedule" && /^update(?:\s|$)/i.test(rawArgs)) {
+    if (name === "schedule" && /^(?:add|update)(?:\s|$)/i.test(rawArgs)) {
       return command.execute(commandTail.trimStart(), context)
     }
 

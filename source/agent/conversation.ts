@@ -1,5 +1,6 @@
 import type { Message, ContentBlock, InvocationReason } from "../providers/types.js";
 import { COMPACTION_PLACEHOLDER_PREFIX } from "./internal-prompts.js";
+import type { PromptSegment } from "../utils/usage-attribution.js";
 import {
   estimateConversationTokens,
   estimateMessageTokens,
@@ -36,13 +37,20 @@ export class ConversationState {
 
   // Effective prompt from the main loop, including stable per-turn context.
   private systemPrompt?: string;
+  // Component spans of `systemPrompt` for `/usage`; always replaced with it.
+  private systemPromptSegments?: PromptSegment[];
 
-  setSystemPrompt(prompt: string): void {
+  setSystemPrompt(prompt: string, segments?: PromptSegment[]): void {
     this.systemPrompt = prompt;
+    this.systemPromptSegments = segments;
   }
 
   getSystemPrompt(): string | undefined {
     return this.systemPrompt;
+  }
+
+  getSystemPromptSegments(): PromptSegment[] | undefined {
+    return this.systemPromptSegments;
   }
 
   private model = "";
@@ -216,6 +224,7 @@ export class ConversationState {
   clear(): void {
     this.thinkingPrefix = undefined;
     this.systemPrompt = undefined;
+    this.systemPromptSegments = undefined;
     this.messages = [];
     if (this.transcript) this.transcript = [];
     this.transcriptCopies = new WeakMap();
@@ -249,6 +258,7 @@ export class ConversationState {
   setMessages(messages: Message[], compacted?: boolean): void {
     this.thinkingPrefix = undefined;
     this.systemPrompt = undefined;
+    this.systemPromptSegments = undefined;
     this.messages = this.sanitizeMessages([...messages]);
     if (this.transcript) {
       this.transcript = [];

@@ -8,6 +8,7 @@ import { isProviderName, orgPolicyError } from "../config/startup.js";
 import type { LLMProvider } from "../providers/types.js";
 import { createProvider } from "../providers/registry.js";
 import { saveSessionRuntime, type SessionTokenUsage } from "../config/history.js";
+import { addRequestAttribution, restoreUsageAttribution, type PromptSegment, type UsageAttribution, type UsageComponents } from "../utils/usage-attribution.js";
 import { ConversationState } from "../agent/conversation.js";
 import { makeAgentProgressTracker } from "../agent/subagent-progress.js";
 import type { SubagentProgress } from "../agent/subagent-types.js";
@@ -60,19 +61,29 @@ export interface SessionToolContext {
   registerSubagentCancellation?: (cancel: (id: string) => void) => void;
   onSubagentProgress?: (states: import("../agent/subagent-types.js").SubagentProgress[]) => void;
   onTokenUsage?: (usage: SessionTokenUsage) => void;
+  onUsageAttribution?: (components: UsageComponents) => void;
+  /** Component spans of `config.systemPrompt`, for skills that inherit it. */
+  systemPromptSegments?: PromptSegment[];
   drainSteers?: (id: string, options?: SteerDrainOptions) => Promise<string[]>;
 }
 
 /** Capture policy/settings at the execution boundary; never persist provider credentials. */
 export async function createSessionExecution(store: SessionRuntimeStore, config: AgavConfig,
-  input: { id?: string; previousGeneration?: string; cwd?: string; conversation: ConversationState; permissionMode?: AgavConfig["permissionMode"]; iterationsBudget?: { remaining: number; total: number } }): Promise<SessionRuntimeRecord> {
+  input: { id?: string; previousGeneration?: string; cwd?: string; conversation: ConversationState; permissionMode?: AgavConfig["permissionMode"]; iterationsBudget?: { remaining: number; total: number };
+    /** Component spans of `config.systemPrompt`, for `/usage`. */
+    systemPromptSegments?: PromptSegment[];
+    /** The session's usage so far, as a pair; the worker adds its requests to it. */
+    tokenUsage?: SessionTokenUsage; usageAttribution?: UsageAttribution }): Promise<SessionRuntimeRecord> {
+  const conversationPrompt = input.conversation.getSystemPrompt();
   return store.create({
     id: input.id, generation: randomUUID(), cwd: input.cwd ?? process.cwd(),
     model: config.model, provider: config.provider, effort: config.effort, maxTokens: config.maxTokens,
     connection: { openaiApi: config.openaiApi, openaiBaseURL: config.openaiBaseURL ?? (config.provider === "openai" ? process.env["OPENAI_BASE_URL"] : undefined),
       ollamaEndpoint: config.ollamaEndpoint, ollamaHost: config.ollamaHost, ollamaPort: config.ollamaPort,
       vertexAILocation: config.vertexAILocation },
-    systemPrompt: input.conversation.getSystemPrompt() ?? config.systemPrompt,
+    systemPrompt: conversationPrompt ?? config.systemPrompt,
+    // Segments must describe the prompt actually stored, whichever one that is.
+    systemPromptSegments: conversationPrompt === undefined ? input.systemPromptSegments : input.conversation.getSystemPromptSegments(),
     permissionMode: clampPermissionMode(input.permissionMode ?? config.permissionMode, config.orgPermissionFloor),
     backgroundPermissionMode: clampPermissionMode(config.permissionMode, config.orgPermissionFloor),
     permissionFloor: config.orgPermissionFloor, sandboxRequired: config.sandboxRequired === true || isSandboxRequired(),
@@ -80,6 +91,7 @@ export async function createSessionExecution(store: SessionRuntimeStore, config:
     allowedTools: config.allowedTools, hooks: config.hooks,
     messages: input.conversation.getMessages(), compacted: input.conversation.wasCompacted,
     iterationsBudget: { ...(input.iterationsBudget ?? { remaining: config.maxIterations, total: config.maxIterations }) },
+    ...(input.tokenUsage ? { tokenUsage: input.tokenUsage, usageAttribution: input.usageAttribution } : {}),
   }, input.previousGeneration);
 }
 
@@ -147,13 +159,15 @@ export async function prepareSessionTools(ctx: SessionToolContext): Promise<() =
     registry.registerBuiltin(subagent);
     const skill = createSkillTool({
       provider, parentRegistry: registry,
-      getConfig: () => ({ model: config.model, systemPrompt: config.systemPrompt ?? "", permissionMode: config.permissionMode, backgroundPermissionMode,
+      getConfig: () => ({ model: config.model, systemPrompt: config.systemPrompt ?? "", systemPromptSegments: ctx.systemPromptSegments,
+        permissionMode: config.permissionMode, backgroundPermissionMode,
         effort: config.effort, iterationsBudget, providerIdleTimeout: config.providerIdleTimeout }),
       getProviderConfig: () => config,
       confirmTool: (toolName, input, diffLines, mcpServerName, warning, childSignal) =>
         broker.confirm({ toolName, input, diffLines, mcpServerName, warning }, childSignal ?? signal),
       getSignal: () => signal,
       onTokenUsage: usage => ctx.onTokenUsage?.(usage),
+      onUsageAttribution: components => ctx.onUsageAttribution?.(components),
       createProgressTracker: (title, task, id) => makeAgentProgressTracker(
         id, title, task, updater => {
           if (closed) return;
@@ -221,7 +235,8 @@ export function startSessionExecution(id: string, deps: SessionExecutionDeps): S
     let eventLines = "";
     let pendingSnapshot: Partial<SessionRuntimeRecord> = {};
     const live: Partial<SessionRuntimeRecord> = { toolCalls: [], subagentStates: [], streamingText: "", thinkingText: "",
-      tokenUsage: initial.tokenUsage ?? { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 } };
+      tokenUsage: initial.tokenUsage ?? { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
+      usageAttribution: restoreUsageAttribution(initial.usageAttribution, initial.tokenUsage) };
     const flushProgress = (mirrorHistory = false): Promise<void> => {
       clearTimeout(snapshotTimer);
       snapshotTimer = undefined;
@@ -250,6 +265,13 @@ export function startSessionExecution(id: string, deps: SessionExecutionDeps): S
         cacheReadTokens: usage.cacheReadTokens + (delta.cacheReadTokens ?? 0),
         cacheWriteTokens: usage.cacheWriteTokens + (delta.cacheWriteTokens ?? 0) };
       pendingSnapshot.tokenUsage = live.tokenUsage;
+      scheduleProgress();
+    };
+    // `/usage` estimates are recorded beside the totals, from the same requests.
+    const addUsageAttribution = (components: UsageComponents) => {
+      if (!acceptingProgress) return;
+      live.usageAttribution = addRequestAttribution(live.usageAttribution, components);
+      pendingSnapshot.usageAttribution = live.usageAttribution;
       scheduleProgress();
     };
     const pollCancellation = async (): Promise<void> => {
@@ -290,6 +312,8 @@ export function startSessionExecution(id: string, deps: SessionExecutionDeps): S
         backgroundPermissionMode: clampPermissionMode(initial.backgroundPermissionMode, config.orgPermissionFloor),
         registerSubagentCancellation: cancel => { cancelChild = cancel; },
         onTokenUsage: addTokenUsage,
+        onUsageAttribution: addUsageAttribution,
+        systemPromptSegments: initial.systemPromptSegments,
         drainSteers: async (childId, options) => {
           // Publish newly started children before accepting steering for them.
           await flushProgress();
@@ -315,6 +339,7 @@ export function startSessionExecution(id: string, deps: SessionExecutionDeps): S
         headless: false, confirmTool, allowedTools: config.allowedTools, hooks: config.hooks,
         iterationsBudget, signal: controller.signal, providerIdleTimeout: config.providerIdleTimeout,
         drainSteers: (options?: SteerDrainOptions) => drainSessionSteers(id, initial.generation, undefined, options, deps.store),
+        usageAttribution: { onRequest: addUsageAttribution, systemPromptSegments: initial.systemPromptSegments },
       })) {
         eventLines += JSON.stringify({
           sequence: ++sequence, generation: initial.generation, at: new Date().toISOString(),
