@@ -315,8 +315,9 @@ describe("sessions-cli", () => {
     it("exports a single session by unique prefix to stdout as OpenAI tool-calling JSONL", async () => {
       vi.mocked(history.listSessions).mockResolvedValue(exportSessions);
       const stdoutChunks: string[] = [];
-      const stdoutSpy = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+      const stdoutSpy = vi.spyOn(process.stdout, "write").mockImplementation((chunk, _encoding, callback) => {
         stdoutChunks.push(String(chunk));
+        if (typeof callback === "function") callback();
         return true;
       });
       try {
@@ -336,6 +337,27 @@ describe("sessions-cli", () => {
         tool_calls: [{ id: "t1", type: "function", function: { name: "read_file", arguments: '{"path":"a.ts"}' } }],
       });
       expect(row.messages[3]).toEqual({ role: "tool", tool_call_id: "t1", name: "read_file", content: "ok" });
+    });
+
+    it("does not report success until stdout flushes the strict OpenAI export", async () => {
+      vi.mocked(history.listSessions).mockResolvedValue(exportSessions);
+      let flush: (() => void) | undefined;
+      let output = "";
+      const spy = vi.spyOn(process.stdout, "write").mockImplementation((chunk, _encoding, callback) => {
+        output = String(chunk);
+        flush = callback;
+        return false;
+      });
+      try {
+        let done = false;
+        const pending = runSessionsCommand("export", ["sess-111", "--format=openai"]).then(code => { done = true; return code; });
+        await vi.waitFor(() => expect(flush).toBeDefined());
+        expect(done).toBe(false);
+        flush!();
+        expect(await pending).toBe(0);
+        expect(output).not.toContain("reasoning_content");
+        expect(JSON.parse(output).messages[3]).toEqual({ role: "tool", tool_call_id: "t1", content: "ok" });
+      } finally { spy.mockRestore(); }
     });
 
     it("batch-exports all non-empty sessions with --all, --output, and --sanitize", async () => {
@@ -370,8 +392,9 @@ describe("sessions-cli", () => {
       });
       vi.mocked(history.listSessions).mockResolvedValue([...exportSessions, plain("plain-444"), plain("plain-555")] as any);
       const stdoutChunks: string[] = [];
-      const stdoutSpy = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+      const stdoutSpy = vi.spyOn(process.stdout, "write").mockImplementation((chunk, _encoding, callback) => {
         stdoutChunks.push(String(chunk));
+        if (typeof callback === "function") callback();
         return true;
       });
       try {

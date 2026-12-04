@@ -224,13 +224,19 @@ describe("OpenAIProvider effort mapping", () => {
 
 
 describe("Luna chat tools", () => {
-  it.each([undefined, "high", "minimal"])("requires none even with effort %s", async (effort) => {
+  it.each([
+    [undefined, "sys"],
+    ["high", "Think carefully. Consider edge cases. Verify your reasoning.\n\nsys"],
+    ["minimal", "Be concise. Answer directly. Skip analysis unless asked.\n\nsys"],
+  ])("requires none and falls back to prompt guidance for effort %s", async (effort, prompt) => {
     mockChatStream([{ choices: [{ delta: { content: "ok" }, finish_reason: "stop" }] }]);
     await collectEvents(new OpenAIProvider("key", "chat"), {
       model: "gpt-6-luna", effort,
       tools: [{ name: "lookup", description: "lookup", inputSchema: { type: "object" } }],
     });
-    expect(createChatCompletion.mock.calls[0]?.[0].reasoning_effort).toBe("none");
+    const request = createChatCompletion.mock.calls[0]?.[0];
+    expect(request.reasoning_effort).toBe("none");
+    expect(request.messages[0].content).toBe(prompt);
   });
   it("does not force none without tools", async () => {
     mockChatStream([]);

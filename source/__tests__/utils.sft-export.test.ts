@@ -9,7 +9,7 @@ import {
   formatOpenAISftJsonl,
   writeSftJsonlFile,
 } from "../utils/sft-export.js";
-import type { Message, ToolSchema } from "../providers/types.js";
+import type { ContentBlock, Message, ToolSchema } from "../providers/types.js";
 import { MAX_STEPS_PROMPT } from "../agent/internal-prompts.js";
 
 const SAMPLE_TOOLS: ToolSchema[] = [
@@ -313,6 +313,127 @@ describe("buildOpenAISftRecord", () => {
   it("returns null record when no conversational messages remain", () => {
     expect(buildOpenAISftRecord([], { systemPrompt: "System only", tools: SAMPLE_TOOLS }).record).toBeNull();
     expect(buildOpenAISftRecord([{ role: "user", internal: true, content: [{ type: "text", text: "x" }] }]).record).toBeNull();
+  });
+});
+
+describe("SFT tool cycles and trainable targets", () => {
+  const user = (...content: ContentBlock[]): Message => ({ role: "user", content });
+  const assistant = (...content: ContentBlock[]): Message => ({ role: "assistant", content });
+  const text = (text: string): ContentBlock => ({ type: "text", text });
+  const call = (toolCallId: string, toolName: string): ContentBlock => ({ type: "tool_use", toolCallId, toolName });
+  const result = (toolCallId: string, toolResult: string): ContentBlock => ({ type: "tool_result", toolCallId, toolResult });
+
+  it.each(["distillation", "openai"] as const)("pairs only within the originating cycle in %s", (format) => {
+    const id = "call_read_file_0";
+    const messages = [
+      user(text("start")), assistant(call(id, "cancelled")),
+      assistant(call(id, "first"), call("other", "parallel")), user(result("other", "A")),
+      user(result(id, "B"), result(id, "duplicate")),
+      assistant(call(id, "second")), user(result(id, "C")),
+      assistant(call(id, "interrupted")), user(text("new request")), user(result(id, "too late")),
+      assistant(text("done")),
+    ];
+    const { record } = buildOpenAISftRecord(messages, { format });
+    const emitted = record!.messages;
+    expect(emitted.map(m => m.role)).toEqual(["user", "assistant", "tool", "tool", "assistant", "tool", "user", "assistant"]);
+    const calls = emitted.flatMap(m => m.role === "assistant" ? m.tool_calls ?? [] : []);
+    expect(calls.map(c => c.function.name)).toEqual(["first", "parallel", "second"]);
+    expect(new Set(calls.map(c => c.id)).size).toBe(3);
+    expect(emitted.filter(m => m.role === "tool").map(m => [m.tool_call_id, m.content])).toEqual([
+      [calls[1].id, "A"], [calls[0].id, "B"], [calls[2].id, "C"],
+    ]);
+  });
+
+  it("consumes duplicate IDs in a parallel batch by occurrence, even with shared input blocks", () => {
+    const repeated = call("id", "lookup");
+    const reply = result("id", "ok");
+    const { record } = buildOpenAISftRecord([
+      user(text("start")), assistant(repeated, repeated, repeated), user(reply, reply), assistant(repeated),
+    ]);
+    const calls = record!.messages.flatMap(m => m.role === "assistant" ? m.tool_calls ?? [] : []);
+    expect(calls).toHaveLength(2);
+    expect(calls[0].id).not.toBe(calls[1].id);
+    expect(record!.messages.filter(m => m.role === "tool").map(m => m.tool_call_id)).toEqual(calls.map(c => c.id));
+  });
+
+  it.each(["distillation", "openai"] as const)("skips prompts with no usable assistant target in %s", (format) => {
+    for (const suffix of [[], [assistant(text("  "))], [assistant(call("lost", "lookup"))], [user(result("lost", "stale"))]]) {
+      expect(buildOpenAISftRecord([user(text("hi")), ...suffix], { format, systemPrompt: "sys" }).record).toBeNull();
+    }
+  });
+
+  it("keeps reasoning-only targets and trailing context only for distillation", () => {
+    const prompt = user(text("hi"));
+    const thought = { ...assistant(), reasoning: "thinking" };
+    const messages = [prompt, thought, user(text("pending"))];
+    const legacy = buildOpenAISftRecord(messages);
+    expect(legacy).toEqual(buildOpenAISftRecord(messages, { format: "distillation" }));
+    expect(legacy.record!.messages).toEqual([
+      { role: "user", content: "hi" }, { role: "assistant", reasoning_content: "thinking", content: "" },
+      { role: "user", content: "pending" },
+    ]);
+    expect(legacy.reasoning).toEqual({ assistantTurns: 1, withReasoning: 1, hidden: 0 });
+    expect(buildOpenAISftRecord(messages, { format: "openai" }).record).toBeNull();
+  });
+
+  it("ends strict records on observed text or a matched function-call target (never fabricated text)", () => {
+    const callMessage = { ...assistant(call("c", "read_file")), reasoning: "private" };
+    const cycle = [user(text("read")), callMessage, user(result("c", "ok"))];
+    const target = { role: "assistant", tool_calls: [{ id: "c", type: "function", function: { name: "read_file", arguments: "{}" } }] };
+    const options = { format: "openai" as const, tools: SAMPLE_TOOLS };
+    const prompt = { role: "user", content: "read" };
+    expect(buildOpenAISftRecord(cycle, options).record!.messages).toEqual([prompt, target]);
+    expect(buildOpenAISftRecord([
+      ...cycle, { ...assistant(text("answer")), reasoning: "private" }, user(text("pending")), { ...assistant(), reasoning: "private" },
+    ], options).record!.messages).toEqual([
+      prompt, target, { role: "tool", tool_call_id: "c", content: "ok" }, { role: "assistant", content: "answer" },
+    ]);
+  });
+
+  it("reserves literal IDs and schema names that look like generated aliases", () => {
+    const exportPair = (names: string[], ids: string[]) => buildOpenAISftRecord([
+      user(text("hi")), assistant(...names.map((name, i) => call(ids[i], name))),
+      user(...ids.map(id => result(id, "ok"))), assistant(text("done")),
+    ], { format: "openai", tools: names.map(name => ({ ...SAMPLE_TOOLS[0], name })) }).record!;
+    const invalidName = "tool.with.dots";
+    const invalidId = "id/with/slashes";
+    const first = exportPair([invalidName], [invalidId]);
+    const aliasName = first.tools![0].function.name;
+    const aliasId = first.messages.flatMap(m => m.role === "assistant" ? m.tool_calls ?? [] : [])[0].id;
+    expect(aliasName).toMatch(/^[a-zA-Z0-9_-]{1,64}$/);
+    expect(aliasId).toMatch(/^[a-zA-Z0-9_-]{1,40}$/);
+
+    const colliding = exportPair([invalidName, aliasName], [invalidId, aliasId]);
+    const [a, b] = colliding.messages.flatMap(m => m.role === "assistant" ? m.tool_calls ?? [] : []);
+    expect(a.id).not.toBe(b.id);
+    expect(a.function.name).not.toBe(b.function.name);
+    expect([b.id, b.function.name]).toEqual([aliasId, aliasName]);
+    expect(colliding.tools!.map(t => t.function.name)).toEqual([a.function.name, b.function.name]);
+    expect(colliding.messages.filter(m => m.role === "tool").map(m => m.tool_call_id)).toEqual([a.id, b.id]);
+  });
+
+  it.each(["openai", "distillation"] as const)("exports stable, distinct sanitized identifiers in %s", (format) => {
+    const names = ["sk-123456789abc", "sk-987654321abc", "/home/ann/tool", "n".repeat(65), "mcp__ghp_private123", "read_file"];
+    const ids = ["ghp_123456789abc", "ghp_987654321abc", "/home/ann/id", "i".repeat(65), "call_sk-private123_0", "call_1"];
+    const tools = names.map(name => ({ name, description: "tool", inputSchema: { type: "object" } }));
+    const options = { format, tools, sanitize: true, homeDir: "/home/ann", platform: "linux" as const };
+    const messages = [user(text("start")), assistant(...names.map((n, i) => call(ids[i], n))),
+      user(...ids.map((id, i) => result(id, String(i)))), assistant(text("end"))];
+    const { record } = buildOpenAISftRecord(messages, options);
+    expect(record).toEqual(buildOpenAISftRecord(structuredClone(messages), options).record);
+    const calls = record!.messages.flatMap(m => m.role === "assistant" ? m.tool_calls ?? [] : []);
+    const exportedNames = calls.map(c => c.function.name);
+    const exportedIds = calls.map(c => c.id);
+    expect(record!.tools!.map(t => t.function.name)).toEqual(exportedNames);
+    expect(new Set(exportedNames).size).toBe(names.length);
+    expect(new Set(exportedIds).size).toBe(ids.length);
+    for (const identifier of [...exportedNames, ...exportedIds]) expect(identifier).toMatch(/^[a-zA-Z0-9_-]{1,64}$/);
+    for (const raw of [...names.slice(0, -1), ...ids.slice(0, -1)]) expect(JSON.stringify(record)).not.toContain(raw);
+    expect(exportedNames.at(-1)).toBe("read_file");
+    expect(exportedIds.at(-1)).toBe("call_1");
+    expect(record!.messages.filter(m => m.role === "tool")).toEqual(calls.map((c, i) => ({
+      role: "tool", tool_call_id: c.id, content: String(i), ...(format === "distillation" ? { name: c.function.name } : {}),
+    })));
   });
 });
 

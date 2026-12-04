@@ -522,23 +522,27 @@ describe("VertexAIProvider", () => {
     expect(events).toContainEqual({ type: "thinking_block", block: { type: "thinking", thinking: "Factoring 391.", signature: "sig" } });
   });
 
-  it("maps minimal effort to thinking_budget with include_thoughts for Gemini 2.5 on Vertex AI", async () => {
+  it.each([
+    ["vertex/gemini-2.5-flash", "minimal", { include_thoughts: true, thinking_budget: 1024 }],
+    ["vertex/gemini-3-pro-preview", "medium", { include_thoughts: true, thinking_level: "HIGH" }],
+    ["vertex/gemini-3.1-flash-lite-image", "low", { include_thoughts: true, thinking_level: "MINIMAL" }],
+    ["vertex/gemini-3.5-flash-lite", "minimal", { include_thoughts: true, thinking_level: "MINIMAL" }],
+    ["vertex/gemini-4-argon", undefined, { include_thoughts: true }],
+  ] as const)("sends a supported thinking_config on %s with effort %s", async (model, effort, expected) => {
     const fetchMock = vi.spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(new Response(JSON.stringify({ access_token: "access-token", expires_in: 3600 }), { status: 200 }))
       .mockResolvedValueOnce(new Response('data: [DONE]\n\n', { status: 200, headers: { "Content-Type": "text/event-stream" } }));
 
     const provider = new VertexAIProvider(credentialsPath);
     for await (const _ of provider.stream({
-      model: "vertex/gemini-2.5-flash",
-      effort: "minimal",
+      model,
+      effort,
       messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
     })) { /* drain */ }
 
     const body = JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body));
     expect(body.reasoning_effort).toBeUndefined();
-    expect(body.extra_body).toEqual({
-      google: { thinking_config: { include_thoughts: true, thinking_budget: 1024 } },
-    });
+    expect(body.extra_body).toEqual({ google: { thinking_config: expected } });
   });
 
   it("requests thinking_level with include_thoughts on Gemini 4 and parses extra_content.google.thought deltas", async () => {

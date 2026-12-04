@@ -1,10 +1,11 @@
 import { listSessions, deleteSession } from "../config/history.js";
 import { buildOpenAISftRecord, describeMissingReasoning, formatOpenAISftJsonl, writeSftJsonlFile, type OpenAISftRecord } from "../utils/sft-export.js";
+import { readSessionTranscript } from "../config/session-transcript.js";
 import { stripVTControlCharacters } from "node:util";
 
 const safe = (value: string) => stripVTControlCharacters(value).replace(/[\r\n]+/g, " ").replace(/[\x00-\x1f\x7f-\x9f]/g, "");
 
-const EXPORT_USAGE = "Usage: agav sessions export <id-or-prefix|--all> [--output <path>|-o <path>] [--sanitize] [--format jsonl]\n";
+const EXPORT_USAGE = "Usage: agav sessions export <id-or-prefix|--all> [--output <path>|-o <path>] [--sanitize] [--format jsonl|openai]\n";
 
 async function runSessionsExport(args: string[]): Promise<number> {
   let all = false;
@@ -36,7 +37,7 @@ async function runSessionsExport(args: string[]): Promise<number> {
     } else if (arg === "--format") {
       const value = args[++i];
       if (!value?.trim() || value.startsWith("-")) {
-        console.error(`\nError: --format requires a value (jsonl).\n${EXPORT_USAGE}`);
+        console.error(`\nError: --format requires a value (jsonl or openai).\n${EXPORT_USAGE}`);
         return 1;
       }
       format = value;
@@ -50,8 +51,8 @@ async function runSessionsExport(args: string[]): Promise<number> {
     }
   }
 
-  if (format !== "jsonl") {
-    console.error(`\nError: Unsupported export format '${safe(format)}'. Supported format: jsonl\n`);
+  if (format !== "jsonl" && format !== "openai") {
+    console.error(`\nError: Unsupported export format '${safe(format)}'. Supported formats: jsonl, openai\n`);
     return 1;
   }
 
@@ -90,23 +91,26 @@ async function runSessionsExport(args: string[]): Promise<number> {
   const records: OpenAISftRecord[] = [];
   const missingReasoning: string[] = [];
   for (const session of targets) {
-    const { record, reasoning } = buildOpenAISftRecord(session.messages, {
+    const { record, reasoning } = buildOpenAISftRecord(await readSessionTranscript(session), {
+      format: format === "openai" ? "openai" : "distillation",
       systemPrompt: session.systemPrompt,
       tools: session.tools,
       sanitize,
     });
     if (!record) continue;
     records.push(record);
-    const warning = describeMissingReasoning(reasoning);
+    const warning = format !== "openai" && describeMissingReasoning(reasoning);
     if (warning) missingReasoning.push(warning);
   }
 
   if (records.length === 0) {
     console.error(all
-      ? "\nError: No exportable sessions found.\n"
-      : `\nError: Session '${safe(targets[0]!.id)}' has no exportable messages.\n`);
+      ? "\nError: No exportable sessions with a trainable assistant turn found.\n"
+      : `\nError: Session '${safe(targets[0]!.id)}' has no exportable messages with a trainable assistant turn.\n`);
     return 1;
   }
+
+  if (records.length < targets.length) console.error(`Skipped ${targets.length - records.length} session(s) without a trainable assistant turn.`);
 
   // Warnings go to stderr so piped stdout stays valid JSONL.
   if (missingReasoning.length > 0) {
@@ -127,8 +131,20 @@ async function runSessionsExport(args: string[]): Promise<number> {
     return 0;
   }
 
-  process.stdout.write(jsonl);
-  return 0;
+  // main exits explicitly, so wait for the entire payload (including pipe backpressure).
+  const stdout = process.stdout;
+  // Node also emits an error event for a failed write; its callback reports the failure below.
+  const onError = () => {};
+  stdout.once("error", onError);
+  try {
+    await new Promise<void>((resolve, reject) => stdout.write(jsonl, "utf8", error => error ? reject(error) : resolve()));
+    return 0;
+  } catch (error) {
+    console.error(`Error: Failed to write export: ${error instanceof Error ? error.message : String(error)}`);
+    return 1;
+  } finally {
+    stdout.off("error", onError);
+  }
 }
 
 /**

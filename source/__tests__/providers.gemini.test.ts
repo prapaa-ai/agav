@@ -590,10 +590,13 @@ describe("GeminiProvider effort mapping", () => {
   });
 
   it.each([
-    ["high", { includeThoughts: true, thinkingLevel: "HIGH" }],
-    ["minimal", { includeThoughts: true, thinkingLevel: "LOW" }],
-    [undefined, { includeThoughts: true }],
-  ] as const)("requests thought summaries with thinkingLevel (never thinkingBudget) on Gemini 4 for effort %s", async (effort, expected) => {
+    ["gemini-4-carbon", "high", { includeThoughts: true, thinkingLevel: "HIGH" }],
+    ["gemini-4-carbon", "minimal", { includeThoughts: true, thinkingLevel: "LOW" }],
+    ["gemini-4-carbon", undefined, { includeThoughts: true }],
+    ["gemini-3-pro-preview", "medium", { includeThoughts: true, thinkingLevel: "HIGH" }],
+    ["gemini-3.1-flash-lite-image", "low", { includeThoughts: true, thinkingLevel: "MINIMAL" }],
+    ["gemini-3.6-flash", "minimal", { includeThoughts: true, thinkingLevel: "MINIMAL" }],
+  ] as const)("sends a supported thinkingConfig on %s with effort %s", async (model, effort, expected) => {
     let capturedBody: any;
     vi.stubGlobal(
       "fetch",
@@ -604,7 +607,7 @@ describe("GeminiProvider effort mapping", () => {
     );
 
     for await (const _ of new GeminiProvider("test-key").stream({
-      model: "gemini-4-carbon",
+      model,
       effort,
       systemPrompt: "My system prompt",
       messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],

@@ -504,3 +504,29 @@ it("persists reasoning traces, systemPrompt, and tool schemas through saved hist
   expect(afterRename?.systemPrompt).toBe("You are Agav.");
   expect(afterRename?.tools).toEqual(tools);
 });
+
+it("marks the whole archived fork as inherited and resumes only retained provider context", async () => {
+  const conversation = new ConversationState(true);
+  for (let i = 0; i < 12; i++) {
+    conversation.addUserMessage(`original ${i}`);
+    conversation.addAssistantMessage([{ type: "text", text: `answer ${i}` }], `reason ${i}`);
+  }
+  const expected = conversation.getTranscript().map(message => ({ ...message, inherited: true }));
+  await conversation.compactIfNeeded(true);
+  const activateSession = vi.fn();
+  await branchCommand.execute("fork", { conversation, config: { model: "mock", provider: "anthropic" },
+    currentSessionId: "parent", activateSession, getDebugState: () => ({ tokenUsage: tokens }) } as unknown as CommandContext);
+  const id = activateSession.mock.calls[0]![0];
+  expect(conversation.getTranscript()).toEqual(expected);
+  expect(conversation.getMessages().length).toBeLessThan(expected.length);
+  const saved = (await loadResumableSession(id))!;
+  const restored = new ConversationState(true);
+  restored.setMessages(saved.messages, saved.compacted, saved);
+  expect(restored.getMessages()).toEqual(conversation.getMessages());
+  expect(restored.getTranscript()).toEqual(expected);
+  expect(restored.isTranscriptComplete).toBe(true);
+  expect(restored.getSystemPrompt()).toBeUndefined();
+  expect(restored.getTools()).toBeUndefined();
+  restored.addUserMessage("child only");
+  expect(restored.getTranscript().filter(message => !message.inherited)).toHaveLength(1);
+});

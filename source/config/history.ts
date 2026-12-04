@@ -1,6 +1,9 @@
 import { readFile, readdir, unlink, rm } from "node:fs/promises";
 import { join } from "node:path";
 import crypto from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import type { SessionExportContext } from "../agent/conversation.js";
+import { checkpointTranscript, deleteTranscript, type TranscriptCheckpoint } from "./session-transcript.js";
 import type { Message, ToolSchema } from "../providers/types.js";
 import { SessionRuntimeStore, assertSessionRuntimeId, type SessionRuntimeRecord, type SessionRuntimeStatus } from "../sessions/store.js";
 import type { PermissionMode } from "./config.js";
@@ -17,7 +20,7 @@ export interface SessionTokenUsage {
   cacheWriteTokens: number;
 }
 
-export interface SessionRecord {
+export interface SessionRecord extends SessionExportContext, TranscriptCheckpoint {
   id: string;
   createdAt: string;
   model: string;
@@ -139,7 +142,7 @@ export async function saveSession(
   permissionMode?: PermissionMode,
   branchMarkers?: true,
   usageAttribution?: UsageAttribution,
-  exportContext?: { systemPrompt?: string; tools?: ToolSchema[] },
+  exportContext?: SessionExportContext,
 ): Promise<string> {
   const id = existingId ?? generateId();
   return withRuntimeLock(id, async store => {
@@ -154,6 +157,17 @@ export async function saveSession(
     const effectivePermissionMode = permissionMode ?? runtime?.permissionMode ?? existing?.permissionMode;
     const effectiveSystemPrompt = exportContext?.systemPrompt ?? runtime?.systemPrompt ?? existing?.systemPrompt;
     const effectiveTools = exportContext?.tools ?? runtime?.tools ?? existing?.tools;
+    let transcript = await checkpointTranscript(id, exportContext);
+    // A metadata-only save may omit the export view. Reuse the checkpoint
+    // only for the same retained messages; never pair it with a different tail.
+    const previous = runtime ?? existing;
+    if (exportContext?.transcriptComplete === undefined && exportContext?.transcriptTailStart === undefined && previous &&
+        (previous.transcriptComplete !== undefined || previous.transcriptTailStart !== undefined)) {
+      transcript = isDeepStrictEqual(messages, previous.messages)
+        ? { transcriptHead: previous.transcriptHead, transcriptTailStart: previous.transcriptTailStart,
+            transcriptComplete: previous.transcriptComplete }
+        : { ...transcript, transcriptComplete: false };
+    }
     const now = new Date().toISOString();
     const record: SessionRecord = {
       id, createdAt: existing?.createdAt ?? existing?.updatedAt ?? runtime?.createdAt ?? now, updatedAt: now, model, provider,
@@ -161,7 +175,7 @@ export async function saveSession(
       ...(sessionName ? { name: sessionName } : {}),
       ...(branchParentId ? { parentId: branchParentId } : {}),
       ...(recordedBranchMarkers ? { branchMarkers: recordedBranchMarkers } : {}),
-      messages, tokenUsage, compacted,
+      messages, tokenUsage, compacted, ...transcript,
       ...(usageAttribution ? { usageAttribution } : {}),
       ...(effectivePermissionMode ? { permissionMode: effectivePermissionMode } : {}),
       ...(effectiveSystemPrompt !== undefined ? { systemPrompt: effectiveSystemPrompt } : {}),
@@ -171,6 +185,7 @@ export async function saveSession(
     // Local continuations may update a terminal snapshot, never a live owner.
     if (runtime && terminal(runtime.status)) {
       await store!.update(id, runtime.generation, current => {
+        Object.assign(current, transcript);
         current.messages = messages;
         current.compacted = compacted;
         current.tokenUsage = tokenUsage;
@@ -243,15 +258,11 @@ export async function saveSessionRuntime(record: SessionRuntimeRecord, store = n
       id: record.id, createdAt: existing?.createdAt ?? existing?.updatedAt ?? record.createdAt, updatedAt: record.updatedAt, model: record.model, provider: record.provider,
       title: name ?? extractTitle(record.messages),
       ...(name ? { name } : {}),
+      transcriptHead: record.transcriptHead, transcriptTailStart: record.transcriptTailStart, transcriptComplete: record.transcriptComplete,
       messages: record.messages, compacted: record.compacted, tokenUsage: record.tokenUsage,
       usageAttribution: record.usageAttribution,
       permissionMode: current.permissionMode,
-      ...(record.systemPrompt !== undefined
-        ? { systemPrompt: record.systemPrompt }
-        : existing?.systemPrompt !== undefined ? { systemPrompt: existing.systemPrompt } : {}),
-      ...(record.tools !== undefined
-        ? { tools: record.tools }
-        : existing?.tools !== undefined ? { tools: existing.tools } : {}),
+      systemPrompt: record.systemPrompt, tools: record.tools,
     };
     await writeAtomic(historyPath(record.id), JSON.stringify(saved, null, 2));
     return record.id;
@@ -296,6 +307,7 @@ export async function deleteSession(id: string): Promise<boolean> {
     try { await unlink(historyPath(id)); removedHistory = true; }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
     if (runtime) await rm(store!.directory(id), { recursive: true, force: true });
+    await deleteTranscript(id);
     return removedHistory || runtime !== undefined;
   });
 }

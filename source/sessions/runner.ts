@@ -1,3 +1,4 @@
+import { checkpointTranscript, readTranscriptPrefix } from "../config/session-transcript.js";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { appendFile } from "node:fs/promises";
@@ -74,22 +75,24 @@ export async function createSessionExecution(store: SessionRuntimeStore, config:
     systemPromptSegments?: PromptSegment[];
     /** The session's usage so far, as a pair; the worker adds its requests to it. */
     tokenUsage?: SessionTokenUsage; usageAttribution?: UsageAttribution }): Promise<SessionRuntimeRecord> {
-  const conversationPrompt = input.conversation.getSystemPrompt();
+  const id = input.id ?? randomUUID();
+  const messages = structuredClone(input.conversation.getMessages());
+  const compacted = input.conversation.wasCompacted;
+  const checkpoint = await checkpointTranscript(id, input.conversation.getTranscriptState(), store.root);
   return store.create({
-    id: input.id, generation: randomUUID(), cwd: input.cwd ?? process.cwd(),
+    ...checkpoint, id, generation: randomUUID(), cwd: input.cwd ?? process.cwd(),
     model: config.model, provider: config.provider, effort: config.effort, maxTokens: config.maxTokens,
     connection: { openaiApi: config.openaiApi, openaiBaseURL: config.openaiBaseURL ?? (config.provider === "openai" ? process.env["OPENAI_BASE_URL"] : undefined),
       ollamaEndpoint: config.ollamaEndpoint, ollamaHost: config.ollamaHost, ollamaPort: config.ollamaPort,
       vertexAILocation: config.vertexAILocation },
-    systemPrompt: conversationPrompt ?? config.systemPrompt,
-    // Segments must describe the prompt actually stored, whichever one that is.
-    systemPromptSegments: conversationPrompt === undefined ? input.systemPromptSegments : input.conversation.getSystemPromptSegments(),
+    // This is a new request. Restored prompt metadata describes the last request only.
+    systemPrompt: config.systemPrompt, systemPromptSegments: input.systemPromptSegments,
     permissionMode: clampPermissionMode(input.permissionMode ?? config.permissionMode, config.orgPermissionFloor),
     backgroundPermissionMode: clampPermissionMode(config.permissionMode, config.orgPermissionFloor),
     permissionFloor: config.orgPermissionFloor, sandboxRequired: config.sandboxRequired === true || isSandboxRequired(),
     sandboxNetwork: config.sandboxNetwork === undefined ? getSandboxNetwork() : config.sandboxNetwork,
     allowedTools: config.allowedTools, hooks: config.hooks,
-    messages: input.conversation.getMessages(), compacted: input.conversation.wasCompacted,
+    messages, compacted,
     iterationsBudget: { ...(input.iterationsBudget ?? { remaining: config.maxIterations, total: config.maxIterations }) },
     ...(input.tokenUsage ? { tokenUsage: input.tokenUsage, usageAttribution: input.usageAttribution } : {}),
   }, input.previousGeneration);
@@ -223,6 +226,7 @@ export function startSessionExecution(id: string, deps: SessionExecutionDeps): S
     }
     let cleanup: (() => Promise<void>) | undefined;
     const conversation = new ConversationState(true);
+    let restored = false;
     let failure: string | undefined;
     let completed = false;
     let progressWrites: Promise<void> = Promise.resolve();
@@ -288,7 +292,9 @@ export function startSessionExecution(id: string, deps: SessionExecutionDeps): S
       const config = sessionExecutionConfig(initial, deps.config);
       if (config.sandboxRequired) setSandboxRequired(true);
       conversation.setModel(config.model);
-      conversation.setMessages(initial.messages, initial.compacted);
+      conversation.setMessages(initial.messages, initial.compacted, { ...initial,
+        transcriptPrefix: initial.transcriptTailStart === undefined ? undefined : await readTranscriptPrefix(id, initial.transcriptHead, deps.store.root) });
+      restored = true;
       const iterationsBudget = initial.iterationsBudget ?? { remaining: config.maxIterations, total: config.maxIterations };
       await deps.store.update(id, initial.generation, async record => {
         record.ownerPid = process.pid;
@@ -385,6 +391,10 @@ export function startSessionExecution(id: string, deps: SessionExecutionDeps): S
         }
         const boundary = ["assistant_message_complete", "tool_result", "compacted", "turn_complete", "error"].includes(event.type);
         if (boundary) {
+          // The progress timer can flush and replace pendingSnapshot during I/O.
+          // Apply the pointer and its retained tail to the *same* pending patch.
+          const checkpoint = await checkpointTranscript(id, conversation.getTranscriptState(), deps.store.root);
+          Object.assign(pendingSnapshot, checkpoint);
           pendingSnapshot.messages = structuredClone(conversation.getMessages());
           pendingSnapshot.compacted = conversation.wasCompacted;
           pendingSnapshot.iterationsBudget = { ...iterationsBudget };
@@ -412,9 +422,12 @@ export function startSessionExecution(id: string, deps: SessionExecutionDeps): S
       try { await cleanup?.(); }
       catch (error) { failure ??= error instanceof Error ? error.message : String(error); }
     }
-    const settled = await deps.store.update(id, initial.generation, record => {
-      record.messages = conversation.getMessages().length ? conversation.getMessages() : record.messages;
-      record.compacted = conversation.wasCompacted;
+    const settled = await deps.store.update(id, initial.generation, async record => {
+      if (restored) {
+        Object.assign(record, await checkpointTranscript(id, conversation.getTranscriptState(), deps.store.root));
+        record.messages = conversation.getMessages();
+        record.compacted = conversation.wasCompacted;
+      }
       const finalSystemPrompt = conversation.getSystemPrompt();
       if (finalSystemPrompt !== undefined) record.systemPrompt = finalSystemPrompt;
       const finalTools = conversation.getTools();

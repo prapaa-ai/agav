@@ -4,7 +4,7 @@ import type { DisplayMessage } from "../components/message-list.js";
 import type { ToolCallInfo } from "../components/tool-call-display.js";
 import type { LLMProvider, ContentBlock, InvocationReason, Message } from "../providers/types.js";
 import type { AgavConfig } from "../config/config.js";
-import { ConversationState } from "../agent/conversation.js";
+import { ConversationState, type SessionExportContext } from "../agent/conversation.js";
 import { runAgentLoop } from "../agent/loop.js";
 import { clampPermissionMode } from "../config/org-config.js";
 import { isInternalUserMessage } from "../agent/internal-prompts.js";
@@ -213,6 +213,7 @@ export function useAgent(
   resumeRuntime?: SessionRecord["runtime"],
   resumePermissionMode?: AgavConfig["permissionMode"],
   resumeUsageAttribution?: UsageAttribution,
+  resumeExportContext?: SessionExportContext,
 ): UseAgentReturn {
   const { resetDisplay } = useApp();
   const [messages, setMessages] = useState<DisplayMessage[]>([]);
@@ -328,7 +329,7 @@ export function useAgent(
   const attachedTranscriptRef = useRef("");
   const attachment = useSessionAttachment({
     initialId: resumeSessionId, initialRuntime: resumeRuntime,
-    onSnapshot: ({ record }) => {
+    onSnapshot: ({ record, transcriptPrefix }) => {
       // Polling observes worker policy, but must not undo a resolved CLI choice
       // or a newer /permission decision for the next turn.
       if (!localPermissionOverrideRef.current) {
@@ -339,10 +340,11 @@ export function useAgent(
       setStreamingText(record.streamingText ?? "");
       setThinkingText(record.thinkingText ?? "");
       currentIterationsBudgetRef.current = record.iterationsBudget ?? null;
-      const transcript = JSON.stringify(record.messages);
+      const transcript = JSON.stringify([record.generation, record.messages, record.transcriptHead, record.transcriptTailStart,
+        record.transcriptComplete, record.compacted, record.systemPrompt, record.tools]);
       if (attachedTranscriptRef.current !== transcript) {
         attachedTranscriptRef.current = transcript;
-        conversationRef.current.setMessages(record.messages, record.compacted);
+        conversationRef.current.setMessages(record.messages, record.compacted, { ...record, transcriptPrefix });
         setMessages(messagesToDisplay(record.messages));
         setTranscriptRevision(revision => revision + 1);
       }
@@ -380,9 +382,9 @@ export function useAgent(
 
   // Rehydrate both the LLM conversation and visible transcript when resuming a saved session.
   useEffect(() => {
-    if (resumeMessages && resumeMessages.length > 0 && !resumedRef.current) {
+    if (resumeMessages && !resumedRef.current) {
       resumedRef.current = true;
-      conversationRef.current.setMessages(resumeMessages, resumeCompacted);
+      conversationRef.current.setMessages(resumeMessages, resumeCompacted, resumeExportContext);
       // Only transcript-facing fields contain attachment tiles. Inspecting all
       // content blocks could reserve an arbitrary `<<... #n>>` sequence found
       // inside attached file content.
@@ -863,10 +865,7 @@ export function useAgent(
         getEffectivePermissionMode(),
         undefined,
         usageAttributionRef.current,
-        {
-          systemPrompt: conversationRef.current.getSystemPrompt(),
-          tools: conversationRef.current.getTools(),
-        },
+        conversationRef.current.getExportContext(),
       ).then((id) => {
         sessionIdRef.current = id;
         setSessionId(id);
@@ -897,9 +896,7 @@ export function useAgent(
     // to attachments created under the previous session.
     clearAttachmentRegistry();
     reserveAttachmentIds(session.messages.flatMap((message) => [message.displayText, message.sourceText]).filter((text): text is string => typeof text === "string"));
-    conversationRef.current.setMessages(session.messages, session.compacted);
-    if (session.systemPrompt !== undefined) conversationRef.current.setSystemPrompt(session.systemPrompt);
-    if (session.tools !== undefined) conversationRef.current.setTools(session.tools);
+    conversationRef.current.setMessages(session.messages, session.compacted, session);
     sessionIdRef.current = session.id;
     previousExecutionRef.current = session.runtime?.generation;
     setSessionId(session.id);
@@ -1548,10 +1545,7 @@ export function useAgent(
                     getEffectivePermissionMode(),
                     undefined,
                     usageAttributionRef.current,
-                    {
-                      systemPrompt: turnConversation.getSystemPrompt(),
-                      tools: turnConversation.getTools(),
-                    },
+                    turnConversation.getExportContext(),
                   ).then((id) => {
                     if (abortController.signal.aborted || requestEpoch !== requestEpochRef.current) return;
                     sessionIdRef.current = id;

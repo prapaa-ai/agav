@@ -87,14 +87,25 @@ export function usesGeminiThinkingLevel(model: string): boolean {
   return /(?:^|\/)gemini-[3-9](?:[.-]|$)/.test(model.toLowerCase());
 }
 
-export type GeminiThinkingLevel = "LOW" | "MEDIUM" | "HIGH" | "XHIGH";
+export type GeminiThinkingLevel = "MINIMAL" | "LOW" | "MEDIUM" | "HIGH" | "XHIGH";
 
-/** Translate Agav effort to Gemini 3+ thinking_level; XHIGH exists only on Gemini 4 Neon/Hydrogen. */
+/** Model-specific levels: https://ai.google.dev/gemini-api/docs/thinking#thinking-levels */
 export function mapGeminiThinkingLevel(model: string, effort: EffortLevel): GeminiThinkingLevel {
-  if (effort === "minimal" || effort === "low") return "LOW";
+  const id = model.slice(model.lastIndexOf("/") + 1).toLowerCase();
+  const lowEffort = effort === "minimal" || effort === "low";
+  if (/^gemini-3-pro-image(?:[-@]|$)/.test(id)) return "HIGH";
+  if (/^gemini-3-pro-preview(?:[-@]|$)/.test(id)) return lowEffort ? "LOW" : "HIGH";
+  if (/^gemini-3\.1-flash-(?:lite-)?image(?:[-@]|$)/.test(id)) return lowEffort ? "MINIMAL" : "HIGH";
+
+  if (effort === "minimal") {
+    // Flash 3.7 and 3.8 reject MINIMAL; opt in only the supporting Flash variants and their snapshots.
+    const supportsMinimal = /^gemini-(?:3-flash-preview|3\.1-flash-lite|3\.5-flash(?:-lite)?|3\.6-flash)(?:$|@|-(?:preview|latest|\d))/.test(id);
+    return supportsMinimal ? "MINIMAL" : "LOW";
+  }
+  if (effort === "low") return "LOW";
   if (effort === "medium") return "MEDIUM";
-  if (effort === "high") return "HIGH";
-  return /(?:^|\/)gemini-4-(?:neon|hydrogen)(?:[-@]|$)/.test(model.toLowerCase()) ? "XHIGH" : "HIGH";
+  if (effort === "max" && /^gemini-4-(?:neon|hydrogen)(?:[-@]|$)/.test(id)) return "XHIGH";
+  return "HIGH";
 }
 
 /** Whether Chat Completions accepts reasoning_effort alongside function tools. */

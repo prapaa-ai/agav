@@ -97,13 +97,26 @@ describe("providers/effort mapping", () => {
       expect(usesGeminiThinkingLevel(model)).toBe(false);
     });
 
-    it("maps effort tiers and reserves XHIGH for Gemini 4 Neon and Hydrogen", () => {
-      expect(mapGeminiThinkingLevel("gemini-4-carbon", "minimal")).toBe("LOW");
-      expect(mapGeminiThinkingLevel("gemini-4-carbon", "medium")).toBe("MEDIUM");
-      expect(mapGeminiThinkingLevel("gemini-4-carbon", "high")).toBe("HIGH");
-      expect(mapGeminiThinkingLevel("gemini-4-carbon", "max")).toBe("HIGH");
-      expect(mapGeminiThinkingLevel("google/gemini-4-neon", "max")).toBe("XHIGH");
-      expect(mapGeminiThinkingLevel("gemini-4-hydrogen", "max")).toBe("XHIGH");
+    it.each([
+      ["gemini-3-pro-preview", ["LOW", "LOW", "HIGH", "HIGH", "HIGH"]],
+      ["gemini-3.1-pro-preview", ["LOW", "LOW", "MEDIUM", "HIGH", "HIGH"]],
+      ["gemini-3-pro-image-preview", ["HIGH", "HIGH", "HIGH", "HIGH", "HIGH"]],
+      ["models/gemini-3.1-flash-lite-image", ["MINIMAL", "MINIMAL", "HIGH", "HIGH", "HIGH"]],
+      ["gemini-3.1-flash-image-preview", ["MINIMAL", "MINIMAL", "HIGH", "HIGH", "HIGH"]],
+      ["gemini-3-flash-preview", ["MINIMAL", "LOW", "MEDIUM", "HIGH", "HIGH"]],
+      ["gemini-3.1-flash-lite-preview", ["MINIMAL", "LOW", "MEDIUM", "HIGH", "HIGH"]],
+      ["google/gemini-3.5-flash-lite", ["MINIMAL", "LOW", "MEDIUM", "HIGH", "HIGH"]],
+      ["gemini-3.5-flash", ["MINIMAL", "LOW", "MEDIUM", "HIGH", "HIGH"]],
+      ["gemini-3.6-flash", ["MINIMAL", "LOW", "MEDIUM", "HIGH", "HIGH"]],
+      ["gemini-3.7-flash", ["LOW", "LOW", "MEDIUM", "HIGH", "HIGH"]],
+      ["gemini-3.8-flash", ["LOW", "LOW", "MEDIUM", "HIGH", "HIGH"]],
+      ["gemini-4-carbon", ["LOW", "LOW", "MEDIUM", "HIGH", "HIGH"]],
+      ["gemini-4-argon", ["LOW", "LOW", "MEDIUM", "HIGH", "HIGH"]],
+      ["google/gemini-4-neon", ["LOW", "LOW", "MEDIUM", "HIGH", "XHIGH"]],
+      ["vertex/gemini-4-hydrogen@001", ["LOW", "LOW", "MEDIUM", "HIGH", "XHIGH"]],
+    ] as const)("maps all effort tiers to supported levels for %s", (model, expected) => {
+      const tiers = ["minimal", "low", "medium", "high", "max"] as const;
+      expect(tiers.map(effort => mapGeminiThinkingLevel(model, effort))).toEqual(expected);
     });
   });
 

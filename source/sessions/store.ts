@@ -1,3 +1,4 @@
+import type { TranscriptCheckpoint } from "../config/session-transcript.js";
 import { promises as fs } from "node:fs";
 import { join, isAbsolute, resolve } from "node:path";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -20,7 +21,7 @@ export interface SessionSteer {
   error?: string;
 }
 /** Only selected runtime settings belong here, never a Config object containing credentials. */
-export interface SessionRuntimeRecord {
+export interface SessionRuntimeRecord extends TranscriptCheckpoint {
   version: 1;
   id: string;
   generation: string;

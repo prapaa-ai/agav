@@ -179,11 +179,10 @@ export class OpenAIProvider implements LLMProvider {
       ))
       ? mapOpenAIEffort(params.effort)
       : undefined;
-    let systemPrompt = nativeEffort
+    if (lunaToolMode) nativeEffort = "none";
+    let systemPrompt = nativeEffort && nativeEffort !== "none"
       ? params.systemPrompt
       : applyEffortPrompt(params.systemPrompt, params.effort ?? "medium");
-
-    if (lunaToolMode) nativeEffort = "none";
 
     const createStream = (effort: typeof nativeEffort, prompt: string | undefined) =>
       this.client.chat.completions.create({

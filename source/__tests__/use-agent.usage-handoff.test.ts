@@ -1,11 +1,11 @@
 import { EventEmitter } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgavConfig } from "../config/config.js";
-import type { LLMProvider, StreamEvent } from "../providers/types.js";
+import type { LLMProvider, StreamEvent, StreamParams } from "../providers/types.js";
 
 // History, runtime storage and attachment polling stay real; only the worker
 // process is replaced by the store write it would make (as in use-agent.review-launch).
@@ -31,7 +31,11 @@ vi.mock("../background-jobs-integration.js", () => ({
 }));
 
 import { startInteractiveSessionWorker } from "../sessions/interactive.js";
-import { createSessionExecution } from "../sessions/runner.js";
+import { ConversationState } from "../agent/conversation.js";
+import { readSessionTranscript } from "../config/session-transcript.js";
+import { ToolRegistry } from "../tools/registry.js";
+import { refreshStableContext } from "../utils/system-prompt.js";
+import { createSessionExecution, startSessionExecution } from "../sessions/runner.js";
 import { shouldAutoPlan } from "../agent/planner.js";
 import { useAgent } from "../hooks/use-agent.js";
 import render from "../ink/render.js";
@@ -79,7 +83,7 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 });
 });
 
-async function mount(streamEvents: StreamEvent[] = [{ type: "text_delta", text: "local" }]) {
+async function mount(streamEvents: StreamEvent[] = [{ type: "text_delta", text: "local" }], initial?: history.SessionRecord) {
   const provider: LLMProvider = { name: "mock", stream: vi.fn(async function* () { yield* streamEvents; }) };
   const stdout = new EventEmitter() as NodeJS.WriteStream;
   Object.assign(stdout, { isTTY: true, columns: 80, rows: 24, write: () => true });
@@ -87,7 +91,8 @@ async function mount(streamEvents: StreamEvent[] = [{ type: "text_delta", text: 
   Object.assign(stdin, { isTTY: true, setRawMode: () => stdin, resume: () => stdin, pause: () => stdin, read: () => null });
   let agent!: ReturnType<typeof useAgent>;
   function App() {
-    agent = useAgent(provider, config);
+    agent = useAgent(provider, config, initial?.messages, initial?.id, initial?.tokenUsage, initial?.compacted, initial?.name,
+      initial?.runtime, initial?.permissionMode, initial?.usageAttribution, initial);
     return null;
   }
   const instance = render(createElement(App), { stdout, stdin, patchConsole: false, exitOnCtrlC: false });
@@ -166,4 +171,67 @@ describe("worker usage handoff from the UI", () => {
     expect(resumed?.usageAttribution?.components.conversation).toBe(5 * 20 + 900);
     expect(resumed?.tokenUsage).toMatchObject({ inputTokens: 2_300 + 950, outputTokens: 220 });
   });
+});
+
+// Exercise the worker loop, serialization, history mirror, attachment poll and
+// next-generation admission together. Only the supervisor and provider are fakes.
+it("keeps originals across startup, worker compaction, attachment and continuation", async () => {
+  const original = new ConversationState(true);
+  original.setSystemPrompt("old prompt");
+  original.setTools([]);
+  for (let i = 0; i < 12; i++) {
+    original.addUserMessage(`original ${i} ` + "x".repeat(1000));
+    original.addAssistantMessage([{ type: "text", text: `answer ${i}` }], `reason ${i}`);
+  }
+  await original.compactIfNeeded(true);
+  // Enough retained work to force a *second*, worker-side compaction.
+  for (let i = 0; i < 6; i++) {
+    original.addUserMessage(`recent ${i} ` + "token ".repeat(100));
+    original.addAssistantMessage([{ type: "text", text: `recent answer ${i}` }]);
+  }
+  const before = original.getTranscript();
+  const id = await history.saveSession(original.getMessages(), "mock", "anthropic", undefined, undefined, true,
+    undefined, undefined, undefined, undefined, undefined, original.getExportContext());
+  const ui = await mount(undefined, (await loadResumableSession(id))!);
+  expect(ui.agent().conversation.getTranscript()).toEqual(before);
+  expect(ui.agent().conversation.getSystemPrompt()).toBe("old prompt");
+  expect(ui.agent().conversation.getTools()).toEqual([]);
+
+  const requests: StreamParams[] = [];
+  const registry = new ToolRegistry();
+  registry.register({ schema: { name: "worker", description: "worker only", inputSchema: {} }, execute: vi.fn() });
+  const provider: LLMProvider = { name: "mock", getContextWindow: async () => 1000,
+    async *stream(params): AsyncGenerator<StreamEvent> {
+      requests.push(structuredClone({ ...params, signal: undefined }));
+      yield { type: "text_delta", text: params.tools ? "worker reply" : "worker summary" };
+      yield { type: "message_end", stopReason: "end_turn" };
+    } };
+  vi.mocked(startInteractiveSessionWorker).mockImplementation(async (workerConfig, conversation, options) => {
+    const record = await createSessionExecution(store, workerConfig, { conversation, ...options });
+    await options.onCreated?.(record);
+    const settled = await startSessionExecution(id, { store, config: workerConfig, provider, registry }).done;
+    expect(settled.status, settled.error).toBe("completed");
+    return settled;
+  });
+  for (const turn of [1, 2]) {
+    vi.mocked(refreshStableContext).mockResolvedValue(`fresh ${turn}`);
+    expect(await ui.agent().submit(`continue ${turn}`)).toBe(true);
+    await ui.until(() => !ui.agent().isLoading && ui.agent().conversation.getTranscript().length === before.length + turn * 2);
+    const conversation = ui.agent().conversation;
+    expect(conversation.getTranscript().slice(0, before.length)).toEqual(before);
+    expect(conversation.isTranscriptComplete).toBe(true);
+    expect(conversation.getSystemPrompt()).toContain(`fresh ${turn}`);
+    expect(conversation.getTools()).toEqual(registry.getSchemas());
+    const last = requests.at(-1)!;
+    expect(last.systemPrompt).toContain(`fresh ${turn}`);
+    expect(last.messages[0]?.content[0]?.text).toBe("worker summary");
+    expect(JSON.stringify(last.messages)).not.toContain("original 0");
+    const saved = (await history.loadSession(id))!;
+    expect(await readSessionTranscript(saved)).toEqual(conversation.getTranscript());
+    expect(JSON.stringify(saved)).not.toContain("reason 0");
+  }
+  // Identical prefix blocks are shared by checkpoints and both mirrors.
+  expect((await readdir(join(store.root, ".transcripts", id))).length).toBeLessThanOrEqual(before.length + 4);
+  expect(await history.deleteSession(id)).toBe(true);
+  await expect(readdir(join(store.root, ".transcripts", id))).rejects.toMatchObject({ code: "ENOENT" });
 });

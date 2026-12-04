@@ -1,3 +1,4 @@
+import { readTranscriptPrefix } from "../config/session-transcript.js";
 import { join } from "node:path";
 import { warnSessionDiscovery } from "./approvals.js";
 import { listSessions, loadSession, type SessionRecord } from "../config/history.js";
@@ -99,14 +100,14 @@ async function runtimeSession(
     provider: record.provider,
     ...(record.title ? { name: record.title } : {}),
     title: record.title ?? saved?.title ?? (text?.slice(0, 80) || "Empty session"),
+    transcriptHead: record.transcriptHead, transcriptTailStart: record.transcriptTailStart, transcriptComplete: record.transcriptComplete,
     messages: record.messages,
     tokenUsage: record.tokenUsage ?? saved?.tokenUsage,
     // Attribution belongs to whichever totals are shown, never mixed across the two.
     usageAttribution: record.tokenUsage ? record.usageAttribution : saved?.usageAttribution,
     compacted: record.compacted,
     permissionMode: record.permissionMode,
-    ...(record.systemPrompt !== undefined ? { systemPrompt: record.systemPrompt } : {}),
-    ...(record.tools !== undefined ? { tools: record.tools } : {}),
+    systemPrompt: record.systemPrompt, tools: record.tools,
     updatedAt: record.updatedAt,
     cwd: record.cwd,
     runtime: {
@@ -146,8 +147,12 @@ export async function listResumableSessions(): Promise<SessionRecord[]> {
 export async function loadResumableSession(id: string): Promise<SessionRecord | null> {
   const saved = await loadSession(id);
   // Legacy history does not impose the runtime store's identifier constraints.
-  try { assertSessionRuntimeId(id); } catch { return saved; }
+  let session = saved;
+  const hydrate = async (record: SessionRecord | null) => record?.transcriptTailStart === undefined ? record
+    : { ...record, transcriptPrefix: await readTranscriptPrefix(record.id, record.transcriptHead) };
+  try { assertSessionRuntimeId(id); } catch { return hydrate(saved); }
   const store = new SessionRuntimeStore();
   const record = await store.read(id);
-  return record ? runtimeSession(store, record, saved) : saved;
+  if (record) session = await runtimeSession(store, record, saved);
+  return hydrate(session);
 }

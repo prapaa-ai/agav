@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -399,6 +399,22 @@ describe("real pipe-mode trajectory export", () => {
     expect(await runPipeMode("Inspect the fixture", config, provider, { stdinContent: "", exportJsonlPath: jsonlPath })).toBe(0);
     expect(JSON.parse((await readFile(jsonlPath, "utf-8")).trim()).messages.at(-1)).toEqual({ role: "assistant", content: "All done." });
     expect(stderr()).toContain("Warning: No reasoning traces: reasoning_content is missing from the only assistant turn.");
+  });
+
+  it("writes strict OpenAI JSONL only when a trainable target exists", async () => {
+    const path = join(directory, "upload.jsonl");
+    provider.stream.mockImplementationOnce(() => (async function* () {
+      yield { type: "thinking_delta", text: "private reasoning" } as StreamEvent;
+      yield* text("Answer");
+    })());
+    await invoke(["run", "Question", "--export-openai", path]);
+    expect(process.exit).toHaveBeenLastCalledWith(0);
+    expect(JSON.parse(await readFile(path, "utf8")).messages.at(-1)).toEqual({ role: "assistant", content: "Answer" });
+    await writeFile(path, "existing dataset");
+    const failed = providerFor([new Error("failed before assistant output")]);
+    expect(await runPipeMode("Question", config, failed, { stdinContent: "", exportJsonlPath: path })).toBe(1);
+    expect(await readFile(path, "utf8")).toBe("existing dataset");
+    expect(stderr()).toContain("No trainable assistant turn");
   });
 
   it("rejects --export-jsonl outside run/print mode", async () => {
