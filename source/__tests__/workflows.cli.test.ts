@@ -308,6 +308,66 @@ describe("agav workflows list", () => {
     expect(stdout.text()).not.toContain("{");
   });
 
+  describe("list --status", () => {
+    const deps = () => ({ config: testConfig(), store, getCoordinator: async () => new FakeCoordinator(), cliPath: "/x/cli.js" });
+
+    async function runsWithStatuses() {
+      const a = await createRun(store, definition, {});
+      await new Promise(resolve => setTimeout(resolve, 5));
+      const b = await createRun(store, definition, {});
+      await new Promise(resolve => setTimeout(resolve, 5));
+      const c = await createRun(store, definition, {});
+      for (const [run, status] of [[a, "failed"], [b, "timed_out"], [c, "failed"]] as const) {
+        const saved = await store.read(run.id, registry);
+        saved.status = status;
+        await store.lock(run.id, () => store.save(saved));
+      }
+      return { a, b, c };
+    }
+
+    it("shows only the runs in that state, newest first, in text and --json", async () => {
+      const { a, b, c } = await runsWithStatuses();
+      const text = sink(false);
+      expect(await runWorkflowsCli(["list", "--status", "failed"], { ...deps(), stdout: text })).toBe(0);
+      expect(text.text().trim().split("\n").map(line => line.split(/\s+/)[1])).toEqual([c.id.slice(0, 8), a.id.slice(0, 8)]);
+
+      const json = sink(false);
+      expect(await runWorkflowsCli(["list", "--json", "--status=timed_out"], { ...deps(), stdout: json })).toBe(0);
+      expect((JSON.parse(json.text()) as Array<{ id: string }>).map(run => run.id)).toEqual([b.id]);
+    });
+
+    it("prints a clear message in text mode and [] in JSON mode when nothing matches", async () => {
+      await runsWithStatuses();
+      const text = sink(false);
+      expect(await runWorkflowsCli(["list", "--status", "cancelled"], { ...deps(), stdout: text })).toBe(0);
+      expect(text.text()).toBe("No workflow runs with status cancelled.\n");
+      const json = sink(false);
+      expect(await runWorkflowsCli(["list", "--status", "cancelled", "--json"], { ...deps(), stdout: json })).toBe(0);
+      expect(JSON.parse(json.text())).toEqual([]);
+    });
+
+    it.each([[["list", "--status"]], [["list", "--status", "done"]], [["list", "--status", "failed", "--status", "passed"]], [["list", "--status="]]])(
+      "rejects %j",
+      async (argv) => {
+        const stderr = captureStderr();
+        const stdout = sink(false);
+        expect(await runWorkflowsCli(argv, { ...deps(), stdout })).toBe(1);
+        expect(stdout.text()).toBe("");
+        expect(stderr()).toMatch(/--status/);
+      },
+    );
+
+    it("keeps the unfiltered default and does not accept --status on other commands", async () => {
+      const { a } = await runsWithStatuses();
+      const all = sink(false);
+      expect(await runWorkflowsCli(["list"], { ...deps(), stdout: all })).toBe(0);
+      expect(all.text().trim().split("\n")).toHaveLength(3);
+      const stderr = captureStderr();
+      expect(await runWorkflowsCli(["status", a.id, "--status", "failed"], { ...deps(), stdout: sink(false) })).toBe(1);
+      expect(stderr()).not.toBe("");
+    });
+  });
+
   it("list --json keeps the script-friendly shape", async () => {
     const run = await createRun(store, definition, {});
     const stdout = sink(false);
