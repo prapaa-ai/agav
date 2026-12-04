@@ -1,14 +1,18 @@
 import type { SlashCommand, CommandResult, CommandContext } from "./types.js";
 import { listSessions, saveSession, type SessionRecord } from "../config/history.js";
 
-/** Return a session's top-level chat, following parent links defensively. */
+/**
+ * Return a session's top-level chat, following parent links defensively.
+ * When an ancestor was deleted, its recorded ID stays the shared root so
+ * surviving siblings remain grouped.
+ */
 function getBranchRoot(session: SessionRecord, byId: Map<string, SessionRecord>): string {
   const seen = new Set<string>();
   let current = session;
   while (current.parentId && !seen.has(current.id)) {
     seen.add(current.id);
     const parent = byId.get(current.parentId);
-    if (!parent) break;
+    if (!parent) return current.parentId;
     current = parent;
   }
   return current.id;

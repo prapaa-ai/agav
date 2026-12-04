@@ -85,6 +85,27 @@ describe("history persistence", () => {
     expect(original.every(message => message.inherited === undefined)).toBe(true);
   });
 
+  it("keeps sibling branches grouped after their parent is deleted", async () => {
+    const parentId = await saveSession(messages, "model", "openai");
+    const first = await saveSession(messages, "model", "openai", undefined, tokens, false, "first", parentId, undefined, true);
+    const second = await saveSession(messages, "model", "openai", undefined, tokens, false, "second", parentId, undefined, true);
+    const unrelated = await saveSession(messages, "model", "openai", undefined, tokens, false, "unrelated", "other-missing", undefined, true);
+    expect(await deleteSession(parentId)).toBe(true);
+
+    const list = async (currentSessionId: string) =>
+      ((await branchCommand.execute("", { currentSessionId } as CommandContext)) as { text: string }).text;
+    const fromFirst = await list(first);
+    expect(fromFirst).toContain(`* ${first.slice(0, 8)}`);
+    expect(fromFirst).toContain(second.slice(0, 8));
+    expect(fromFirst).not.toContain(unrelated.slice(0, 8));
+    expect(await list(second)).toContain(first.slice(0, 8));
+    const fromUnrelated = await list(unrelated);
+    expect(fromUnrelated).not.toContain(first.slice(0, 8));
+    expect(fromUnrelated).not.toContain(second.slice(0, 8));
+    expect(await loadSession(parentId)).toBeNull();
+    expect(await loadSession(first)).toMatchObject({ parentId });
+  });
+
   it("keeps branch markers through continued saves, worker checkpoints and resumed compaction", async () => {
     const inherited = { ...messages[0]!, inherited: true as const };
     const id = await saveSession([inherited], "model", "openai", undefined, tokens, false, "Branch", "parent", undefined, true);
