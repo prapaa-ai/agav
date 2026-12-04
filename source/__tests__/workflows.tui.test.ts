@@ -242,6 +242,67 @@ describe("WorkflowsTUI", () => {
     } finally { ui.instance.unmount(); }
   });
 
+  describe("Escape while the inputs are being checked", () => {
+    /** Holds the first launch check (its coordinator lookup) until the returned function settles it. */
+    function holdFirstLaunchCheck(): (failure?: Error) => void {
+      const getCoordinator = deps.getCoordinator;
+      let settle!: (failure?: Error) => void;
+      const held = new Promise<void>((resolve, reject) => { settle = (failure) => failure ? reject(failure) : resolve(); });
+      let first = true;
+      deps.getCoordinator = async () => {
+        if (first) { first = false; await held; }
+        return getCoordinator();
+      };
+      return settle;
+    }
+
+    async function writeGreeter() {
+      const dir = join(deps.cwd, ".agav", "workflows");
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, "greeter.json"), JSON.stringify(def([{ id: "gate", type: "approval", prompt: "hi ${inputs.who}?" }], { name: "greeter", inputs: { who: { type: "string", required: true } } })));
+    }
+
+    it.each([
+      ["succeeds", undefined],
+      ["fails", new Error("Background runs are unavailable.")],
+    ])("discards the check's result when it %s after the form is cancelled", async (_, failure) => {
+      await writeGreeter();
+      const finishCheck = holdFirstLaunchCheck();
+      const ui = await mount();
+      try {
+        await ui.key("R");
+        await ui.key("bob");
+        await ui.key("\r");
+        await ui.key("\x1b");
+        expect(ui.frame()).toContain("Run cancelled.");
+        finishCheck(failure);
+        await ui.settle(); await ui.settle();
+        expect(ui.frame()).not.toContain("Run greeter · Inputs");
+        expect(ui.frame()).not.toContain('Run workflow "greeter" in the background?');
+        expect(coordinator.starts).toHaveLength(0);
+      } finally { ui.instance.unmount(); }
+    });
+
+    it("keeps a form opened right after the cancel when the old check finishes", async () => {
+      await writeGreeter();
+      const finishCheck = holdFirstLaunchCheck();
+      const ui = await mount();
+      try {
+        await ui.key("R");
+        await ui.key("bob");
+        await ui.key("\r");
+        await ui.key("\x1b");
+        await ui.key("R");
+        expect(ui.frame()).toContain("Run greeter · Inputs");
+        finishCheck();
+        await ui.settle(); await ui.settle();
+        expect(ui.frame()).not.toContain('Run workflow "greeter" in the background?');
+        await ui.key("\r");
+        expect(ui.frame()).toContain("who is required.");
+      } finally { ui.instance.unmount(); }
+    });
+  });
+
   it("deletes a whole grapheme (emoji and combining marks) on Backspace and Delete", async () => {
     const dir = join(deps.cwd, ".agav", "workflows");
     await mkdir(dir, { recursive: true });

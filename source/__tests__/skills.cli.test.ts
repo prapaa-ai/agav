@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -187,5 +187,76 @@ describe("cli/skills-cli", () => {
 
     expect(code).toBe(1);
     expect(err).toContain("Unknown command");
+  });
+
+  describe("list --origin", () => {
+    async function addSkill(root: string, name: string) {
+      const dir = join(root, name);
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, "SKILL.md"), `---\nname: ${name}\ndescription: Does ${name} things\n---\n\nBody.\n`);
+    }
+
+    async function listWith(args: string[]) {
+      const cap = captureConsole();
+      const code = await runSkillsCommand("list", args);
+      const result = { code, out: cap.out(), err: cap.err() };
+      cap.restore();
+      return result;
+    }
+
+    beforeEach(async () => {
+      await addSkill(join(agavDir, "skills"), "my-global");
+      await addSkill(join(process.cwd(), ".agav", "skills"), "my-project");
+    });
+
+    it("shows only the selected origin, with enabled and disabled entries", async () => {
+      const project = await listWith(["--origin", "project"]);
+      expect(project.code).toBe(0);
+      expect(project.out).toContain("Project:");
+      expect(project.out).toContain("my-project [enabled]");
+      expect(project.out).not.toContain("Global:");
+      expect(project.out).not.toContain("Bundled:");
+
+      const bundled = await listWith(["--origin=bundled"]);
+      expect(bundled.code).toBe(0);
+      expect(bundled.out).toContain("Bundled:");
+      expect(bundled.out).toContain("[disabled]");
+      expect(bundled.out).not.toContain("my-global");
+      expect(bundled.out).not.toContain("my-project");
+
+      const global = await listWith(["--origin", "global"]);
+      expect(global.out).toContain("my-global [enabled]");
+      expect(global.out).not.toContain("my-project");
+    });
+
+    it("keeps the unfiltered listing without the option", async () => {
+      const all = await listWith([]);
+      expect(all.out).toContain("Bundled:");
+      expect(all.out).toContain("Global:");
+      expect(all.out).toContain("Project:");
+    });
+
+    it("gives an empty state for an origin with no entries", async () => {
+      await rm(join(process.cwd(), ".agav"), { recursive: true, force: true });
+      const result = await listWith(["--origin", "project"]);
+      expect(result.code).toBe(0);
+      expect(result.out).toContain("No project skills installed.");
+      expect(result.out).not.toContain("my-global");
+    });
+
+    it.each([[["--origin"]], [["--origin", "team"]], [["--origin=Project"]], [["--origin", "global", "--origin", "project"]]])(
+      "fails with a nonzero exit for %j",
+      async (args) => {
+        const result = await listWith(args);
+        expect(result.code).toBe(1);
+        expect(result.err).toContain("--origin requires one of: bundled, global, project");
+        expect(result.out).toBe("");
+      },
+    );
+
+    it("still rejects other options and stray arguments", async () => {
+      expect((await listWith(["--bogus"])).code).toBe(1);
+      expect((await listWith(["--origin", "project", "extra"])).code).toBe(1);
+    });
   });
 });

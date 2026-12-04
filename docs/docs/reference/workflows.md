@@ -258,7 +258,7 @@ Agent sub-tool calls are confirmed as follows:
 ```text
 agav workflows validate <name|file>
 agav workflows run <name|file> [--input '{"key":"value"}'] [--wait] [--json]
-agav workflows list [--json]
+agav workflows list [--status <state>] [--json]
 agav workflows status <run-id> [--json]
 agav workflows inbox [<run-id>] [--json]
 agav workflows approve|deny <run-id> <node-id|decision-id> [--note <text>]
