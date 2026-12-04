@@ -133,12 +133,27 @@ describe("--output-schema CLI", () => {
     ["run", "Inspect", "--output-schema", "{}"],
     ["run", "Inspect", "--output-schema={}"],
     ["--output-schema", "@missing-schema.json"],
-    ["--output-schema="],
     ["run", "Inspect", "--output-schema", "not-json"],
   ])("rejects schema outside print mode before startup: %j", async (...args) => {
     await invoke(args);
     expect(process.exit).toHaveBeenCalledWith(1);
     expect(stderr()).toMatch(/--output-schema.*--print.*-P/i);
+    expect(loadConfig).not.toHaveBeenCalled();
+    expect(createProvider).not.toHaveBeenCalled();
+    expect(render).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["--output-schema"],
+    ["--output-schema", ""],
+    ["--output-schema", "-P", "Inspect"],
+    ["--output-schema="],
+    ["--output-schema=-P", "-P", "Inspect"],
+  ])("rejects a missing, empty, or flag-shaped schema value: %j", async (...args) => {
+    await invoke(args);
+    expect(process.exit).toHaveBeenCalledWith(1);
+    expect(stderr()).toContain("Error: --output-schema requires a non-empty JSON schema or @file path.");
+    expect(stderr()).not.toContain("only supported with --print");
     expect(loadConfig).not.toHaveBeenCalled();
     expect(createProvider).not.toHaveBeenCalled();
     expect(render).not.toHaveBeenCalled();
