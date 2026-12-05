@@ -225,7 +225,7 @@ describe("runAgentLoop", () => {
     const toolRegistry = new ToolRegistry();
 
     const events = await collectEvents(
-      runAgentLoop({ provider, conversation, toolRegistry, model: "gpt-4", iterationsBudget:{remaining:5,total:5} }),
+      runAgentLoop({ provider, conversation, toolRegistry, model: "gpt-4", iterationsBudget:{remaining:5,total:5}, now: () => 0 }),
     );
 
     expect(events).toEqual([
@@ -239,6 +239,7 @@ describe("runAgentLoop", () => {
         cacheReadTokens: 2,
         cacheWriteTokens: 1,
       },
+      { type: "response_speed", outputTokens: 7, durationMs: 0 },
       { type: "assistant_message_complete", text: "Hello world" },
       { type: "turn_complete" },
     ]);
@@ -348,7 +349,7 @@ describe("runAgentLoop", () => {
     toolRegistry.register(createTool("read_file", execute));
 
     const events = await collectEvents(
-      runAgentLoop({ provider, conversation, toolRegistry, model: "gpt-4", iterationsBudget:{remaining:5,total:5} }),
+      runAgentLoop({ provider, conversation, toolRegistry, model: "gpt-4", iterationsBudget:{remaining:5,total:5}, now: () => 0 }),
     );
 
     expect(events).toEqual([
@@ -363,6 +364,8 @@ describe("runAgentLoop", () => {
         toolCallId: "tool-1",
         argsJson: '{"path":"src/index.ts"}',
       },
+      // No usage was reported, so each response clears the footer speed.
+      { type: "response_speed", outputTokens: 0, durationMs: 0 },
       { type: "assistant_message_complete", text: "Checking" },
       {
         type: "tool_result",
@@ -373,6 +376,7 @@ describe("runAgentLoop", () => {
         diffLines: undefined,
       },
       { type: "streaming_text", text: "Done." },
+      { type: "response_speed", outputTokens: 0, durationMs: 0 },
       { type: "assistant_message_complete", text: "Done." },
       { type: "turn_complete" },
     ]);

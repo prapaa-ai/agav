@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildStatusBarText, type StatusBarSegments } from "../components/status-bar.js";
 import { defaultStatusBarLayout, type StatusBarLayout } from "../config/status-bar-layout.js";
+import { formatOutputSpeed } from "../utils/output-speed.js";
 
 const FULL: StatusBarSegments = {
   model: "anthropic/claude",
@@ -17,6 +18,39 @@ describe("buildStatusBarText", () => {
     expect(buildStatusBarText(FULL)).toBe(
       "anthropic/claude · effort: high · 3 msgs · 10 ↑ 5 ↓ · ⏱ 1.2s · sandbox: seatbelt · session: abc12345",
     );
+  });
+
+  describe("speed segment", () => {
+    const withSpeed: StatusBarSegments = { ...FULL, speed: formatOutputSpeed(42) };
+    const enabledLayout = defaultStatusBarLayout().map((item) =>
+      item.id === "speed" ? { ...item, enabled: true } : item,
+    );
+
+    it("shows `42 tok/s` in its position when enabled and set", () => {
+      expect(buildStatusBarText(withSpeed, enabledLayout)).toBe(
+        "anthropic/claude · effort: high · 3 msgs · 10 ↑ 5 ↓ · ⏱ 1.2s · 42 tok/s · sandbox: seatbelt · session: abc12345",
+      );
+    });
+
+    it("shows nothing with the default layout, where speed is disabled", () => {
+      expect(buildStatusBarText(withSpeed)).toBe(buildStatusBarText(FULL));
+      expect(buildStatusBarText(withSpeed)).not.toContain("tok/s");
+    });
+
+    it("shows nothing when enabled but the value is undefined", () => {
+      const unset: StatusBarSegments = { ...FULL, speed: formatOutputSpeed(undefined) };
+      expect(buildStatusBarText(unset, enabledLayout)).toBe(buildStatusBarText(FULL));
+    });
+
+    it("shows nothing when explicitly disabled in a saved layout", () => {
+      const layout = enabledLayout.map((item) => (item.id === "speed" ? { ...item, enabled: false } : item));
+      expect(buildStatusBarText(withSpeed, layout)).not.toContain("tok/s");
+    });
+
+    it("is not enabled by appending to an older saved layout", () => {
+      const saved: StatusBarLayout = [{ id: "model", enabled: true }, { id: "usage", enabled: true }];
+      expect(buildStatusBarText(withSpeed, saved)).toBe("anthropic/claude · 10 ↑ 5 ↓ · effort: high · 3 msgs · ⏱ 1.2s · sandbox: seatbelt · session: abc12345");
+    });
   });
 
   it("skips segments with empty text, leaving no dangling separators", () => {

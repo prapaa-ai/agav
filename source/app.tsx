@@ -351,6 +351,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     sessionName,
     turnStartTime,
     lastTurnDurationMs,
+    lastOutputSpeed,
     isGenerationPaused,
     togglePause,
     interveneWhilePaused,
@@ -2123,6 +2124,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
               messages: `${messages.filter((m) => m.role === "user").length} msgs`,
               usage: tokenUsage.inputTokens + tokenUsage.outputTokens > 0 ? "… tokens" : "0 tokens",
               duration: lastTurnDurationMs != null ? "⏱ …" : "",
+              speed: lastOutputSpeed !== undefined ? "… tok/s" : "",
               sandbox: `sandbox: ${getSandboxName()}`,
               session: (sessionName ?? (sessionId ? sessionId.slice(0, 8) : ""))
                 ? `session: ${sessionName ?? sessionId!.slice(0, 8)}`
@@ -2270,6 +2272,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
           branchName={sessionName ?? sessionId?.slice(0, 8)}
           turnStartTime={turnStartTime}
           lastTurnDurationMs={lastTurnDurationMs}
+          outputSpeed={lastOutputSpeed}
           isLoading={isLoading}
           agentLock={agentLockState ?? undefined}
           layout={config.statusBar}

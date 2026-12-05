@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import Ink from "../ink/ink.js";
 import { CustomizeTUI } from "../components/customize-tui.js";
 import {
+  STATUS_BAR_ITEMS,
   defaultStatusBarLayout,
   type StatusBarLayout,
 } from "../config/status-bar-layout.js";
@@ -187,7 +188,7 @@ describe("CustomizeTUI", () => {
     const h = await mount();
     await h.key(ENTER); // editor; cursor on 'model' (index 0)
     // Walk down to the last row (Tips) and toggle it off.
-    for (let i = 0; i < 7; i++) await h.key(DOWN);
+    for (let i = 0; i < STATUS_BAR_ITEMS.length - 1; i++) await h.key(DOWN);
     await h.key(" ");
     const last = h.changes.at(-1)!;
     expect(last.find((i) => i.id === "hint")!.enabled).toBe(false);

@@ -100,6 +100,7 @@ const MAX_PLAN_STEP_ATTEMPTS = 3;
 
 import type { ConfirmResult } from "../agent/loop.js";
 import type { DiffLine } from "../utils/diff.js";
+import { computeOutputSpeed } from "../utils/output-speed.js";
 
 export interface PendingConfirmation {
   toolName: string;
@@ -198,6 +199,8 @@ interface UseAgentReturn {
   transcriptRevision: number;
   turnStartTime: number | null;
   lastTurnDurationMs: number | null;
+  /** Output tokens/second of the most recent model response; undefined when unavailable or too short to measure. */
+  lastOutputSpeed: number | undefined;
   iterationsBudget?: { remaining: number; total: number };
 }
 
@@ -223,6 +226,10 @@ export function useAgent(
   const [turnStartTime, setTurnStartTime] = useState<number | null>(null);
   const turnStartTimeRef = useRef<number | null>(null);
   const [lastTurnDurationMs, setLastTurnDurationMs] = useState<number | null>(null);
+  const [lastOutputSpeed, setLastOutputSpeed] = useState<number | undefined>(undefined);
+  // A speed belongs to the model and session that produced it: drop it when
+  // either changes, so the footer never shows another model's or session's rate.
+  useEffect(() => { setLastOutputSpeed(undefined); }, [config.model, config.provider]);
   /** Set turn start time in both state (for UI) and ref (for synchronous reads). */
   const updateTurnStart = useCallback((ts: number | null) => {
     turnStartTimeRef.current = ts;
@@ -681,6 +688,7 @@ export function useAgent(
     sessionPermissionModeRef.current = undefined;
     localPermissionOverrideRef.current = false;
     setTokenUsage({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
+    setLastOutputSpeed(undefined);
     usageAttributionRef.current = undefined;
     resetPlanContinue();
     // Back to the draft slot, and drop whatever the last unsaved session left
@@ -909,6 +917,7 @@ export function useAgent(
       ? clampPermissionMode(session.permissionMode, configRef.current.orgPermissionFloor)
       : undefined;
     setTokenUsage(session.tokenUsage ?? { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
+    setLastOutputSpeed(undefined);
     usageAttributionRef.current = restoreUsageAttribution(session.usageAttribution, session.tokenUsage);
     setError(null);
     // Show the plan belonging to the session being loaded — not whichever plan
@@ -934,6 +943,7 @@ export function useAgent(
     sessionIdRef.current = id;
     previousExecutionRef.current = undefined;
     setSessionId(id);
+    setLastOutputSpeed(undefined);
     pendingSessionNameRef.current = undefined;
     sessionNameRef.current = name;
     setSessionName(name);
@@ -1526,6 +1536,10 @@ export function useAgent(
                 }));
                 break;
 
+              case "response_speed":
+                setLastOutputSpeed(computeOutputSpeed(event.outputTokens, event.durationMs));
+                break;
+
               case "turn_complete":
                 abortController.signal.throwIfAborted();
                 setIsLoading(false);
@@ -1998,6 +2012,7 @@ export function useAgent(
     transcriptRevision,
     turnStartTime,
     lastTurnDurationMs,
+    lastOutputSpeed,
     iterationsBudget: currentIterationsBudgetRef.current ?? undefined,
   };
 }

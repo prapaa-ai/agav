@@ -14,10 +14,15 @@ import {
 const ALL_IDS = STATUS_BAR_ITEMS.map((item) => item.id);
 
 describe("defaultStatusBarLayout", () => {
-  it("lists every catalog item enabled, in catalog order", () => {
+  it("lists every catalog item enabled except opt-in ones, in catalog order", () => {
     const layout = defaultStatusBarLayout();
     expect(layout.map((i) => i.id)).toEqual(ALL_IDS);
-    expect(layout.every((i) => i.enabled)).toBe(true);
+    expect(layout.filter((i) => !i.enabled).map((i) => i.id)).toEqual(["speed"]);
+  });
+
+  it("keeps the speed segment off so existing footers do not grow", () => {
+    expect(defaultStatusBarLayout().find((i) => i.id === "speed")).toEqual({ id: "speed", enabled: false });
+    expect(enabledStatusBarItems(defaultStatusBarLayout())).not.toContain("speed");
   });
 });
 
@@ -47,13 +52,46 @@ describe("normalizeStatusBarLayout", () => {
     const stale: StatusBarLayout = [{ id: "model", enabled: true }];
     const result = normalizeStatusBarLayout(stale);
     expect(result[0]).toEqual({ id: "model", enabled: true });
-    // Every other catalog item is appended, enabled.
+    // Every other catalog item is appended, enabled, except opt-in segments.
     for (const id of ALL_IDS) {
       const entry = result.find((i) => i.id === id)!;
       expect(entry).toBeDefined();
-      if (id !== "model") expect(entry.enabled).toBe(true);
+      if (id !== "model" && id !== "speed") expect(entry.enabled).toBe(true);
     }
     expect(result).toHaveLength(ALL_IDS.length);
+  });
+
+  it("appends the opt-in speed segment DISABLED to a saved layout that predates it", () => {
+    const saved: StatusBarLayout = ALL_IDS.filter((id) => id !== "speed").map((id) => ({ id, enabled: true }));
+    const result = normalizeStatusBarLayout(saved);
+    expect(result.at(-1)).toEqual({ id: "speed", enabled: false });
+    // Existing segments keep their saved position and state, hint included.
+    expect(result.slice(0, -1)).toEqual(saved);
+    expect(enabledStatusBarItems(result)).not.toContain("speed");
+  });
+
+  it("still appends every other missing segment enabled when speed is also missing", () => {
+    const result = normalizeStatusBarLayout([{ id: "model", enabled: true }]);
+    const appended = result.slice(1);
+    expect(appended.filter((i) => i.id !== "speed").every((i) => i.enabled)).toBe(true);
+    expect(appended.find((i) => i.id === "speed")!.enabled).toBe(false);
+  });
+
+  it("keeps speed enabled and in position when the saved layout enables it", () => {
+    const saved: StatusBarLayout = [
+      { id: "model", enabled: true },
+      { id: "speed", enabled: true },
+      { id: "usage", enabled: true },
+    ];
+    const result = normalizeStatusBarLayout(saved);
+    expect(result.slice(0, 3)).toEqual(saved);
+    expect(enabledStatusBarItems(result).slice(0, 3)).toEqual(["model", "speed", "usage"]);
+  });
+
+  it("keeps speed disabled when the saved layout disables it, and leaves a missing flag enabled", () => {
+    expect(normalizeStatusBarLayout([{ id: "speed", enabled: false }]).find((i) => i.id === "speed")!.enabled).toBe(false);
+    // An explicit entry without `enabled` keeps the historical "missing means on" rule.
+    expect(normalizeStatusBarLayout([{ id: "speed" }]).find((i) => i.id === "speed")!.enabled).toBe(true);
   });
 
   it("drops unknown ids, malformed entries, and duplicates (first wins)", () => {
@@ -104,6 +142,11 @@ describe("isDefaultStatusBarLayout", () => {
     expect(isDefaultStatusBarLayout(reordered)).toBe(false);
   });
 
+  it("is false when the opt-in speed segment is enabled", () => {
+    const layout = defaultStatusBarLayout().map((i) => (i.id === "speed" ? { ...i, enabled: true } : i));
+    expect(isDefaultStatusBarLayout(layout)).toBe(false);
+  });
+
   it("is false when anything is disabled", () => {
     const layout = defaultStatusBarLayout();
     layout[0]!.enabled = false;
@@ -123,6 +166,15 @@ describe("statusBarItemMeta", () => {
       expect(meta.label.length).toBeGreaterThan(0);
       expect(meta.description.length).toBeGreaterThan(0);
     }
+  });
+});
+
+describe("speed segment", () => {
+  it("is an inline catalog segment with its own label and description", () => {
+    expect(INLINE_STATUS_BAR_ITEMS).toContain("speed");
+    const meta = statusBarItemMeta("speed");
+    expect(meta.label).toBe("Output speed");
+    expect(meta.description).toBe("Output tokens per second of the last model response");
   });
 });
 
