@@ -37,6 +37,7 @@ describe("worker-run sessions", () => {
   it("attribute each worker request with the launch-time prompt segments and persist them with the totals", async () => {
     const conversation = new ConversationState();
     conversation.addUserMessage("make a change");
+    conversation.setSystemPrompt("Historical prompt", [{ component: "other", start: 0, end: 10 }]);
     const segments = [{ component: "memory" as const, start: BASE.length + 2, end: config.systemPrompt!.length }];
     const record = await createSessionExecution(store, config, { conversation, systemPromptSegments: segments });
     expect(record.systemPromptSegments).toEqual(segments);
@@ -59,14 +60,11 @@ describe("worker-run sessions", () => {
     expect((await loadSession(record.id))?.usageAttribution).toEqual(settled.usageAttribution);
   });
 
-  it("only stores segments that describe the prompt actually stored", async () => {
-    const conversation = new ConversationState();
-    conversation.addUserMessage("next");
-    // A prompt already recorded on the conversation wins over the launch config, so
-    // segments computed for the launch prompt must not be paired with it.
-    conversation.setSystemPrompt("Recorded prompt");
-    const record = await createSessionExecution(store, config, { conversation, systemPromptSegments: [{ component: "memory", start: 0, end: 5 }] });
-    expect(record.systemPrompt).toBe("Recorded prompt");
+  it("does not resurrect a historical prompt when the launch prompt is absent", async () => {
+    const conversation = new ConversationState(true);
+    conversation.setSystemPrompt("Yesterday's instructions");
+    const record = await createSessionExecution(store, { ...config, systemPrompt: undefined }, { conversation });
+    expect(record.systemPrompt).toBeUndefined();
     expect(record.systemPromptSegments).toBeUndefined();
   });
 });
