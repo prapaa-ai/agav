@@ -38,7 +38,7 @@
     "cli-cursor": "^5.0.0",
     "fflate": "^0.8.3",
     "indent-string": "^6.0.0",
-    "marked": "^18.3.0",
+    "marked": "^18.4.0",
     "marked-terminal": "^7.3.1",
     "ollama": "^0.6.4",
     "openai": "^7.63.0",
