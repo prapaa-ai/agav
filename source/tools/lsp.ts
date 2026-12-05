@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createInterface } from "node:readline";
 import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import type { ToolDefinition, ToolResult } from "./types.js";
 
 interface LSPServer {
@@ -159,7 +160,7 @@ function getOrStartServer(lang: string): LSPServer | null {
     // Initialize
     sendRequest(server, "initialize", {
       processId: process.pid,
-      rootUri: `file://${process.cwd()}`,
+      rootUri: pathToFileURL(process.cwd()).href,
       capabilities: {},
     }).catch(() => {});
 
@@ -249,7 +250,7 @@ export const lspTool: ToolDefinition = {
       return { output: `Language server for ${lang} not found. Install it first.`, isError: true };
     }
 
-    const uri = `file://${filePath}`;
+    const uri = pathToFileURL(filePath).href;
     const position = { line, character };
 
     try {

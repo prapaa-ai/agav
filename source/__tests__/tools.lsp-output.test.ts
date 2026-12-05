@@ -3,6 +3,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { PassThrough, Writable } from "node:stream";
 import { resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import type { ToolDefinition } from "../tools/types.js";
 
 vi.mock("node:child_process", async (importOriginal) => {
@@ -79,6 +80,46 @@ const locationLink = {
   metadata,
 };
 const input = { path: "source/example.ts", line: 12, character: 7 };
+
+describe("lsp document and workspace URIs", () => {
+  const sentUri = () => (requests.at(-1)!.params as { textDocument: { uri: string } }).textDocument.uri;
+
+  it.each([
+    ["source/plain.ts", "/source/plain.ts"],
+    ["source/my file.ts", "/source/my%20file.ts"],
+    ["source/sample#1.ts", "/source/sample%231.ts"],
+    ["source/100%.ts", "/source/100%25.ts"],
+  ])("encodes %s", async (path, suffix) => {
+    const result = tool.execute({ ...input, path, operation: "definition" });
+    await vi.advanceTimersByTimeAsync(10000);
+    await result;
+    expect(sentUri()).toMatch(/^file:\/\/\//);
+    expect(sentUri().endsWith(suffix)).toBe(true);
+    expect(fileURLToPath(sentUri())).toBe(resolve(path));
+  });
+
+  it("encodes the workspace root", async () => {
+    const root = resolve("/work space/repo#1");
+    const cwd = vi.spyOn(process, "cwd").mockReturnValue(root);
+    try {
+      const result = tool.execute({ ...input, operation: "definition" });
+      await vi.advanceTimersByTimeAsync(10000);
+      await result;
+    } finally {
+      cwd.mockRestore();
+    }
+    const { rootUri } = requests[0]!.params as { rootUri: string };
+    expect(rootUri.endsWith("/work%20space/repo%231")).toBe(true);
+    expect(fileURLToPath(rootUri)).toBe(root);
+  });
+
+  it.runIf(process.platform === "win32")("converts Windows drive paths", async () => {
+    const result = tool.execute({ ...input, path: "C:\\work\\a b.ts", operation: "definition" });
+    await vi.advanceTimersByTimeAsync(10000);
+    await result;
+    expect(sentUri()).toBe("file:///C:/work/a%20b.ts");
+  });
+});
 
 describe("lsp byte framing", () => {
   it.each(["é", "中", "😀"])("buffers headers and a body split inside %s", async (character) => {
@@ -177,7 +218,7 @@ describe("lsp result formatting", () => {
     }
     expect(requests.map((request) => request.method)).toEqual(["initialize", `textDocument/${operation}`]);
     expect(requests[1].params).toEqual({
-      textDocument: { uri: `file://${resolve(input.path)}` },
+      textDocument: { uri: pathToFileURL(resolve(input.path)).href },
       position: { line: input.line, character: input.character },
       ...(operation === "references" ? { context: { includeDeclaration: true } } : {}),
     });
