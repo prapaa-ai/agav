@@ -635,6 +635,7 @@ export async function* runAgentLoop(
     }
 
     let textAccum = "";
+    let reasoningAccum = "";
     const assistantContent: ContentBlock[] = [];
     const toolCalls = new Map<
       string,
@@ -670,7 +671,8 @@ export async function* runAgentLoop(
 
     const commitPartialText = function* (): Generator<AgentEvent, void, unknown> {
       if (textAccum) {
-        conversation.addAssistantMessage([{ type: "text", text: textAccum }]);
+        if (reasoningAccum) conversation.addAssistantMessage([{ type: "text", text: textAccum }], reasoningAccum);
+        else conversation.addAssistantMessage([{ type: "text", text: textAccum }]);
         yield { type: "assistant_message_complete", text: textAccum };
       }
     };
@@ -683,6 +685,7 @@ export async function* runAgentLoop(
           model, messages: conversation.getMessages(), tools: toolRegistry.getSchemas(),
           systemPrompt, effort, maxTokens, signal: attemptController.signal,
         };
+        conversation.setTools?.(request.tools);
         const prefix = provider.getThinkingPrefix?.(request) ?? createHash("sha256")
           .update(JSON.stringify([provider.name, model, systemPrompt ?? "", request.tools, effort])).digest("hex");
         conversation.prepareThinkingPrefix?.(prefix);
@@ -723,6 +726,7 @@ export async function* runAgentLoop(
               break;
 
             case "thinking_delta":
+              reasoningAccum += event.text;
               yield { type: "thinking", text: event.text };
               break;
 
@@ -850,7 +854,14 @@ export async function* runAgentLoop(
       if (toolBlock) Object.assign(toolBlock, content);
       else assistantContent.push(content);
     }
-    conversation.addAssistantMessage(assistantContent);
+    const reasoning = reasoningAccum
+      || assistantContent
+        .filter((block) => block.type === "thinking" && block.thinking)
+        .map((block) => block.thinking!)
+        .join("")
+      || undefined;
+    if (reasoning) conversation.addAssistantMessage(assistantContent, reasoning);
+    else conversation.addAssistantMessage(assistantContent);
 
     // No tool calls — final response (unless edits are unverified or verification failed)
     if (toolCalls.size === 0) {

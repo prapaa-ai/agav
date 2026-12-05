@@ -284,6 +284,22 @@ describe("OpenRouterProvider streaming chat completions", () => {
     ]);
   });
 
+  it("emits thinking_delta events from reasoning_content and reasoning_details", async () => {
+    mockChatStream([
+      { choices: [{ delta: { reasoning_content: "Part A. " } }] },
+      { choices: [{ delta: { reasoning_details: [{ type: "reasoning.text", text: "Part B." }] } }] },
+      { choices: [{ delta: { content: "Answer" }, finish_reason: "stop" }] },
+    ]);
+
+    const provider = new OpenRouterProvider("test-key");
+    const events = await collectEvents(provider);
+
+    expect(events.filter((e) => e.type === "thinking_delta")).toEqual([
+      { type: "thinking_delta", text: "Part A. " },
+      { type: "thinking_delta", text: "Part B." },
+    ]);
+  });
+
   it("emits tool call events and usage metadata correctly", async () => {
     mockChatStream([
       {
