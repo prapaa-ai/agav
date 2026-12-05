@@ -63,6 +63,20 @@ describe("commands/registry", () => {
     });
   });
 
+  it("suggests the closest registered command without executing it", async () => {
+    const registry = new CommandRegistry();
+    const execute = vi.fn<SlashCommand["execute"]>(async () => ({ type: "message", text: "executed" }));
+    registry.register({ name: "model", description: "model", execute });
+
+    const result = await registry.execute("/modle", createContext());
+
+    expect(result).toEqual({
+      type: "message",
+      text: "Unknown command: /modle. Did you mean /model? Type /help for available commands.",
+    });
+    expect(execute).not.toHaveBeenCalled();
+  });
+
   it("dispatches to a registered command with parsed args", async () => {
     const registry = new CommandRegistry();
     const context = createContext();

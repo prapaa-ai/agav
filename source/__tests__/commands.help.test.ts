@@ -133,6 +133,19 @@ describe("commands/help", () => {
     });
   });
 
+  it("suggests the closest registered command for an unknown query", async () => {
+    const helpCommand = createHelpCommand(() => [
+      { name: "model", description: "Switch models", execute: vi.fn() },
+    ]);
+
+    const result = await helpCommand.execute("modle", context);
+
+    expect(result).toEqual({
+      type: "message",
+      text: "Unknown command: /modle. Did you mean /model?",
+    });
+  });
+
   it("resolves virtual ps command when absent from the supplied registry", async () => {
     const helpCommand = createHelpCommand(() => []);
 

@@ -1,5 +1,6 @@
 import type { SlashCommand, CommandResult, CommandContext } from "./types.js"
 import { createHelpCommand } from "./help.js"
+import { findClosest } from "../utils/suggestions.js"
 import { clearCommand, newCommand } from "./clear.js"
 import { nameCommand } from "./name.js"
 import { modelCommand } from "./model.js"
@@ -128,9 +129,10 @@ export class CommandRegistry {
 
     const command = this.commands.get(name)
     if (!command) {
+      const suggestion = findClosest(name, this.commands.keys())
       return {
         type: "message",
-        text: `Unknown command: /${name}. Type /help for available commands.`,
+        text: `Unknown command: /${name}${suggestion ? `. Did you mean /${suggestion}?` : "."} Type /help for available commands.`,
       }
     }
 
