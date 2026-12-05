@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StreamEvent } from "../providers/types.js";
 
 const chat = vi.fn();
@@ -154,6 +154,40 @@ describe("OllamaProvider context window", () => {
     replay([done]);
     await collect();
     expect(chat.mock.calls[0]?.[0].options.num_ctx).toBe(32_768);
+  });
+
+  describe("AGAV_OLLAMA_NUM_CTX", () => {
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it("uses a positive integer override as the cap for reporting and requests", async () => {
+      vi.stubEnv("AGAV_OLLAMA_NUM_CTX", "65536");
+      const provider = new OllamaProvider("http://localhost:11434");
+      expect(await provider.getContextWindow("llama3.2:1b")).toBe(65_536);
+      replay([done]);
+      await collect();
+      expect(chat.mock.calls[0]?.[0].options.num_ctx).toBe(65_536);
+    });
+
+    it("keeps a smaller trained length under a larger override", async () => {
+      vi.stubEnv("AGAV_OLLAMA_NUM_CTX", "65536");
+      show.mockResolvedValue({ model_info: { "llama.context_length": 8_192 } });
+      const provider = new OllamaProvider("http://localhost:11434");
+      expect(await provider.getContextWindow("llama2")).toBe(8_192);
+    });
+
+    it.each(["", "0", "-1", "1.5", "Infinity", "NaN", "abc", "9007199254740993"])(
+      "ignores %j and falls back to the default cap",
+      async (value) => {
+        vi.stubEnv("AGAV_OLLAMA_NUM_CTX", value);
+        const provider = new OllamaProvider("http://localhost:11434");
+        expect(await provider.getContextWindow("llama3.2:1b")).toBe(32_768);
+        replay([done]);
+        await collect();
+        expect(chat.mock.calls[0]?.[0].options.num_ctx).toBe(32_768);
+      },
+    );
   });
 });
 

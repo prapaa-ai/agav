@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -340,5 +340,86 @@ describe("real pipe-mode trajectory export", () => {
     expect(provider.stream).toHaveBeenCalledTimes(1);
     expect(stderr()).toMatch(/trajectory/i);
     expect(stderr()).toMatch(/(?:EISDIR|directory|illegal operation)/i);
+  });
+
+  it("exports OpenAI tool-calling JSONL with --export-jsonl including full reasoning traces", async () => {
+    const jsonlPath = join(directory, "sft.jsonl");
+    provider = providerFor([
+      [
+        { type: "thinking_delta", text: "Let me read the fixture first." },
+        { type: "tool_call_start", toolCallId: "trajectory-read-1", toolName: "read_file" },
+        { type: "tool_call_delta", toolCallId: "trajectory-read-1", argsJson: '{"path":"fixture.txt"}' },
+        { type: "tool_call_end", toolCallId: "trajectory-read-1" },
+        { type: "message_end", stopReason: "tool_calls" },
+      ],
+      [
+        { type: "thinking_delta", text: "The fixture says hello." },
+        ...text("All done."),
+      ],
+    ]);
+
+    expect(await runPipeMode("Inspect the fixture", config, provider, { stdinContent: "", exportJsonlPath: jsonlPath })).toBe(0);
+    const lines = (await readFile(jsonlPath, "utf-8")).trim().split("\n");
+    expect(lines).toHaveLength(1);
+    const row = JSON.parse(lines[0]!);
+    expect(row.messages[0]).toEqual({ role: "system", content: "test" });
+    expect(row.messages[1]).toEqual({ role: "user", content: "Inspect the fixture" });
+    expect(row.messages[2]).toEqual({
+      role: "assistant",
+      reasoning_content: "Let me read the fixture first.",
+      content: null,
+      tool_calls: [{ id: "trajectory-read-1", type: "function", function: { name: "read_file", arguments: '{"path":"fixture.txt"}' } }],
+    });
+    expect(row.messages[3]).toEqual({
+      role: "tool",
+      tool_call_id: "trajectory-read-1",
+      name: "read_file",
+      content: "trajectory fixture contents",
+    });
+    expect(row.messages[4]).toEqual({
+      role: "assistant",
+      reasoning_content: "The fixture says hello.",
+      content: "All done.",
+    });
+    expect(row.tools).toEqual([{
+      type: "function",
+      function: {
+        name: "read_file",
+        description: "Read a trajectory fixture",
+        parameters: { type: "object" },
+      },
+    }]);
+    expect(stderr()).not.toMatch(/No reasoning traces/);
+  });
+
+  it("warns on stderr when the --export-jsonl record has no reasoning traces", async () => {
+    const jsonlPath = join(directory, "plain.jsonl");
+    provider = providerFor([text("All done.")]);
+
+    expect(await runPipeMode("Inspect the fixture", config, provider, { stdinContent: "", exportJsonlPath: jsonlPath })).toBe(0);
+    expect(JSON.parse((await readFile(jsonlPath, "utf-8")).trim()).messages.at(-1)).toEqual({ role: "assistant", content: "All done." });
+    expect(stderr()).toContain("Warning: No reasoning traces: reasoning_content is missing from the only assistant turn.");
+  });
+
+  it("writes strict OpenAI JSONL only when a trainable target exists", async () => {
+    const path = join(directory, "upload.jsonl");
+    provider.stream.mockImplementationOnce(() => (async function* () {
+      yield { type: "thinking_delta", text: "private reasoning" } as StreamEvent;
+      yield* text("Answer");
+    })());
+    await invoke(["run", "Question", "--export-openai", path]);
+    expect(process.exit).toHaveBeenLastCalledWith(0);
+    expect(JSON.parse(await readFile(path, "utf8")).messages.at(-1)).toEqual({ role: "assistant", content: "Answer" });
+    await writeFile(path, "existing dataset");
+    const failed = providerFor([new Error("failed before assistant output")]);
+    expect(await runPipeMode("Question", config, failed, { stdinContent: "", exportJsonlPath: path })).toBe(1);
+    expect(await readFile(path, "utf8")).toBe("existing dataset");
+    expect(stderr()).toContain("No trainable assistant turn");
+  });
+
+  it("rejects --export-jsonl outside run/print mode", async () => {
+    await invoke(["--export-jsonl", join(directory, "bad.jsonl")]);
+    expect(process.exit).toHaveBeenCalledWith(1);
+    expect(stderr()).toMatch(/--export-jsonl/);
   });
 });
