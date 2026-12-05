@@ -495,6 +495,12 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     void Promise.resolve(cancellation).then(settleWorkflow).then(() => exitInk());
   }, [cancel, exitInk, updateQueue, voice.cancel, settleWorkflow]);
 
+  /** Whether the Press Ctrl+C again to exit notice is showing: armed by the first
+   * Ctrl+C with an unsent draft (which prompt history never keeps), cleared by a
+   * second Ctrl+C within the guard window, by any other key, or on exit. */
+  const [exitNotice, setExitNotice] = useState(false);
+  const exitGuardRef = useRef(0);
+
   React.useLayoutEffect(() => {
     if (shutdownRef) shutdownRef.current = async () => {
       if (!detachedSessionRef?.current) await cancel();
@@ -1009,6 +1015,11 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
   /** Reserve a few global shortcuts for cancellation and tool/subagent inspection. */
   useInput((rawChar, rawKey) => {
     if (workflowsTUI) return; // The full-screen workflow view owns the keyboard.
+    // Any key other than Ctrl+C dismisses the Press Ctrl+C again to exit notice.
+    if (exitGuardRef.current !== 0 && !(rawKey.ctrl && rawChar === "c")) {
+      exitGuardRef.current = 0;
+      setExitNotice(false);
+    }
     // Resolve before confirmation/queue guards: detaching must never answer consent.
     const normalized = normalizeKeyEvent(rawChar, rawKey);
     const detachMatch = detachResolverRef.current.feed(normalized.input, normalized.key);
@@ -1101,9 +1112,21 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
       return;
     }
     // Ink no longer exits on Ctrl+C (main passes exitOnCtrlC: false so workflows can settle),
-    // so an idle Ctrl+C must take the same clean exit path explicitly.
+    // so an idle Ctrl+C must take the same clean exit path explicitly. An unsent draft is
+    // not saved to prompt history, so with text in the composer the first Ctrl+C keeps the
+    // draft and asks for a second press within five seconds; any other key dismisses the
+    // notice, and Ctrl+C with an empty composer exits immediately as before.
     if (rawKey.ctrl && rawChar === "c") {
-      exit();
+      const draft = readPromptRef.current?.() ?? input;
+      const armed = exitGuardRef.current > 0 && Date.now() - exitGuardRef.current < 5000;
+      if (draft.length === 0 || armed) {
+        exitGuardRef.current = 0;
+        setExitNotice(false);
+        exit();
+        return;
+      }
+      exitGuardRef.current = Date.now();
+      setExitNotice(true);
       return;
     }
     if (focusedSubagentId && isLoading && !pendingConfirmation && key.tab) {
@@ -2182,6 +2205,9 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
           phase={voice.phase} level={voice.level} elapsedSeconds={voice.elapsedSeconds}
           columns={stdout.columns || 80} onStop={stopVoiceForEditing} onCancel={cancelVoice}
         />}
+        {exitNotice && <Box marginTop={1}>
+          <Text color="yellow">Press Ctrl+C again to exit</Text>
+        </Box>}
         {!voice.phase && voiceFeedback && <Box flexDirection="column" marginTop={1}>
           <Text color={voiceFeedback === "error" ? "red" : undefined}>
             {voiceFeedback === "ready" ? "Voice draft ready · Review and edit before sending" :
