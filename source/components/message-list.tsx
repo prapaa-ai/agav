@@ -141,10 +141,12 @@ const UserMessage = React.memo(function UserMessage({ message, columns, onOpenRe
   );
 });
 
-/** Renders a compact preview of diff output. */
-const DiffView = React.memo(function DiffView({ diffLines }: { diffLines: DiffLine[] }) {
+/** How many of the most recent tool results the tool detail panel shows. */
+export const TOOL_DETAIL_RECENT_COUNT = 5;
+
+/** Renders a diff. The transcript caps it to a preview; the detail panel passes no cap. */
+export const DiffView = React.memo(function DiffView({ diffLines, maxLines = 40, expandKey }: { diffLines: DiffLine[]; maxLines?: number; expandKey?: string }) {
   const theme = getTheme();
-  const maxLines = 40;
   const truncated = diffLines.length > maxLines;
   const visible = truncated ? diffLines.slice(0, maxLines) : diffLines;
 
@@ -188,14 +190,14 @@ const DiffView = React.memo(function DiffView({ diffLines }: { diffLines: DiffLi
         );
       })}
       {truncated && (
-        <Text dimColor>{"     ... "}{diffLines.length - maxLines} more lines</Text>
+        <Text dimColor>{"     ... "}{diffLines.length - maxLines} more lines{expandKey ? ` · ${expandKey} to view all` : ""}</Text>
       )}
     </Box>
   );
 });
 
 /** Renders a single summarized tool result entry. */
-const ToolResultLine = React.memo(function ToolResultLine({ message }: { message: DisplayMessage }) {
+const ToolResultLine = React.memo(function ToolResultLine({ message, diffExpandKey }: { message: DisplayMessage; diffExpandKey?: string }) {
   const label = message.toolDisplayName ?? (message.toolName ? getToolLabel(message.toolName) : "Tool");
   const mcpServer = message.toolName ? getMcpServerName(message.toolName) : undefined;
   const summary = message.toolName && message.toolInput ? getToolSummary(message.toolName, message.toolInput) : "";
@@ -242,7 +244,7 @@ const ToolResultLine = React.memo(function ToolResultLine({ message }: { message
           {summary ? <Text dimColor> {summary}</Text> : null}
           <Text dimColor> {displayContent}</Text>
         </Text>
-        <DiffView diffLines={message.diffLines} />
+        <DiffView diffLines={message.diffLines} expandKey={diffExpandKey} />
       </Box>
     );
   }
@@ -278,7 +280,7 @@ const ToolResultLine = React.memo(function ToolResultLine({ message }: { message
 });
 
 /** Renders the appropriate terminal bubble for a message role. */
-const MessageBubble = React.memo(function MessageBubble({ message, prevMessage, toolDetailKey, columns, onOpenRef }: { message: DisplayMessage; prevMessage?: DisplayMessage; toolDetailKey: string; columns: number; onOpenRef?: (ref: OpenRef) => void }) {
+const MessageBubble = React.memo(function MessageBubble({ message, prevMessage, toolDetailKey, diffExpandKey, columns, onOpenRef }: { message: DisplayMessage; prevMessage?: DisplayMessage; toolDetailKey: string; diffExpandKey?: string; columns: number; onOpenRef?: (ref: OpenRef) => void }) {
   if (message.role === "banner") {
     // Windows fonts may lack Braille: area-resample its 24×20 mask to 16×14
     // at 30% coverage, then pack pixel pairs into half/full blocks (16×7).
@@ -332,7 +334,7 @@ const MessageBubble = React.memo(function MessageBubble({ message, prevMessage, 
   }
 
   if (message.role === "tool") {
-    return <ToolResultLine message={message} />;
+    return <ToolResultLine message={message} diffExpandKey={diffExpandKey} />;
   }
 
   if (message.role === "assistant") {
@@ -392,10 +394,15 @@ const MessageBubble = React.memo(function MessageBubble({ message, prevMessage, 
  * plan, a detail panel — slid around inside bands of their own.
  */
 const MessageList = React.memo(function MessageList({ messages, toolDetailKey, columns, onOpenRef, renderPlan }: Props) {
+  // Only tool results the detail panel lists get the "view all" hint on their diff.
+  const panelToolIds = React.useMemo(
+    () => new Set(messages.filter((m) => m.role === "tool").slice(-TOOL_DETAIL_RECENT_COUNT).map((m) => m.id)),
+    [messages],
+  );
   return (
     <Box flexDirection="column" flexShrink={0}>
       {messages.map((message, index) => (
-        message.plan ? <React.Fragment key={message.id}>{renderPlan?.(message.plan)}</React.Fragment> : <MessageBubble key={message.id} message={message} prevMessage={index > 0 ? messages[index - 1] : undefined} toolDetailKey={toolDetailKey} columns={columns} onOpenRef={onOpenRef} />
+        message.plan ? <React.Fragment key={message.id}>{renderPlan?.(message.plan)}</React.Fragment> : <MessageBubble key={message.id} message={message} prevMessage={index > 0 ? messages[index - 1] : undefined} toolDetailKey={toolDetailKey} diffExpandKey={panelToolIds.has(message.id) ? toolDetailKey : undefined} columns={columns} onOpenRef={onOpenRef} />
       ))}
     </Box>
   );
