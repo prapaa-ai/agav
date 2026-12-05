@@ -1,4 +1,5 @@
-import type { Message, ContentBlock, InvocationReason } from "../providers/types.js";
+import { isDeepStrictEqual } from "node:util";
+import type { Message, ContentBlock, InvocationReason, ToolSchema } from "../providers/types.js";
 import { COMPACTION_PLACEHOLDER_PREFIX } from "./internal-prompts.js";
 import type { PromptSegment } from "../utils/usage-attribution.js";
 import {
@@ -8,11 +9,27 @@ import {
   getContextLimits,
 } from "../utils/tokens.js";
 
+/** Only the prefix that can no longer be reconstructed from retained messages.
+ * The common suffix (usually all messages) is stored just once, in `messages`. */
+export interface TranscriptState {
+  transcriptPrefix?: Message[];
+  transcriptTailStart?: number;
+  transcriptComplete?: boolean;
+}
+
+export interface SessionExportContext extends TranscriptState {
+  systemPrompt?: string;
+  tools?: ToolSchema[];
+}
+
 export class ConversationState {
   private messages: Message[] = [];
   private thinkingPrefix?: string;
   private transcript?: Message[];
   private transcriptCopies = new WeakMap<Message, Message>();
+
+  private complete = true;
+  private diverged = false;
 
   constructor(recordTranscript = false) {
     if (recordTranscript) this.transcript = [];
@@ -35,10 +52,39 @@ export class ConversationState {
     return structuredClone(this.transcript ?? this.messages);
   }
 
+  /** False if a restore (or an unrecorded context rewrite) lost originals. */
+  get isTranscriptComplete(): boolean { return this.complete; }
+
+  private markContextRewrite(): void {
+    this.diverged = true;
+    if (!this.transcript) this.complete = false;
+  }
+
+  getTranscriptState(): TranscriptState {
+    const state: TranscriptState = { transcriptComplete: this.complete };
+    if (!this.diverged || !this.transcript) return state;
+    let retained = this.messages.length, original = this.transcript.length;
+    while (retained && original && isDeepStrictEqual(this.messages[retained - 1], this.transcript[original - 1])) {
+      retained--; original--;
+    }
+    if (retained || original) {
+      // The store snapshots these immutable originals; never include the retained tail twice.
+      state.transcriptPrefix = this.transcript.slice(0, original);
+      state.transcriptTailStart = retained;
+    }
+    return state;
+  }
+
+  getExportContext(): SessionExportContext {
+    return { ...this.getTranscriptState(), systemPrompt: this.systemPrompt, tools: this.getTools() };
+  }
+
   // Effective prompt from the main loop, including stable per-turn context.
   private systemPrompt?: string;
   // Component spans of `systemPrompt` for `/usage`; always replaced with it.
   private systemPromptSegments?: PromptSegment[];
+  // Effective tool schemas last sent to the provider (for SFT/distillation export).
+  private tools?: ToolSchema[];
 
   setSystemPrompt(prompt: string, segments?: PromptSegment[]): void {
     this.systemPrompt = prompt;
@@ -51,6 +97,14 @@ export class ConversationState {
 
   getSystemPromptSegments(): PromptSegment[] | undefined {
     return this.systemPromptSegments;
+  }
+
+  setTools(tools: ToolSchema[]): void {
+    this.tools = structuredClone(tools);
+  }
+
+  getTools(): ToolSchema[] | undefined {
+    return this.tools ? structuredClone(this.tools) : undefined;
   }
 
   private model = "";
@@ -150,7 +204,12 @@ export class ConversationState {
     const last = this.messages[this.messages.length - 1];
     if (!last || last.role !== "user") return;
     last.content.push({ type: "text", text });
-    this.transcriptCopies.get(last)?.content.push({ type: "text", text });
+    const copy = this.transcriptCopies.get(last);
+    if (copy && this.transcript) {
+      const replacement = { ...copy, content: [...copy.content, { type: "text" as const, text }] };
+      this.transcript[this.transcript.lastIndexOf(copy)] = replacement;
+      this.transcriptCopies.set(last, replacement);
+    }
     this.invalidateTokenCache();
   }
 
@@ -204,8 +263,11 @@ export class ConversationState {
     this.invalidateTokenCache();
   }
 
-  addAssistantMessage(content: ContentBlock[]): void {
-    this.appendMessage({ role: "assistant", content,
+  addAssistantMessage(content: ContentBlock[], reasoning?: string): void {
+    this.appendMessage({
+      role: "assistant",
+      content,
+      ...(reasoning ? { reasoning } : {}),
       ...(this.thinkingPrefix && content.some(block => block.type === "thinking" || block.type === "redacted_thinking")
         ? { thinkingPrefix: this.thinkingPrefix } : {}),
     });
@@ -225,10 +287,14 @@ export class ConversationState {
     this.thinkingPrefix = undefined;
     this.systemPrompt = undefined;
     this.systemPromptSegments = undefined;
+    this.tools = undefined;
     this.messages = [];
     if (this.transcript) this.transcript = [];
     this.transcriptCopies = new WeakMap();
     this._compacted = false;
+    this._lastCompactionSummary = "";
+    this.complete = true;
+    this.diverged = false;
     this.invalidateTokenCache();
   }
 
@@ -255,18 +321,44 @@ export class ConversationState {
     return this._lastCompactionSummary;
   }
 
-  setMessages(messages: Message[], compacted?: boolean): void {
+  setMessages(messages: Message[], compacted = false, context?: SessionExportContext): void {
     this.thinkingPrefix = undefined;
-    this.systemPrompt = undefined;
+    this.systemPrompt = context?.systemPrompt;
     this.systemPromptSegments = undefined;
+    this.tools = context?.tools && structuredClone(context.tools);
     this.messages = this.sanitizeMessages([...messages]);
+    this._lastCompactionSummary = "";
+    this._compacted = compacted;
+    // Preserve even entries that are not valid *provider* messages (e.g. a
+    // reasoning-only response) when loading a recorded transcript.
+    const sanitized = this.messages.length !== messages.length || this.messages.some((message, i) => message !== messages[i]);
+    const recorded = context?.transcriptComplete !== undefined;
+    this.diverged = context?.transcriptPrefix !== undefined || (recorded && sanitized);
+    const missingPrefix = context?.transcriptTailStart !== undefined && context.transcriptPrefix === undefined;
+    this.complete = !missingPrefix && (context?.transcriptComplete ?? !compacted);
     if (this.transcript) {
-      this.transcript = [];
       this.transcriptCopies = new WeakMap();
-      for (const message of this.messages) this.recordMessage(message);
-    }
-    if (compacted !== undefined) this._compacted = compacted;
+      if (context?.transcriptPrefix !== undefined) {
+        this.transcript = structuredClone(context.transcriptPrefix);
+        // The tail is an exact shared suffix, not a guess based on lengths.
+        for (const message of messages.slice(context.transcriptTailStart)) this.recordMessage(message);
+      } else {
+        this.transcript = [];
+        for (const message of recorded ? messages : this.messages) this.recordMessage(message);
+      }
+    } else if (this.diverged) this.complete = false;
     this.invalidateTokenCache();
+  }
+
+  private linkRetainedCopies(): void {
+    if (!this.transcript) return;
+    let index = this.transcript.length - 1;
+    for (let i = this.messages.length - 1; i >= 0 && index >= 0; i--) {
+      const message = this.messages[i]!;
+      // Only the trailing user message and pending tool calls can be edited.
+      if (!isDeepStrictEqual(message, this.transcript[index])) break;
+      this.transcriptCopies.set(message, this.transcript[index--]!);
+    }
   }
 
   private sanitizeMessages(messages: Message[]): Message[] {
@@ -344,6 +436,7 @@ export class ConversationState {
     const invalid = this.messages.some(message => message.content.some(block =>
       block.type === "thinking" || block.type === "redacted_thinking") && message.thinkingPrefix !== prefix);
     if (invalid) {
+      this.markContextRewrite();
       const active = this.activeToolRoundStart();
       // Removing stale thinking alone from an active tool round is invalid too.
       // Restart that round as historical text, keeping results without asking
@@ -363,13 +456,14 @@ export class ConversationState {
         this.messages.push({ role: "user", internal: true, content: [{ type: "text", text:
           "[Request prefix changed. The previous tool round is now historical context, not pending tool calls. Continue using the recorded results; do not repeat completed actions.]" }] });
       }
+      this.linkRetainedCopies();
       this.invalidateTokenCache();
     }
     this.thinkingPrefix = prefix;
   }
 
-  private trimToolResults(targetTokens: number, preserveRecent: number): number {
-    let freed = 0;
+  private trimToolResults(targetTokens: number, preserveRecent: number): void {
+    let trimmed = false;
     const trimBoundary = Math.max(0, this.messages.length - preserveRecent);
     let currentTokens = this.tokenCount; // read once, cached
 
@@ -383,19 +477,20 @@ export class ConversationState {
           block.toolResult = block.toolResult.slice(0, 200) + "\n...(trimmed)";
           block.toolResultContent = undefined;
           const delta = before - estimateTokens(block.toolResult);
-          freed += delta;
+          trimmed = true;
           currentTokens -= delta;
         }
       }
 
       if (currentTokens <= targetTokens) break;
     }
-    if (freed > 0) {
+    if (trimmed) {
+      this.markContextRewrite();
       // Even trim-only compaction changes the prefix of later thinking blocks.
       this.messages = this.withoutThinking(this.messages);
+      this.linkRetainedCopies();
       this.invalidateTokenCache();
     }
-    return freed;
   }
 
   async compactIfNeeded(
@@ -479,6 +574,8 @@ export class ConversationState {
     };
 
     this.messages = this.sanitizeMessages([summary, ...this.withoutThinking(this.messages.slice(keepFrom))]);
+    this.markContextRewrite();
+    this.linkRetainedCopies();
     this._compacted = true;
     this._lastCompactionSummary = summaryText;
     this.invalidateTokenCache();

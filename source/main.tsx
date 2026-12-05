@@ -19,6 +19,7 @@ import { loadTheme } from "./config/theme.js";
 import { ConversationState } from "./agent/conversation.js";
 import { runAgentLoop } from "./agent/loop.js";
 import { writeAgavTrajectory, type AgavRunUsage } from "./utils/trajectory.js";
+import { buildOpenAISftRecord, describeMissingReasoning, formatOpenAISftJsonl, writeSftJsonlFile } from "./utils/sft-export.js";
 import { NO_EDITS_PROMPT, schemaRetryPrompt } from "./agent/internal-prompts.js";
 import { createToolRegistry } from "./tools/registry-factory.js";
 import { getToolLabel } from "./utils/tool-labels.js";
@@ -50,7 +51,7 @@ const KNOWN_FLAGS = [
   "--help", "-h", "--version", "-v", "--provider", "-p", "--model", "-m",
   "--effort", "--auto-accept", "-y", "--stream", "--output-schema", "--deny-writes",
   "--resume", "-r", "--ollama-host", "--ollama-port", "--ollama-endpoint",
-  "--cwd", "--ollama-api-key", "--print", "-P", "--permission", "--openai-api", "--max-turns", "--trajectory",
+  "--cwd", "--ollama-api-key", "--print", "-P", "--permission", "--openai-api", "--max-turns", "--trajectory", "--export-jsonl", "--export-openai",
   "--name", "--search","--provider-idle-timeout","--sandbox-required",
   "--sandbox-allow-network","--sandbox-no-network","--revoke-windows-sandbox","--config", "-c"
 ];
@@ -256,6 +257,20 @@ export function parseArgs(argv: string[]) {
         process.exit(1);
       }
       flags.trajectoryPath = path;
+    } else if (/^--export-(?:jsonl|openai)(?:=|$)/.test(arg)) {
+      const flag = arg.split("=", 1)[0]!;
+      const path = arg === flag ? argv[++i] : arg.slice(flag.length + 1);
+      if (!path?.trim() || (arg === flag && path.startsWith("-"))) {
+        process.stderr.write(`Error: ${flag} requires a non-empty file path.\n`);
+        process.exit(1);
+      }
+      const format = flag === "--export-openai" ? "openai" : "distillation";
+      if (flags.exportFormat && flags.exportFormat !== format) {
+        process.stderr.write("Error: Choose --export-jsonl or --export-openai, not both.\n");
+        process.exit(1);
+      }
+      flags.exportFormat = format;
+      flags.exportJsonlPath = path;
     } else if (arg === "--cwd") {
       const nextArg = argv[i + 1];
       if (!nextArg || nextArg.startsWith("-")) {
@@ -395,6 +410,11 @@ export function parseArgs(argv: string[]) {
     process.exit(1);
   }
 
+  if (flags.exportJsonlPath && !flags.run && !flags.print && !flags.help && !flags.version) {
+    process.stderr.write("Error: --export-jsonl and --export-openai are only supported with run or --print (-P).\n");
+    process.exit(1);
+  }
+
   if (flags.name !== undefined && (flags.run || flags.print)) {
     process.stderr.write("Error: --name is only supported for interactive sessions.\n");
     process.exit(1);
@@ -459,7 +479,7 @@ export async function runPipeMode(
   prompt: string,
   config: AgavConfig,
   provider: LLMProvider,
-  options: { trajectoryPath?: string; stream?: boolean; outputSchema?: OutputSchema; stdinContent?: string; includeDynamicContext?: boolean; permissionOverride?: import("./config/config.js").PermissionMode; allowedToolsOverride?: string[]; } = {},
+  options: { trajectoryPath?: string; exportJsonlPath?: string; exportFormat?: import("./utils/sft-export.js").SftExportFormat; stream?: boolean; outputSchema?: OutputSchema; stdinContent?: string; includeDynamicContext?: boolean; permissionOverride?: import("./config/config.js").PermissionMode; allowedToolsOverride?: string[]; } = {},
 ): Promise<number> {
   const startedAt = new Date().toISOString();
   const usage: AgavRunUsage = { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 };
@@ -490,7 +510,7 @@ export async function runPipeMode(
   // Headless execution has no session plan creation or plan context injection.
   // Do not advertise an updater that cannot work (or mutate another session's plan).
   toolRegistry.unregister("update_plan");
-  const conversation = new ConversationState(!!options.trajectoryPath);
+  const conversation = new ConversationState(!!(options.trajectoryPath || options.exportJsonlPath));
   conversation.setModel(config.model);
   conversation.addUserMessage(fullPrompt, expansion.contentBlocks, undefined, prompt);
 
@@ -655,7 +675,7 @@ export async function runPipeMode(
   try {
     exitCode = await execute();
   } catch (error) {
-    if (!options.trajectoryPath) throw error;
+    if (!options.trajectoryPath && !options.exportJsonlPath) throw error;
     process.stderr.write(`Error: ${error instanceof Error ? error.message : String(error)}\n`);
     exitCode = 1;
   }
@@ -671,6 +691,26 @@ export async function runPipeMode(
       });
     } catch (error) {
       process.stderr.write(`Error: Failed to write trajectory: ${error instanceof Error ? error.message : String(error)}\n`);
+      exitCode = 1;
+    }
+  }
+  if (options.exportJsonlPath) {
+    try {
+      const { record, reasoning } = buildOpenAISftRecord(conversation.getTranscript(), {
+        format: options.exportFormat,
+        systemPrompt: conversation.getSystemPrompt(),
+        tools: conversation.getTools(),
+      });
+      if (record) {
+        await writeSftJsonlFile(options.exportJsonlPath, formatOpenAISftJsonl([record]));
+        const reasoningWarning = options.exportFormat !== "openai" && describeMissingReasoning(reasoning);
+        if (reasoningWarning) process.stderr.write(`Warning: ${reasoningWarning}\n`);
+      } else {
+        process.stderr.write("No trainable assistant turn; JSONL output was not written.\n");
+        exitCode = 1;
+      }
+    } catch (error) {
+      process.stderr.write(`Error: Failed to write JSONL export: ${error instanceof Error ? error.message : String(error)}\n`);
       exitCode = 1;
     }
   }
@@ -731,8 +771,9 @@ export async function main() {
     $ agav agents [command]        Manage service agents
     $ agav skills [command]        Manage skills
     $ agav sessions show <id-or-prefix> [--json]  Show saved session metadata
+    $ agav sessions export <id|--all> [-o path] [--sanitize] [--format jsonl|openai]  Export training JSONL
     $ agav sessions delete <id>    Delete a saved session (alias: rm)
-    $ agav mcp list                List configured MCP servers without connecting
+    $ agav mcp list [--json]       List configured MCP servers without connecting
     $ agav mcp auth <name>         Sign in to an OAuth-protected MCP server
     $ agav mcp logout <name>       Remove cached MCP OAuth credentials
     $ agav workflows help          Background JSON/YAML tool/approval/job workflows (opt-in)
@@ -774,6 +815,8 @@ export async function main() {
     --help, -h           Show this help
     --version, -v        Show version
     --trajectory <path> Export run/print transcript, token usage, and timing as JSON
+    --export-jsonl <path> Export distillation JSONL with available reasoning
+    --export-openai <path> Export strict OpenAI supervised fine-tuning JSONL without reasoning
     --max-turns <number> Cap agent-loop model requests per prompt (interactive, print, and run)
                          Shared allowance for subagents, native agents, and skills;
                          continuations and retries retain it, new prompts reset it.
@@ -1117,7 +1160,7 @@ export async function main() {
   let resumeSessionName: string | undefined;
   let resumeRuntime: import("./config/history.js").SessionRecord["runtime"];
   let resumePermissionMode: import("./config/config.js").PermissionMode | undefined;
-  let resumeSelection: Pick<import("./config/history.js").SessionRecord, "provider" | "model"> | undefined;
+  let resumeSelection: import("./config/history.js").SessionRecord | undefined;
 
   if (flags.resume) {
     const { listResumableSessions, loadResumableSession } = await import("./sessions/history.js");
@@ -1289,6 +1332,8 @@ export async function main() {
       stream: flags.stream === true,
       outputSchema,
       trajectoryPath: flags.trajectoryPath,
+      exportJsonlPath: flags.exportJsonlPath,
+      exportFormat: flags.exportFormat,
     });
     process.exit(exitCode);
   }
@@ -1299,6 +1344,8 @@ export async function main() {
       stream: true,
       includeDynamicContext: true,
       trajectoryPath: flags.trajectoryPath,
+      exportJsonlPath: flags.exportJsonlPath,
+      exportFormat: flags.exportFormat,
     };
 
     // Parse permission from --permission flag or AGAV_PERMISSION env var
@@ -1434,7 +1481,7 @@ export async function main() {
     // Never block startup on changelog/launch-state failures.
   }
 
-  const instance = render(<App config={config} keybindings={keybindings} resumeMessages={resumeMessages} resumeSessionId={resumeSessionId} resumeTokenUsage={resumeTokenUsage} resumeUsageAttribution={resumeUsageAttribution} resumeCompacted={resumeCompacted} resumeSessionName={initialSessionName} resumePermissionMode={resumePermissionMode} resumeRuntime={resumeRuntime} repoBranch={gitContext?.branch} enhancedKeyboard={enhancedKeyboard} showChangelogOnLaunch={showChangelogOnLaunch} startupWarning={startupWarning} shutdownRef={shutdownRef} detachedSessionRef={detachedSessionRef} />, {
+  const instance = render(<App config={config} keybindings={keybindings} resumeMessages={resumeMessages} resumeExportContext={resumeSelection} resumeSessionId={resumeSessionId} resumeTokenUsage={resumeTokenUsage} resumeUsageAttribution={resumeUsageAttribution} resumeCompacted={resumeCompacted} resumeSessionName={initialSessionName} resumePermissionMode={resumePermissionMode} resumeRuntime={resumeRuntime} repoBranch={gitContext?.branch} enhancedKeyboard={enhancedKeyboard} showChangelogOnLaunch={showChangelogOnLaunch} startupWarning={startupWarning} shutdownRef={shutdownRef} detachedSessionRef={detachedSessionRef} />, {
     // App owns Ctrl+C so foreground workflows can abort and checkpoint before exit.
     exitOnCtrlC: false,
     // Alt-screen keeps the UI self-contained (no scrollback pollution, no
