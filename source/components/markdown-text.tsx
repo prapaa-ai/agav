@@ -464,6 +464,20 @@ function getMarked(): Marked {
       },
     },
   });
+  // marked emits a `checkbox` token at the start of every task item, and
+  // marked-terminal's `listitem` prepends a checkbox of its own for items
+  // flagged `task`, so each item showed its marker twice. Clear the flag so
+  // only the token is drawn, and draw it as a glyph that tells done from open.
+  instance.use({
+    walkTokens(token: any) {
+      if (token.type === "list_item" && token.task) token.task = false;
+    },
+    renderer: {
+      checkbox({ checked }: { checked: boolean }) {
+        return checked ? "[✓] " : "[ ] ";
+      },
+    },
+  });
   cachedWidth = width;
   cachedMarked = instance;
   return instance;
