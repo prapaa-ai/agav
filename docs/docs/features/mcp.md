@@ -191,6 +191,8 @@ If one server fails to start, Agav continues without it. Run `/debug` to see con
 
 To see which servers are configured without connecting to any of them, run `agav mcp list`. It prints each server name in name order with `local` or `remote`, or `No MCP servers configured.`, and never starts a subprocess, opens a connection or begins OAuth. It does not print URLs, commands, environment values or headers.
 
+For scripts, `agav mcp list --json` prints the same servers in the same order as one JSON array of `{"name": ..., "kind": "local" | "remote"}` objects, or `[]` when none are configured.
+
 ## Live refresh
 
 When a connected server sends `notifications/tools/list_changed`, `notifications/resources/list_changed`, or `notifications/prompts/list_changed`, Agav re-fetches the corresponding catalog from that server and updates the session immediately — no restart needed. This only applies to changes the server advertises at runtime; edits to `config.json` itself still require a restart.

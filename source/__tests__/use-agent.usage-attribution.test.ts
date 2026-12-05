@@ -66,8 +66,8 @@ describe("useAgent usage attribution", () => {
       expect(attribution.components.basePrompt).toBe(estimateTokens("You are Agav.\n\n"));
       expect(attribution.components.conversation).toBeGreaterThan(0);
       expect(attribution.partial).toBeUndefined();
-      // Saved beside the totals, as the last argument.
-      expect(vi.mocked(saveSession).mock.calls.at(-1)!.at(-1)).toEqual(attribution);
+      // Saved beside the totals, at the usageAttribution parameter slot.
+      expect(vi.mocked(saveSession).mock.calls.at(-1)![10]).toEqual(attribution);
 
       ui.agent().clearMessages();
       expect(ui.agent().getUsageAttribution()).toBeUndefined();

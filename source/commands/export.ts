@@ -7,18 +7,23 @@ import { loadSession } from "../config/history.js";
 import { stripTerminalLinks } from "../utils/hyperlink.js";
 import { isInternalUserMessage } from "../agent/internal-prompts.js";
 import { createExportRedactor } from "../utils/export-redaction.js";
+import { buildOpenAISftRecord, describeMissingReasoning, formatOpenAISftJsonl } from "../utils/sft-export.js";
 
-const USAGE = "Usage: /export [json|--full] [sanitize|--sanitize] [--branch-only]\n\n"
+const USAGE = "Usage: /export [json|jsonl|openai|--full] [sanitize|--sanitize] [--branch-only]\n\n"
   + "  /export                 Markdown preview (existing format)\n"
   + "  /export --full          Markdown with complete retained tool text\n"
   + "  /export json            Structured retained conversation\n"
+  + "  /export jsonl           Distillation JSONL with reasoning_content when recorded\n"
+  + "  /export openai          Strict OpenAI SFT JSONL without reasoning_content\n"
   + "  /export sanitize        Markdown with best-effort redaction\n"
   + "  /export json sanitize   JSON with best-effort redaction\n"
+  + "  /export jsonl sanitize  Distillation JSONL with best-effort redaction\n"
+  + "  /export openai sanitize Strict OpenAI SFT JSONL with best-effort redaction\n"
   + "  /export --branch-only   Only messages added to the active branch\n\n"
   + "Saves a timestamped file in the working directory. Options may appear in either order.\n"
-  + "JSON preserves retained tool data; Markdown previews tool inputs/results unless --full is set. Earlier trimmed or compacted history cannot be recovered.\n"
-  + "Sanitization masks common credentials and home paths, and omits image bytes from JSON. Review before sharing; arbitrary secrets and personal data may remain.\n"
-  + "JSON excludes opaque provider replay metadata and is not a session backup. See the Sessions and Memory guide for its schema.";
+  + "Both JSONL formats include the system prompt and tool schemas when recorded. JSON preserves retained tool data; Markdown previews tool inputs/results unless --full is set.\n"
+  + "Sanitization masks common credentials and home paths, and omits image bytes from JSON/JSONL. Review before sharing; arbitrary secrets and personal data may remain.\n"
+  + "JSON excludes opaque provider replay metadata and is not a session backup. See the Sessions and Memory guide for schemas.";
 
 interface ExportBlock extends Omit<ContentBlock, "providerMetadata" | "toolResultContent"> {
   toolResultContent?: ExportBlock[];
@@ -36,7 +41,7 @@ function projectMessages(messages: Message[], sanitize: boolean) {
 
   function block(source: ContentBlock): ExportBlock {
     const result: ExportBlock = { type: source.type };
-    for (const key of ["text", "toolCallId", "toolName", "toolResult", "imageMediaType"] as const) {
+    for (const key of ["text", "thinking", "toolCallId", "toolName", "toolResult", "imageMediaType"] as const) {
       if (source[key] !== undefined) result[key] = text(source[key]);
     }
     for (const key of ["imageWidth", "imageHeight"] as const) {
@@ -63,6 +68,7 @@ function projectMessages(messages: Message[], sanitize: boolean) {
   const projected: ExportMessage[] = messages.map((source) => ({
     role: source.role,
     content: source.content.map(block),
+    ...(source.reasoning !== undefined ? { reasoning: text(source.reasoning) } : {}),
     ...(source.displayText !== undefined ? { displayText: text(source.displayText) } : {}),
     ...(source.sourceText !== undefined ? { sourceText: text(source.sourceText) } : {}),
     ...(source.invocationReason ? { invocationReason: {
@@ -186,23 +192,35 @@ async function saveExport(directory: string, stem: string, extension: string, ou
 
 export const exportCommand: SlashCommand = {
   name: "export",
-  description: "Export the retained conversation as Markdown or JSON, optionally sanitized",
-  argumentHint: "[json|--full] [sanitize] [--branch-only]",
+  description: "Export the conversation as Markdown, JSON, distillation JSONL, or strict OpenAI SFT JSONL",
+  argumentHint: "[json|jsonl|openai|--full] [sanitize] [--branch-only]",
   usage: USAGE,
   async execute(args: string, context: CommandContext): Promise<CommandResult> {
     const options = args.trim().split(/\s+/).filter(Boolean);
-    if (options.some((option) => !["json", "sanitize", "--sanitize", "--help", "--full", "--branch-only"].includes(option))) {
+    if (options.some((option) => !["json", "jsonl", "openai", "sanitize", "--sanitize", "--help", "--full", "--branch-only"].includes(option))) {
       return { type: "message", text: `Unknown export option.\n\n${USAGE}` };
     }
     if (options.includes("--help")) return { type: "message", text: USAGE };
     const json = options.includes("json");
+    const distillation = options.includes("jsonl");
+    const openai = options.includes("openai");
+    const jsonl = distillation || openai;
     const full = options.includes("--full");
+    if ((json && jsonl) || (distillation && openai)) {
+      return { type: "message", text: "Choose only one export format: json, jsonl, openai, or Markdown." };
+    }
     if (json && full) {
       return { type: "message", text: "JSON already preserves retained tool data. Use --full only with Markdown." };
     }
+    if (jsonl && full) {
+      return { type: "message", text: "JSONL already preserves full tool data. Use --full only with Markdown." };
+    }
     const sanitize = options.includes("sanitize") || options.includes("--sanitize");
     const branchOnly = options.includes("--branch-only");
-    const branchSessionId = branchOnly ? context.currentSessionId : undefined;
+    const includeMessage = (message: Message) => (!branchOnly || !message.inherited) && !isInternalUserMessage(message);
+    const emptyMessage = branchOnly ? "No new branch messages to export." : "No messages to export.";
+    const { currentSessionId, conversation } = context;
+    const branchSessionId = branchOnly ? currentSessionId : undefined;
     const branchUnavailable = "Branch-only export requires an active session with recorded fork metadata. Use /branch <name> to create one.";
     if (branchOnly && !branchSessionId) return { type: "message", text: branchUnavailable };
 
@@ -211,45 +229,70 @@ export const exportCommand: SlashCommand = {
     let stem: string;
     let compacted: boolean;
     let imagePayloads = 0;
+    let reasoningWarning: string | undefined;
     try {
-      const messages = context.conversation.getMessages().filter(message =>
-        (!branchOnly || !message.inherited) && !isInternalUserMessage(message));
-      if (!branchOnly && messages.length === 0) return { type: "message", text: "No messages to export." };
-      const snapshot = projectMessages(messages, sanitize);
       const now = new Date();
-      const model = snapshot.text(context.config.model);
-      const provider = snapshot.text(context.config.provider);
-      compacted = context.conversation.wasCompacted;
-      imagePayloads = snapshot.omissions.imagePayloads;
-      const usage = json ? context.getDebugState()?.tokenUsage : undefined;
       directory = process.cwd();
-      if (branchSessionId) {
-        if ((await loadSession(branchSessionId))?.branchMarkers !== true) {
+      // History I/O may overlap a turn or session switch. Capture all live inputs
+      // for the selected format before consulting the saved record.
+      if (jsonl) {
+        // getTranscript and getTools return deep copies; getMessages alone does not.
+        const transcript = conversation.getTranscript?.() ?? structuredClone(conversation.getMessages());
+        compacted = !(conversation.isTranscriptComplete ?? !conversation.wasCompacted);
+        const systemPrompt = conversation.getSystemPrompt?.();
+        const tools = conversation.getTools?.();
+        const savedSession = currentSessionId && (branchOnly || systemPrompt === undefined || tools === undefined)
+          ? await loadSession(currentSessionId) : null;
+        if (branchOnly && savedSession?.branchMarkers !== true) return { type: "message", text: branchUnavailable };
+        const sft = buildOpenAISftRecord(transcript, {
+          format: openai ? "openai" : "distillation",
+          systemPrompt: systemPrompt ?? savedSession?.systemPrompt,
+          tools: tools ?? savedSession?.tools,
+          sanitize,
+          branchOnly,
+        });
+        if (!sft.record) {
+          const text = transcript.some(includeMessage) ? "No trainable assistant turn to export." : emptyMessage;
+          return { type: "message", text };
+        }
+        imagePayloads = sft.omissions.imagePayloads;
+        if (distillation) reasoningWarning = describeMissingReasoning(sft.reasoning);
+        output = formatOpenAISftJsonl([sft.record]);
+      } else {
+        const messages = conversation.getMessages().filter(includeMessage);
+        const snapshot = projectMessages(messages, sanitize);
+        const model = snapshot.text(context.config.model);
+        const provider = snapshot.text(context.config.provider);
+        compacted = conversation.wasCompacted;
+        imagePayloads = snapshot.omissions.imagePayloads;
+        const usage = json ? context.getDebugState()?.tokenUsage : undefined;
+        const tokenUsage = usage && {
+          inputTokens: usage.inputTokens,
+          outputTokens: usage.outputTokens,
+          cacheReadTokens: usage.cacheReadTokens,
+          cacheWriteTokens: usage.cacheWriteTokens,
+        };
+        if (branchSessionId && (await loadSession(branchSessionId))?.branchMarkers !== true) {
           return { type: "message", text: branchUnavailable };
         }
-        if (messages.length === 0) return { type: "message", text: "No new branch messages to export." };
-      }
-      if (json) {
-        output = JSON.stringify({
-          schemaVersion: 1,
-          model,
-          provider,
-          exportedAt: now.toISOString(),
-          scope: branchOnly ? "branch-only" : "retained-conversation",
-          ...(branchSessionId ? { sessionId: branchSessionId } : {}),
-          compacted,
-          sanitized: sanitize,
-          ...(usage ? { tokenUsage: {
-            inputTokens: usage.inputTokens,
-            outputTokens: usage.outputTokens,
-            cacheReadTokens: usage.cacheReadTokens,
-            cacheWriteTokens: usage.cacheWriteTokens,
-          } } : {}),
-          omissions: snapshot.omissions,
-          messages: snapshot.messages,
-        }, null, 2) + "\n";
-      } else {
-        output = markdown(snapshot.messages, model, provider, now.toISOString(), full, branchSessionId);
+        if (!messages.length) return { type: "message", text: emptyMessage };
+        if (json) {
+          output = JSON.stringify({
+            schemaVersion: 1,
+            model,
+            provider,
+            exportedAt: now.toISOString(),
+            scope: branchOnly ? "branch-only" : "retained-conversation",
+            ...(branchSessionId ? { sessionId: branchSessionId } : {}),
+            compacted,
+            sanitized: sanitize,
+            tokenUsage,
+            omissions: snapshot.omissions,
+            messages: snapshot.messages,
+          }, null, 2) + "\n";
+        } else {
+          output = markdown(snapshot.messages, model, provider, now.toISOString(), full, branchSessionId);
+        }
       }
       stem = `agav-export-${now.getTime()}${sanitize ? "-sanitized" : ""}`;
     } catch {
@@ -257,13 +300,16 @@ export const exportCommand: SlashCommand = {
     }
 
     try {
-      const path = await saveExport(directory, stem, json ? "json" : "md", output);
-      const lines = [json || sanitize
-        ? `Exported ${sanitize ? "sanitized " : ""}${json ? "JSON" : "Markdown"} to ${path}`
+      const extension = jsonl ? "jsonl" : json ? "json" : "md";
+      const formatLabel = openai ? "OpenAI SFT JSONL" : distillation ? "distillation JSONL" : json ? "JSON" : "Markdown";
+      const path = await saveExport(directory, stem, extension, output);
+      const lines = [json || jsonl || sanitize
+        ? `Exported ${sanitize ? "sanitized " : ""}${formatLabel} to ${path}`
         : `Exported to ${path}`];
       if (sanitize) lines.push("Best-effort redaction applied to common credentials and home paths. Review before sharing.");
-      if (json && imagePayloads) lines.push(`Omitted ${imagePayloads} image payload(s); image contents cannot be sanitized.`);
+      if ((json || jsonl) && imagePayloads) lines.push(`Omitted ${imagePayloads} image payload(s); image contents cannot be sanitized.`);
       if (compacted) lines.push("Earlier messages were compacted; this export contains only the retained conversation.");
+      if (reasoningWarning) lines.push(reasoningWarning);
       return { type: "message", text: lines.join("\n"), preservePaths: true };
     } catch (error) {
       if (error instanceof PartialExportError) {
