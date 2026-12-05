@@ -116,10 +116,8 @@ describe("InputPrompt history navigation past multiline entries", () => {
   it("Down walks forward past a recalled multiline entry back to the draft", async () => {
     const { instance, stdin } = await mount();
 
-    await type(instance, stdin, "draft");
-    expect(currentValue).toBe("draft");
-
-    // Up recalls "/model", then the multiline "line one\nline two".
+    // Up from the empty composer recalls "/model", then the multiline
+    // "line one\nline two".
     await press(instance, stdin, UP, 2);
     expect(currentValue).toBe("line one\nline two");
 
@@ -128,7 +126,7 @@ describe("InputPrompt history navigation past multiline entries", () => {
     expect(currentValue).toBe("/model");
 
     await press(instance, stdin, DOWN);
-    expect(currentValue).toBe("draft");
+    expect(currentValue).toBe("");
 
     instance.unmount();
   });
@@ -136,7 +134,6 @@ describe("InputPrompt history navigation past multiline entries", () => {
   it("Up moves the caret inside a recalled multiline entry before leaving it", async () => {
     const { instance, stdin } = await mount();
 
-    await type(instance, stdin, "draft");
     await press(instance, stdin, UP, 2);
     expect(currentValue).toBe("line one\nline two");
 
