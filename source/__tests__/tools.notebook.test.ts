@@ -474,6 +474,27 @@ describe("edit_notebook execution state", () => {
     expect(updated.cells[2]).toEqual(statefulNotebook.cells[2]);
     expect(updated.metadata).toEqual(statefulNotebook.metadata);
   });
+
+  it.each([
+    { from: "code", cell: 2, metadata: { collapsed: false } },
+    { from: "markdown", cell: 1, metadata: { section: "intro" } },
+  ])("converts a $from cell to raw, keeping metadata and dropping code-only fields", async ({ cell, metadata }) => {
+    mockRead.mockResolvedValueOnce(JSON.stringify(statefulNotebook));
+
+    const result = await editNotebookTool.execute({ path, cell, source: "---\ntitle: x", cell_type: "raw" });
+
+    expect(result.isError).toBe(false);
+    const updated = writtenNotebook();
+    expect(updated.cells[cell - 1]).toEqual({ cell_type: "raw", metadata, source: ["---\n", "title: x"] });
+    updated.cells.forEach((other: unknown, i: number) => {
+      if (i !== cell - 1) expect(other).toEqual(statefulNotebook.cells[i]);
+    });
+  });
+
+  it("offers raw as a cell_type", () => {
+    const { cell_type } = editNotebookTool.schema.inputSchema.properties as Record<string, { enum?: string[] }>;
+    expect(cell_type!.enum).toEqual(["code", "markdown", "raw"]);
+  });
 });
 
 describe("read_notebook oversized cell content", () => {
