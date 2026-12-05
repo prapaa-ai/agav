@@ -2015,7 +2015,14 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
                 }
                 return null;
               })()}
-              <StreamingResponse text={streamingText} thinkingText={thinkingText} isLoading={!pendingConfirmation} showThinking={showThinking} isPaused={isGenerationPaused} />
+              <StreamingResponse
+                text={streamingText}
+                thinkingText={thinkingText}
+                isLoading={!pendingConfirmation}
+                showThinking={showThinking}
+                isPaused={isGenerationPaused}
+                thinkingShortcut={formatKeybinding(keybindings, "toggleThinking")}
+              />
               {hasSubagents && (
                 <Box marginTop={1} paddingLeft={2} flexWrap="wrap" key={subagentSurface.revision}>
                   <Text dimColor>{"↑↓: select · "}</Text>
