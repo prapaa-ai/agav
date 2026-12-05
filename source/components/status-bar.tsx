@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { Box, Text, Spinner } from "../ink/index.js";
 import { getRandomHint } from "../utils/hints.js";
+import { formatOutputSpeed } from "../utils/output-speed.js";
 import { terminalRelativePaths } from "../utils/display-path.js";
 import type { ClipboardNotice } from "../ink/termio/clipboard.js";
 import {
@@ -35,6 +36,8 @@ interface Props {
   branchName?: string;
   turnStartTime?: number | null;
   lastTurnDurationMs?: number | null;
+  /** Output tokens per second for the most recent model response, when measured. */
+  outputSpeed?: number | null;
   isLoading?: boolean;
   isPaused?: boolean;
   agentLock?: { name: string; full: boolean };
@@ -117,6 +120,7 @@ export default function StatusBar({
   branchName,
   turnStartTime,
   lastTurnDurationMs,
+  outputSpeed,
   isLoading,
   isPaused,
   agentLock,
@@ -178,6 +182,7 @@ export default function StatusBar({
     messages: `${messageCount} msgs`,
     usage: parts.join(" "),
     duration: durationText,
+    speed: formatOutputSpeed(outputSpeed),
     sandbox: sandboxBackend || "",
     session: branchName ? `session: ${branchName}` : "",
   }, layout);

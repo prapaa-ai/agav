@@ -48,6 +48,20 @@ describe("buildStatusBarText", () => {
     );
   });
 
+  it("shows output speed only when the segment is enabled", () => {
+    const segments: StatusBarSegments = { ...FULL, speed: "42 tok/s" };
+    // Off in the default layout, so the footer does not grow for existing users.
+    expect(buildStatusBarText(segments)).toBe(
+      "anthropic/claude · effort: high · 3 msgs · 10 ↑ 5 ↓ · ⏱ 1.2s · sandbox: seatbelt · session: abc12345",
+    );
+    const layout = defaultStatusBarLayout().map((item) =>
+      item.id === "speed" ? { ...item, enabled: true } : item,
+    );
+    expect(buildStatusBarText(segments, layout)).toBe(
+      "anthropic/claude · effort: high · 3 msgs · 10 ↑ 5 ↓ · ⏱ 1.2s · 42 tok/s · sandbox: seatbelt · session: abc12345",
+    );
+  });
+
   it("returns an empty string when everything is hidden", () => {
     const layout = defaultStatusBarLayout().map((item) => ({ ...item, enabled: false }));
     expect(buildStatusBarText(FULL, layout)).toBe("");

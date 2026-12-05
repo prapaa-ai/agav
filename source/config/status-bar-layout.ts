@@ -20,6 +20,7 @@ export type StatusBarItemId =
   | "messages"
   | "usage"
   | "duration"
+  | "speed"
   | "sandbox"
   | "session"
   | "hint";
@@ -30,7 +31,7 @@ export type StatusBarItemId =
  * visibility, not its position among the inline segments.
  */
 export const INLINE_STATUS_BAR_ITEMS: readonly StatusBarItemId[] = [
-  "model", "effort", "messages", "usage", "duration", "sandbox", "session",
+  "model", "effort", "messages", "usage", "duration", "speed", "sandbox", "session",
 ];
 
 /** One segment's on/off state within an ordered layout. */
@@ -48,6 +49,12 @@ export interface StatusBarItemMeta {
   label: string;
   /** One-line description of what the segment shows. */
   description: string;
+  /**
+   * Whether the segment starts enabled in the default layout. Omitted means
+   * enabled, so segments that shipped before customization stay as they were;
+   * a segment that would grow every existing footer sets this to false.
+   */
+  defaultEnabled?: boolean;
 }
 
 /**
@@ -60,6 +67,7 @@ export const STATUS_BAR_ITEMS: readonly StatusBarItemMeta[] = [
   { id: "messages", label: "Message count", description: "Number of user messages this session" },
   { id: "usage", label: "Token usage", description: "Input/output/cache token counters" },
   { id: "duration", label: "Turn duration", description: "Elapsed or last turn time" },
+  { id: "speed", label: "Output speed", description: "Output tokens per second for the last response (e.g. 42 tok/s)", defaultEnabled: false },
   { id: "sandbox", label: "Sandbox", description: "Active sandbox backend" },
   { id: "session", label: "Session", description: "Short ID of the active session" },
   { id: "hint", label: "Tips", description: "Rotating 💡 tip line below the status" },
@@ -68,10 +76,16 @@ export const STATUS_BAR_ITEMS: readonly StatusBarItemMeta[] = [
 const ITEM_IDS: readonly StatusBarItemId[] = STATUS_BAR_ITEMS.map((item) => item.id);
 const ITEM_ID_SET = new Set<string>(ITEM_IDS);
 
-/** The default footer layout: every segment enabled, in catalog order. This
- * reproduces the footer's historical appearance when no customization exists. */
+/** The default footer layout: every segment in catalog order, enabled unless
+ * its catalog entry opts out with `defaultEnabled: false`. This reproduces the
+ * footer's historical appearance when no customization exists. */
 export function defaultStatusBarLayout(): StatusBarLayout {
-  return STATUS_BAR_ITEMS.map((item) => ({ id: item.id, enabled: true }));
+  return STATUS_BAR_ITEMS.map((item) => ({ id: item.id, enabled: item.defaultEnabled !== false }));
+}
+
+/** Whether a segment is enabled when the user has never customized the footer. */
+function isDefaultEnabled(id: StatusBarItemId): boolean {
+  return statusBarItemMeta(id).defaultEnabled !== false;
 }
 
 /** Look up a segment's display metadata. */
@@ -91,7 +105,8 @@ function isItemId(value: unknown): value is StatusBarItemId {
  * - Keep recognized items in their saved order, de-duplicated (first wins).
  * - Drop unknown/removed ids and malformed entries.
  * - Append any catalog items the saved layout never mentioned, in catalog
- *   order, enabled by default so a newly shipped segment is visible.
+ *   order, enabled by default so a newly shipped segment is visible, unless
+ *   the catalog entry itself opts out of the default layout.
  *
  * Returns a fresh default layout for anything that isn't a usable array, so a
  * corrupt config value can never wedge the footer.
@@ -115,7 +130,7 @@ export function normalizeStatusBarLayout(raw: unknown): StatusBarLayout {
 
   // Surface any catalog segment the saved layout predates.
   for (const id of ITEM_IDS) {
-    if (!seen.has(id)) result.push({ id, enabled: true });
+    if (!seen.has(id)) result.push({ id, enabled: isDefaultEnabled(id) });
   }
 
   return result;
@@ -138,8 +153,8 @@ export function isStatusBarItemEnabled(layout: StatusBarLayout, id: StatusBarIte
   return item ? item.enabled : true;
 }
 
-/** True when a layout matches the default (same order, all enabled). */
+/** True when a layout matches the default (same order, catalog default state). */
 export function isDefaultStatusBarLayout(layout: StatusBarLayout): boolean {
   if (layout.length !== ITEM_IDS.length) return false;
-  return layout.every((item, index) => item.id === ITEM_IDS[index] && item.enabled);
+  return layout.every((item, index) => item.id === ITEM_IDS[index] && item.enabled === isDefaultEnabled(item.id));
 }
