@@ -1,5 +1,5 @@
 import { ClaudeThinkingBlocks, claudeThinkingConfig, claudeThinkingPrefix, toClaudeThinkingBlock } from "./claude-thinking.js";
-import { createSign } from "node:crypto";
+import { createSign, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import {
   applyEffortPrompt,
@@ -9,6 +9,16 @@ import {
   supportsNativeEffort,
   usesGeminiThinkingLevel,
 } from "./effort.js";
+import {
+  addThoughtSignatureSentinels,
+  interactionGenerationConfig,
+  isMissingThoughtSignatureError,
+  legacyGeminiApiForced,
+  parseInteractionStream,
+  toInteractionInput,
+  toInteractionTools,
+  type InteractionStep,
+} from "./gemini-interactions.js";
 import type { ContentBlock, LLMProvider, Message, StreamEvent, StreamParams, ToolSchema } from "./types.js";
 
 const CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform";
@@ -179,6 +189,20 @@ function vertexModelName(model: string): string {
   return model.includes("/") ? model : `google/${model}`;
 }
 
+/** Interactions takes the bare Gemini id, e.g. "gemini-3.8-flash". */
+function vertexInteractionsModelName(model: string): string {
+  return vertexModelName(model)
+    .replace(/^publishers\/google\/models\//, "")
+    .replace(/^google\//, "");
+}
+
+/** Interactions is served only from the global endpoint and the us/eu multi-regions. */
+const INTERACTIONS_LOCATIONS = new Set([DEFAULT_VERTEX_LOCATION, "us", "eu"]);
+
+function vertexInteractionsUrl(projectId: string, location: string): string {
+  return `${vertexHost(location)}/v1/projects/${encodeURIComponent(projectId)}/locations/${encodeURIComponent(location)}/interactions`;
+}
+
 function isClaudeModel(model: string): boolean {
   return /(?:^|\/)claude-/i.test(model);
 }
@@ -250,6 +274,8 @@ export class VertexAIProvider implements LLMProvider {
   readonly name = "vertex-ai";
   private readonly auth: VertexAIAuth;
   private readonly location: string;
+  // Models the Interactions endpoint reported as unknown; they stay on chat/completions.
+  private readonly chatCompletionsModels = new Set<string>();
 
   constructor(credentialsPath: string, location?: string) {
     this.auth = new VertexAIAuth(credentialsPath);
@@ -268,7 +294,80 @@ export class VertexAIProvider implements LLMProvider {
     if (!/(?:^|\/)gemini-/i.test(params.model)) {
       throw new Error(`Unsupported Vertex AI model "${params.model}". Agav supports Gemini and Claude models through Vertex AI.`);
     }
+    if (this.usesInteractions(params.model)) {
+      yield* this.streamGeminiInteractions(params);
+      return;
+    }
     yield* this.streamGemini(params);
+  }
+
+  /**
+   * Gemini 3+ on an Interactions location uses the Interactions API. Gemini
+   * 2.x needs thinking_budget, which Interactions does not offer, and
+   * single-region locations do not serve it, so those keep the OpenAI-compatible
+   * chat/completions endpoint, as does AGAV_GEMINI_API=generate-content.
+   */
+  private usesInteractions(model: string): boolean {
+    return !legacyGeminiApiForced()
+      && INTERACTIONS_LOCATIONS.has(this.location)
+      && usesGeminiThinkingLevel(vertexModelName(model))
+      && !this.chatCompletionsModels.has(vertexInteractionsModelName(model));
+  }
+
+  private async *streamGeminiInteractions(params: StreamParams): AsyncIterable<StreamEvent> {
+    const projectId = await this.auth.getProjectId();
+    const accessToken = await this.auth.getAccessToken();
+    const model = vertexInteractionsModelName(params.model);
+    const input = toInteractionInput(params.messages);
+    const tools = toInteractionTools(params.tools);
+    // Stateless (store: false): Agav owns history, and nothing is retained server-side.
+    // Stable field order keeps the prefix byte-identical for implicit caching.
+    const buildBody = (steps: InteractionStep[]): Record<string, unknown> => ({
+      model,
+      ...(params.systemPrompt ? { system_instruction: params.systemPrompt } : {}),
+      ...(tools ? { tools } : {}),
+      input: steps,
+      generation_config: interactionGenerationConfig(model, params.effort, params.maxTokens),
+      store: false,
+      stream: true,
+    });
+    const send = (steps: InteractionStep[]) => fetch(vertexInteractionsUrl(projectId, this.location), {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(buildBody(steps)),
+      signal: params.signal,
+    });
+
+    let response = await send(input);
+    if (response.status === 404) {
+      // Not served by Interactions: fall back before anything has been emitted.
+      await response.text().catch(() => "");
+      this.chatCompletionsModels.add(model);
+      yield* this.streamGemini(params);
+      return;
+    }
+    if (!response.ok && response.status === 400) {
+      const detail = await response.text().catch(() => "");
+      if (!isMissingThoughtSignatureError(detail)) throw new Error(`Vertex AI API error ${response.status}: ${detail}`);
+      const repaired = addThoughtSignatureSentinels(input);
+      if (repaired.length === input.length) throw new Error(`Vertex AI API error ${response.status}: ${detail}`);
+      response = await send(repaired);
+    }
+    if (!response.ok) {
+      const detail = await response.text().catch(() => "");
+      throw new Error(`Vertex AI API error ${response.status}: ${detail}`);
+    }
+    if (!response.body) throw new Error("Vertex AI response did not include a body");
+
+    yield { type: "message_start" };
+    // Server call ids are only unique within one interaction; Agav ids must be unique across history.
+    yield* parseInteractionStream(response.body, {
+      mintCallId: () => `vertex_call_${randomUUID()}`,
+      errorPrefix: "Vertex AI API error",
+    });
   }
 
   private async *streamGemini(params: StreamParams): AsyncIterable<StreamEvent> {

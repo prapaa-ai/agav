@@ -12,6 +12,17 @@ import {
   mapGeminiThinkingLevel,
   usesGeminiThinkingLevel,
 } from "./effort.js";
+import {
+  addThoughtSignatureSentinels,
+  cleanGeminiSchema,
+  interactionGenerationConfig,
+  isMissingThoughtSignatureError,
+  legacyGeminiApiForced,
+  parseInteractionStream,
+  toInteractionInput,
+  toInteractionTools,
+  type InteractionStep,
+} from "./gemini-interactions.js";
 import { createHash } from "node:crypto";
 import { appendFileSync } from "node:fs";
 
@@ -59,6 +70,8 @@ export class GeminiProvider implements LLMProvider {
   // Must outlive a single stream() call, including concurrent child requests.
   private callCounter = 0;
   private readonly contextWindows = new Map<string, { value: number | undefined; expiresAt: number }>();
+  // Models the Interactions endpoint reported as unknown; they stay on generateContent.
+  private readonly generateContentModels = new Set<string>();
 
   constructor(apiKey: string) {
     this.apiKey = apiKey;
@@ -84,7 +97,109 @@ export class GeminiProvider implements LLMProvider {
     }
   }
 
+  /**
+   * Gemini 3+ (thinking_level models) use the Interactions API. Older models
+   * need thinkingBudget, which Interactions does not offer, so they keep
+   * streamGenerateContent, as does AGAV_GEMINI_API=generate-content.
+   */
+  private usesInteractions(model: string): boolean {
+    return !legacyGeminiApiForced()
+      && usesGeminiThinkingLevel(model)
+      && !this.generateContentModels.has(model);
+  }
+
   async *stream(params: StreamParams): AsyncIterable<StreamEvent> {
+    if (this.usesInteractions(params.model)) {
+      yield* this.streamInteractions(params);
+      return;
+    }
+    yield* this.streamGenerateContent(params);
+  }
+
+  // A resumed session replays ids minted by an earlier process, whose counter
+  // also started at zero. Keep newly minted ids above them so a fresh call
+  // cannot claim a historical turn's key.
+  private reserveReplayedCallIds(messages: Message[]): void {
+    for (const msg of messages) {
+      if (msg.role !== "assistant") continue;
+      for (const block of msg.content) {
+        const match = block.type === "tool_use" && block.toolCallId
+          ? /^gemini_call_(\d+)$/.exec(block.toolCallId)
+          : null;
+        if (match) this.callCounter = Math.max(this.callCounter, Number(match[1]) + 1);
+      }
+    }
+  }
+
+  private async *streamInteractions(params: StreamParams): AsyncIterable<StreamEvent> {
+    this.reserveReplayedCallIds(params.messages);
+    const input = toInteractionInput(params.messages);
+    const tools = toInteractionTools(params.tools);
+    // Stable field order keeps the serialized prefix identical across turns for implicit caching.
+    const buildBody = (steps: InteractionStep[]): Record<string, unknown> => ({
+      model: params.model,
+      ...(params.systemPrompt ? { system_instruction: params.systemPrompt } : {}),
+      ...(tools ? { tools } : {}),
+      input: steps,
+      generation_config: interactionGenerationConfig(params.model, params.effort, params.maxTokens),
+      store: false,
+      stream: true,
+    });
+
+    const requestId = DEBUG_PATH ? ++debugRequestCount : 0;
+    if (DEBUG_PATH) {
+      const toolsJson = tools ? JSON.stringify(tools) : "";
+      debugLog({
+        req: requestId,
+        api: "interactions",
+        model: params.model,
+        sysSha: sha8(params.systemPrompt ?? ""),
+        sysLen: (params.systemPrompt ?? "").length,
+        toolsSha: sha8(toolsJson),
+        toolsLen: toolsJson.length,
+        msgCount: input.length,
+        msgShas: input.map((step) => `${step.type}:${sha8(JSON.stringify(step))}`),
+        bodyLen: JSON.stringify(buildBody(input)).length,
+      });
+    }
+
+    const send = (steps: InteractionStep[]) => fetch(`${BASE_URL}/interactions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-goog-api-key": this.apiKey },
+      body: JSON.stringify(buildBody(steps)),
+      signal: params.signal,
+    });
+
+    let res = await send(input);
+    if (res.status === 404) {
+      // Not served by Interactions: fall back before anything has been emitted.
+      await res.text().catch(() => "");
+      this.generateContentModels.add(params.model);
+      yield* this.streamGenerateContent(params);
+      return;
+    }
+    if (!res.ok && res.status === 400) {
+      const text = await res.text().catch(() => "");
+      if (!isMissingThoughtSignatureError(text)) throw new Error(`Gemini API error ${res.status}: ${text}`);
+      const repaired = addThoughtSignatureSentinels(input);
+      if (repaired.length === input.length) throw new Error(`Gemini API error ${res.status}: ${text}`);
+      res = await send(repaired);
+    }
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      throw new Error(`Gemini API error ${res.status}: ${text}`);
+    }
+    if (!res.body) throw new Error("No response body");
+
+    yield { type: "message_start" };
+    yield* parseInteractionStream(res.body, {
+      mintCallId: () => `gemini_call_${this.callCounter++}`,
+      errorPrefix: "Gemini API error",
+      onRawUsage: DEBUG_PATH ? (usage) => debugLog({ req: requestId, usage }) : undefined,
+    });
+  }
+
+  private async *streamGenerateContent(params: StreamParams): AsyncIterable<StreamEvent> {
     let systemPrompt = params.systemPrompt;
     let thinkingBudget: number | undefined;
     // Gemini 3+ rejects thinkingBudget; it takes thinkingLevel and returns thought summaries only on request.
@@ -377,34 +492,7 @@ export class GeminiProvider implements LLMProvider {
     return {
       name: schema.name,
       description: schema.description,
-      parameters: this.cleanSchema(schema.inputSchema),
+      parameters: cleanGeminiSchema(schema.inputSchema),
     };
-  }
-
-  // Gemini rejects JSON Schema fields it doesn't support
-  private cleanSchema(schema: Record<string, unknown>): Record<string, unknown> {
-    const UNSUPPORTED = new Set([
-      "additionalProperties", "$schema", "id", "$id", "$ref",
-      "definitions", "$defs", "patternProperties", "if", "then", "else",
-      "allOf", "anyOf", "oneOf", "not", "dependentSchemas",
-    ]);
-    const clean: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(schema)) {
-      if (UNSUPPORTED.has(key)) continue;
-      if (key === "properties" && value && typeof value === "object") {
-        const props: Record<string, unknown> = {};
-        for (const [pk, pv] of Object.entries(value as Record<string, unknown>)) {
-          props[pk] = pv && typeof pv === "object" && !Array.isArray(pv)
-            ? this.cleanSchema(pv as Record<string, unknown>)
-            : pv;
-        }
-        clean[key] = props;
-      } else if (key === "items" && value && typeof value === "object" && !Array.isArray(value)) {
-        clean[key] = this.cleanSchema(value as Record<string, unknown>);
-      } else {
-        clean[key] = value;
-      }
-    }
-    return clean;
   }
 }
