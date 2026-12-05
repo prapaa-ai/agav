@@ -64,6 +64,30 @@ describe("tools/web_search", () => {
     },
   );
 
+  it.each([
+    ["absent", {}],
+    ["empty", { query: "" }],
+    ["whitespace-only", { query: " \t\n " }],
+    ["a number", { query: 42 }],
+    ["null", { query: null }],
+  ])("returns a validation error before fetching when the query is %s", async (_label, input) => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(""));
+    vi.stubGlobal("fetch", fetchMock);
+    const result = await webSearchTool.execute(input as Record<string, unknown>);
+    expect(result).toEqual({ output: "A non-empty search query is required.", isError: true });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("sends a nonblank query unchanged", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(""));
+    vi.stubGlobal("fetch", fetchMock);
+    await webSearchTool.execute({ query: "  agav cli " });
+    expect(fetchMock).toHaveBeenCalledWith(
+      `https://html.duckduckgo.com/html/?q=${encodeURIComponent("  agav cli ")}`,
+      expect.anything(),
+    );
+  });
+
   it("returns parsed results for a normal response", async () => {
     const html =
       '<a class="result__a" href="https://duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2F&rut=x">Example <b>Site</b></a>' +
