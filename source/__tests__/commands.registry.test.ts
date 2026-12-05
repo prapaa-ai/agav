@@ -80,6 +80,21 @@ describe("commands/registry", () => {
     expect(execute).toHaveBeenCalledWith("alpha beta", context);
     expect(result).toEqual({ type: "message", text: "args=alpha beta" });
   });
+
+  it("suggests registered commands without executing them", async () => {
+    const registry = new CommandRegistry();
+    const execute = vi.fn<SlashCommand["execute"]>();
+    registry.register({ name: "release-notes", description: "Custom", execute });
+    for (const input of ["/release-note", "/help /release-note"]) {
+      expect(await registry.execute(input, createContext())).toEqual({
+        type: "message", text: "Unknown command: /release-note. Did you mean /release-notes?",
+      });
+    }
+    expect(await registry.execute("/modle", createContext())).toMatchObject({
+      text: "Unknown command: /modle. Did you mean /model?",
+    });
+    expect(execute).not.toHaveBeenCalled();
+  });
 });
 
 describe("commands/registry mid-turn safety", () => {
