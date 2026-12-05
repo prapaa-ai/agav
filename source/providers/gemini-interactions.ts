@@ -137,13 +137,19 @@ function legacyAssistantSteps(blocks: ContentBlock[], rawParts: Record<string, u
           name: call.name ?? block?.toolName ?? "",
           arguments: call.args ?? block?.toolInput ?? {},
         });
-      } else if (typeof part["text"] === "string" && part["text"]) {
-        if (part["thought"] === true) {
-          // An unsigned thought cannot be validated by the server; drop it.
-          if (signature) steps.push({ type: "thought", signature, summary: [{ type: "text", text: part["text"] }] });
-        } else {
-          pushModelText(steps, part["text"]);
+      } else if (part["thought"] === true) {
+        // An unsigned thought cannot be validated by the server; drop it.
+        if (signature) {
+          const summary = typeof part["text"] === "string" && part["text"]
+            ? [{ type: "text", text: part["text"] }]
+            : undefined;
+          steps.push({ type: "thought", signature, ...(summary ? { summary } : {}) });
         }
+      } else if (typeof part["text"] === "string" && part["text"]) {
+        pushModelText(steps, part["text"]);
+        if (signature) steps.push({ type: "thought", signature });
+      } else if (signature) {
+        steps.push({ type: "thought", signature });
       }
     }
     return steps;
@@ -227,9 +233,12 @@ export function addThoughtSignatureSentinels(input: InteractionStep[]): Interact
   for (const step of input) {
     if (step.type === "user_input" || step.type === "function_result") signed = false;
     else if (step.type === "thought" && typeof step["signature"] === "string" && step["signature"]) signed = true;
-    else if (step.type === "function_call" && !signed) {
-      repaired.push({ type: "thought", signature: SKIP_THOUGHT_SIGNATURE_VALIDATOR });
-      signed = true;
+    else if (step.type === "function_call") {
+      if (typeof step["signature"] === "string" && step["signature"]) signed = true;
+      else if (!signed) {
+        repaired.push({ type: "thought", signature: SKIP_THOUGHT_SIGNATURE_VALIDATOR });
+        signed = true;
+      }
     }
     repaired.push(step);
   }
@@ -256,7 +265,9 @@ function appendText(list: unknown, text: string): Record<string, unknown>[] {
 function textsOf(list: unknown): string[] {
   if (!Array.isArray(list)) return [];
   return list
-    .filter((item) => item && typeof item === "object" && item.type === "text" && typeof item.text === "string" && item.text)
+    .filter((item) => item && typeof item === "object"
+      && (item.type === undefined || item.type === "text")
+      && typeof item.text === "string" && item.text)
     .map((item) => item.text as string);
 }
 
@@ -279,6 +290,7 @@ export async function* parseInteractionStream(
 ): AsyncGenerator<StreamEvent> {
   const states = new Map<number, StepState>();
   let lastUsage: { inputTokens: number; outputTokens: number; cacheReadTokens: number } | null = null;
+  let completed = false;
   let failed = false;
 
   const stateFor = (index: number, fallback: () => InteractionStep): StepState => {
@@ -318,7 +330,10 @@ export async function* parseInteractionStream(
       case "step.start": {
         const step = event.step ?? {};
         if (step.type === "thought") {
-          const state = stateFor(index, () => ({ type: "thought", signature: typeof step.signature === "string" ? step.signature : "" }));
+          const state = stateFor(index, () => ({
+            type: "thought",
+            ...(typeof step.signature === "string" && step.signature ? { signature: step.signature } : {}),
+          }));
           for (const text of textsOf(step.summary)) {
             state.step["summary"] = appendText(state.step["summary"], text);
             yield { type: "thinking_delta", text };
@@ -335,7 +350,8 @@ export async function* parseInteractionStream(
             type: "function_call",
             id: step.id,
             name: step.name,
-            arguments: step.arguments && typeof step.arguments === "object" ? step.arguments : {},
+            arguments: step.arguments && typeof step.arguments === "object" && !Array.isArray(step.arguments) ? step.arguments : {},
+            ...(typeof step.signature === "string" && step.signature ? { signature: step.signature } : {}),
           }));
           state.toolCallId = toolCallId;
           yield { type: "tool_call_start", toolCallId, toolName: step.name };
@@ -352,21 +368,31 @@ export async function* parseInteractionStream(
           state.step["content"] = appendText(state.step["content"], delta.text);
           yield { type: "text_delta", text: delta.text };
         } else if (delta.type === "thought_summary") {
-          const state = stateFor(index, () => ({ type: "thought", signature: "" }));
-          const text = delta.content?.type === "text" ? delta.content.text : undefined;
+          const state = stateFor(index, () => ({ type: "thought" }));
+          const content = delta.content;
+          const text = content && typeof content === "object"
+            && (content.type === undefined || content.type === "text")
+            ? content.text
+            : undefined;
           if (typeof text === "string" && text) {
             state.step["summary"] = appendText(state.step["summary"], text);
             yield { type: "thinking_delta", text };
           }
         } else if (delta.type === "thought_signature") {
-          const state = stateFor(index, () => ({ type: "thought", signature: "" }));
-          if (typeof delta.signature === "string") state.step["signature"] = delta.signature;
+          const state = stateFor(index, () => ({ type: "thought" }));
+          if (typeof delta.signature === "string" && delta.signature) state.step["signature"] = delta.signature;
         } else if (delta.type === "arguments_delta") {
           const state = states.get(index);
-          if (state?.toolCallId && typeof delta.arguments === "string" && delta.arguments) {
-            state.argsJson += delta.arguments;
+          // AI Studio streams `arguments`; Vertex AI's schema documents `partial_arguments`.
+          const chunk = typeof delta.arguments === "string"
+            ? delta.arguments
+            : typeof delta.partial_arguments === "string"
+              ? delta.partial_arguments
+              : undefined;
+          if (state?.toolCallId && chunk) {
+            state.argsJson += chunk;
             state.sawArgsDelta = true;
-            yield { type: "tool_call_delta", toolCallId: state.toolCallId, argsJson: delta.arguments };
+            yield { type: "tool_call_delta", toolCallId: state.toolCallId, argsJson: chunk };
           }
         }
         return;
@@ -377,6 +403,7 @@ export async function* parseInteractionStream(
         return;
       }
       case "interaction.completed": {
+        completed = true;
         const interaction = event.interaction ?? {};
         const usage = interaction.usage;
         if (usage) {
@@ -449,6 +476,10 @@ export async function* parseInteractionStream(
   if (!failed && buffer.trim()) yield* parseLine(buffer.trim());
   if (failed) {
     await reader.cancel().catch(() => {});
+    return;
+  }
+  if (!completed) {
+    yield { type: "error", error: new Error(`${options.errorPrefix}: stream ended before interaction completed`) };
     return;
   }
 

@@ -181,7 +181,9 @@ export class GeminiProvider implements LLMProvider {
     if (!res.ok && res.status === 400) {
       const text = await res.text().catch(() => "");
       if (!isMissingThoughtSignatureError(text)) throw new Error(`Gemini API error ${res.status}: ${text}`);
-      res = await send(addThoughtSignatureSentinels(input));
+      const repaired = addThoughtSignatureSentinels(input);
+      if (repaired.length === input.length) throw new Error(`Gemini API error ${res.status}: ${text}`);
+      res = await send(repaired);
     }
     if (!res.ok) {
       const text = await res.text().catch(() => "");

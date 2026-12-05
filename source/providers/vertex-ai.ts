@@ -311,7 +311,7 @@ export class VertexAIProvider implements LLMProvider {
     return !legacyGeminiApiForced()
       && INTERACTIONS_LOCATIONS.has(this.location)
       && usesGeminiThinkingLevel(vertexModelName(model))
-      && !this.chatCompletionsModels.has(model);
+      && !this.chatCompletionsModels.has(vertexInteractionsModelName(model));
   }
 
   private async *streamGeminiInteractions(params: StreamParams): AsyncIterable<StreamEvent> {
@@ -345,14 +345,16 @@ export class VertexAIProvider implements LLMProvider {
     if (response.status === 404) {
       // Not served by Interactions: fall back before anything has been emitted.
       await response.text().catch(() => "");
-      this.chatCompletionsModels.add(params.model);
+      this.chatCompletionsModels.add(model);
       yield* this.streamGemini(params);
       return;
     }
     if (!response.ok && response.status === 400) {
       const detail = await response.text().catch(() => "");
       if (!isMissingThoughtSignatureError(detail)) throw new Error(`Vertex AI API error ${response.status}: ${detail}`);
-      response = await send(addThoughtSignatureSentinels(input));
+      const repaired = addThoughtSignatureSentinels(input);
+      if (repaired.length === input.length) throw new Error(`Vertex AI API error ${response.status}: ${detail}`);
+      response = await send(repaired);
     }
     if (!response.ok) {
       const detail = await response.text().catch(() => "");

@@ -385,6 +385,71 @@ describe("GeminiProvider Interactions API", () => {
     ]);
   });
 
+  it("does not retry a thought_signature 400 when every call is already signed", async () => {
+    const requests = stubFetch([() => ({ ok: false, status: 400, text: async () => "Invalid thought_signature" })]);
+    await expect(collect(new GeminiProvider("test-key"), {
+      model: "gemini-3.8-flash",
+      messages: [
+        userTurn("hi"),
+        { role: "assistant", content: [{
+          type: "tool_use", toolCallId: "gemini_call_0", toolName: "read_file", toolInput: {},
+          providerMetadata: { geminiInteractionSteps: expectedToolSteps("a"), geminiInteractionCallId: "fc_a_1" },
+        }] },
+        { role: "user", content: [{ type: "tool_result", toolCallId: "gemini_call_0", toolResult: "ok" }] },
+      ],
+    })).rejects.toThrow("Gemini API error 400: Invalid thought_signature");
+    expect(requests).toHaveLength(1);
+  });
+
+  it("accepts partial_arguments, typeless thought summaries, unsigned thoughts without empty signature, and call signatures", async () => {
+    stubFetch([() => ok([
+      { event_type: "step.start", index: 0, step: { type: "thought", summary: [{ text: "step1" }] } },
+      { event_type: "step.delta", index: 0, delta: { type: "thought_summary", content: { text: " step2" } } },
+      { event_type: "step.stop", index: 0 },
+      { event_type: "step.start", index: 1, step: { type: "function_call", id: "fc_v1", name: "read_file", arguments: {}, signature: "fc-sig" } },
+      { event_type: "step.delta", index: 1, delta: { type: "arguments_delta", partial_arguments: '{"path":' } },
+      { event_type: "step.delta", index: 1, delta: { type: "arguments_delta", partial_arguments: '"v.ts"}' } },
+      { event_type: "step.stop", index: 1 },
+      completed("requires_action"),
+    ])]);
+    const events = await collect(new GeminiProvider("test-key"), { model: "gemini-3.8-flash", messages: [userTurn("read")] });
+
+    expect(events).toEqual([
+      { type: "message_start" },
+      { type: "thinking_delta", text: "step1" },
+      { type: "thinking_delta", text: " step2" },
+      { type: "tool_call_start", toolCallId: "gemini_call_0", toolName: "read_file" },
+      { type: "tool_call_delta", toolCallId: "gemini_call_0", argsJson: '{"path":' },
+      { type: "tool_call_delta", toolCallId: "gemini_call_0", argsJson: '"v.ts"}' },
+      { type: "tool_call_end", toolCallId: "gemini_call_0" },
+      { type: "message_end", stopReason: "end_turn" },
+      {
+        type: "tool_call_delta", toolCallId: "gemini_call_0", argsJson: "",
+        providerMetadata: {
+          geminiInteractionSteps: [
+            { type: "thought", summary: [{ type: "text", text: "step1 step2" }] },
+            { type: "function_call", id: "fc_v1", name: "read_file", arguments: { path: "v.ts" }, signature: "fc-sig" },
+          ],
+          geminiInteractionCallId: "fc_v1",
+        },
+      },
+    ]);
+  });
+
+  it("errors on premature EOF before interaction.completed without publishing incomplete replay state", async () => {
+    stubFetch([() => ok([
+      { event_type: "step.start", index: 0, step: { type: "function_call", id: "fc_1", name: "read_file", arguments: {} } },
+      { event_type: "step.delta", index: 0, delta: { type: "arguments_delta", arguments: '{"path":' } },
+    ])]);
+    const events = await collect(new GeminiProvider("test-key"), { model: "gemini-3.8-flash", messages: [userTurn("read")] });
+    expect(events).toEqual([
+      { type: "message_start" },
+      { type: "tool_call_start", toolCallId: "gemini_call_0", toolName: "read_file" },
+      { type: "tool_call_delta", toolCallId: "gemini_call_0", argsJson: '{"path":' },
+      { type: "error", error: new Error("Gemini API error: stream ended before interaction completed") },
+    ]);
+  });
+
   it("isolates overlapping streams on one provider", async () => {
     const pending: Array<() => void> = [];
     vi.stubGlobal("fetch", vi.fn((_url: string, init: any) => {
@@ -455,6 +520,31 @@ describe("Interactions history conversion", () => {
     ]);
   });
 
+  it("preserves signature-only and signed text generateContent parts during legacy conversion", () => {
+    const input = toInteractionInput([
+      userTurn("q"),
+      { role: "assistant", content: [
+        {
+          type: "tool_use", toolCallId: "gemini_call_0", toolName: "read_file", toolInput: { path: "x" },
+          providerMetadata: { geminiRawTurnParts: [
+            { thought: true, thoughtSignature: "empty-thought-sig" },
+            { text: "Checking", thoughtSignature: "text-sig" },
+            { text: "", thought_signature: "trailing-empty-sig" },
+            { functionCall: { name: "read_file", args: { path: "x" } } },
+          ] },
+        },
+      ] },
+    ]);
+    expect(input).toEqual([
+      { type: "user_input", content: [{ type: "text", text: "q" }] },
+      { type: "thought", signature: "empty-thought-sig" },
+      { type: "model_output", content: [{ type: "text", text: "Checking" }] },
+      { type: "thought", signature: "text-sig" },
+      { type: "thought", signature: "trailing-empty-sig" },
+      { type: "function_call", id: "gemini_call_0", name: "read_file", arguments: { path: "x" } },
+    ]);
+  });
+
   it("adds sentinels only to unsigned call groups without mutating the input", () => {
     const input: InteractionStep[] = [
       { type: "user_input", content: [] },
@@ -463,11 +553,14 @@ describe("Interactions history conversion", () => {
       { type: "function_result", call_id: "1", result: [] },
       { type: "function_call", id: "2", name: "b", arguments: {} },
       { type: "function_call", id: "3", name: "c", arguments: {} },
+      { type: "function_result", call_id: "2", result: [] },
+      { type: "function_call", id: "4", name: "d", arguments: {}, signature: "call-sig" },
     ];
     const snapshot = JSON.stringify(input);
     expect(addThoughtSignatureSentinels(input).map((step) => step.type === "thought" ? `thought:${step.signature}` : step.type)).toEqual([
       "user_input", "thought:real", "function_call", "function_result",
       "thought:skip_thought_signature_validator", "function_call", "function_call",
+      "function_result", "function_call",
     ]);
     expect(JSON.stringify(input)).toBe(snapshot);
   });
@@ -524,13 +617,13 @@ describe("VertexAIProvider Interactions API", () => {
     expect(requests[0]!.url).toMatch(/\/chat\/completions$/);
   });
 
-  it("falls back to chat/completions after a 404 and remembers it", async () => {
+  it("falls back to chat/completions after a 404 and remembers it across model prefix forms", async () => {
     stubAuth();
     const chat = () => ({ ok: true, status: 200, body: new Response('data: {"choices":[{"delta":{"content":"x"},"finish_reason":"stop"}]}\n\n').body });
     const requests = stubFetch([() => ({ ok: false, status: 404, text: async () => "not found" }), chat, chat]);
     const provider = new VertexAIProvider("unused");
     const events = await collect(provider, { model: "vertex/gemini-3-pro-preview", messages: [userTurn("hi")] });
-    await collect(provider, { model: "vertex/gemini-3-pro-preview", messages: [userTurn("again")] });
+    await collect(provider, { model: "gemini-3-pro-preview", messages: [userTurn("again")] });
     expect(events).toEqual([
       { type: "message_start" },
       { type: "text_delta", text: "x" },
@@ -592,5 +685,17 @@ describe("VertexAIProvider Interactions API", () => {
     });
     expect(requests).toHaveLength(2);
     expect(requests[1]!.body.input[0]).toEqual({ type: "thought", signature: "skip_thought_signature_validator" });
+  });
+
+  it("does not retry a thought_signature 400 on Vertex when no sentinels are needed", async () => {
+    stubAuth();
+    const requests = stubFetch([
+      () => ({ ok: false, status: 400, text: async () => '{"error":{"message":"invalid thought_signature"}}' }),
+    ]);
+    await expect(collect(new VertexAIProvider("unused"), {
+      model: "vertex/gemini-3.8-flash",
+      messages: [userTurn("hi")],
+    })).rejects.toThrow("Vertex AI API error 400");
+    expect(requests).toHaveLength(1);
   });
 });
