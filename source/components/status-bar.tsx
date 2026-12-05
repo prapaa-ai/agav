@@ -44,14 +44,10 @@ interface Props {
   layout?: StatusBarLayout;
 }
 
-/**
- * The workspace segment: the directory name, plus the branch (or short commit)
- * in parentheses when inside a git repository. Outside a repository the branch
- * is null and only the directory name is shown.
- */
-export function formatWorkspaceSegment(dirName: string, branch: string | null | undefined): string {
-  return branch ? `${dirName} (${branch})` : dirName;
-}
+// Re-exported for callers that want the workspace label next to the footer.
+// App imports it from utils/workspace-label directly, so it does not depend on
+// this component module.
+export { formatWorkspaceSegment } from "../utils/workspace-label.js";
 
 /** Formats token counts into a compact display string. */
 function fmt(n: number): string {

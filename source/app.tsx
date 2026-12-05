@@ -63,7 +63,7 @@ import { loadScheduledTasks, cronMatches, markTaskRun } from "./config/scheduler
 import { getSharedCoordinator, reconcileWorkflowRunsOnStartup, startScheduleTicker, stopScheduleTicker } from "./background-jobs-integration.js";
 import { getSandboxName, isSandboxRequired, runInSandbox } from "./utils/sandbox.js";
 import { getCurrentBranchLabel } from "./utils/git.js";
-import { formatWorkspaceSegment } from "./components/status-bar.js";
+import { formatWorkspaceSegment } from "./utils/workspace-label.js";
 import { basename } from "node:path";
 import { expandFileMentions } from "./utils/file-mentions.js";
 import { terminalRelativePaths } from "./utils/display-path.js";
