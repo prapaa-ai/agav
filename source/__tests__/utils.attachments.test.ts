@@ -1,4 +1,6 @@
 import { describe, it, expect } from "vitest";
+import { pathToFileURL } from "node:url";
+import { resolve } from "node:path";
 
 import {
   resetAttachmentCounter,
@@ -6,10 +8,26 @@ import {
   createImageAttachmentFromData,
   createFileAttachment,
   isLargeText,
+  parseDroppedImagePaths,
   ATTACHMENT_TILE_RE,
   attachmentTileScanner,
 } from "../utils/attachments.js";
 import { getAttachment, clearAttachmentRegistry, wasEvicted } from "../utils/attachment-registry.js";
+
+describe("dropped image paths", () => {
+  it("parses quoted, escaped, and file:// image paths and rejects other pastes", () => {
+    expect(parseDroppedImagePaths("'/tmp/a b.png'")).toEqual(["/tmp/a b.png"]);
+    expect(parseDroppedImagePaths('"/tmp/a b.jpg"')).toEqual(["/tmp/a b.jpg"]);
+    expect(parseDroppedImagePaths("/tmp/a\\ b.png")).toEqual(["/tmp/a b.png"]);
+    const file = resolve("img a.png");
+    expect(parseDroppedImagePaths(pathToFileURL(file).href)).toEqual([file]);
+    expect(parseDroppedImagePaths("/tmp/x.png /tmp/y.gif")).toEqual(["/tmp/x.png", "/tmp/y.gif"]);
+    expect(parseDroppedImagePaths("hello world")).toBeNull();
+    expect(parseDroppedImagePaths("/tmp/a.png and some text")).toBeNull();
+    expect(parseDroppedImagePaths("https://example.com/a.png")).toBeNull();
+    expect(parseDroppedImagePaths("/tmp/notes.txt")).toBeNull();
+  });
+});
 
 describe("utils/attachments", () => {
   it("creates numbered text attachments with size labels", () => {

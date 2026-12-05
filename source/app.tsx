@@ -51,6 +51,7 @@ import {
   type Attachment,
   createTextAttachment,
   createImageAttachmentFromData,
+  attachDroppedImages,
 } from "./utils/attachments.js";
 import { getAttachment, clearAttachmentRegistry, compactImageAttachments, unregisterAttachment, wasEvicted } from "./utils/attachment-registry.js";
 import { getRandomHint } from "./utils/hints.js";
@@ -764,9 +765,23 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     insertLabelRef.current?.(text);
   }, []);
 
+  /** A paste that is only image file paths (e.g. a dragged-in screenshot) attaches as image tiles. */
+  const handleImagePaths = useCallback((paths: string[], rawText: string) => {
+    composerEditVersionRef.current++;
+    void attachDroppedImages(paths).then((result) => {
+      if (result.status === "attached") {
+        updateAttachments((prev) => [...prev, ...result.attachments]);
+        insertLabelRef.current?.(result.attachments.map((a) => a.label).join(" "));
+        return;
+      }
+      insertLabelRef.current?.(rawText);
+      if (result.notice) reportNotice(result.notice, "warning");
+    });
+  }, [updateAttachments, reportNotice]);
+
   // Disable paste capture while any picker (wizard, model selector, etc.) is active
   // so paste events don't silently land in the hidden InputPrompt buffer
-  useClipboardImageDetector(handleClipboardImage, !voice.phase && !pickerActive && !queueActive && !pendingConfirmation && !pendingContextWindowRequest, handleLargePaste, handleShortPaste);
+  useClipboardImageDetector(handleClipboardImage, !voice.phase && !pickerActive && !queueActive && !pendingConfirmation && !pendingContextWindowRequest, handleLargePaste, handleShortPaste, handleImagePaths);
 
   /** Run a side query independently so it never delays the active agent turn. */
   const runPsQuery = useCallback(async (query: { text: string; blocks: ContentBlock[] }) => {
