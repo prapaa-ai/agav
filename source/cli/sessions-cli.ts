@@ -1,7 +1,151 @@
 import { listSessions, deleteSession } from "../config/history.js";
+import { buildOpenAISftRecord, describeMissingReasoning, formatOpenAISftJsonl, writeSftJsonlFile, type OpenAISftRecord } from "../utils/sft-export.js";
+import { readSessionTranscript } from "../config/session-transcript.js";
 import { stripVTControlCharacters } from "node:util";
 
 const safe = (value: string) => stripVTControlCharacters(value).replace(/[\r\n]+/g, " ").replace(/[\x00-\x1f\x7f-\x9f]/g, "");
+
+const EXPORT_USAGE = "Usage: agav sessions export <id-or-prefix|--all> [--output <path>|-o <path>] [--sanitize] [--format jsonl|openai]\n";
+
+async function runSessionsExport(args: string[]): Promise<number> {
+  let all = false;
+  let sanitize = false;
+  let format = "jsonl";
+  let outputPath: string | undefined;
+  const positional: string[] = [];
+
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === "--all") {
+      all = true;
+    } else if (arg === "--sanitize") {
+      sanitize = true;
+    } else if (arg === "--output" || arg === "-o") {
+      const value = args[++i];
+      if (!value?.trim() || value.startsWith("-")) {
+        console.error(`\nError: ${arg} requires a non-empty file path.\n${EXPORT_USAGE}`);
+        return 1;
+      }
+      outputPath = value;
+    } else if (arg.startsWith("--output=")) {
+      const value = arg.slice("--output=".length);
+      if (!value.trim()) {
+        console.error(`\nError: --output requires a non-empty file path.\n${EXPORT_USAGE}`);
+        return 1;
+      }
+      outputPath = value;
+    } else if (arg === "--format") {
+      const value = args[++i];
+      if (!value?.trim() || value.startsWith("-")) {
+        console.error(`\nError: --format requires a value (jsonl or openai).\n${EXPORT_USAGE}`);
+        return 1;
+      }
+      format = value;
+    } else if (arg.startsWith("--format=")) {
+      format = arg.slice("--format=".length);
+    } else if (arg.startsWith("-")) {
+      console.error(`\nError: Unknown option '${safe(arg)}'\n${EXPORT_USAGE}`);
+      return 1;
+    } else {
+      positional.push(arg);
+    }
+  }
+
+  if (format !== "jsonl" && format !== "openai") {
+    console.error(`\nError: Unsupported export format '${safe(format)}'. Supported formats: jsonl, openai\n`);
+    return 1;
+  }
+
+  if (all && positional.length > 0) {
+    console.error(`\nError: Cannot combine --all with a session ID.\n${EXPORT_USAGE}`);
+    return 1;
+  }
+
+  if (positional.length > 1) {
+    console.error(`\nError: Unexpected argument '${safe(positional[1]!)}'\n${EXPORT_USAGE}`);
+    return 1;
+  }
+
+  const id = positional[0]?.trim();
+  if (!all && !id) {
+    console.error(`\nError: Provide a session ID or --all.\n${EXPORT_USAGE}`);
+    return 1;
+  }
+
+  const sessions = await listSessions();
+  let targets = sessions;
+  if (!all) {
+    const exact = sessions.find((s) => s.id === id);
+    const matching = exact ? [exact] : sessions.filter((s) => s.id.startsWith(id!));
+    if (matching.length === 0) {
+      console.error(`\nError: Session '${safe(id!)}' not found.\n`);
+      return 1;
+    }
+    if (matching.length > 1) {
+      console.error(`\nError: Ambiguous session ID prefix '${safe(id!)}' matches ${matching.length} sessions.\n`);
+      return 1;
+    }
+    targets = matching;
+  }
+
+  const records: OpenAISftRecord[] = [];
+  const missingReasoning: string[] = [];
+  for (const session of targets) {
+    const { record, reasoning } = buildOpenAISftRecord(await readSessionTranscript(session), {
+      format: format === "openai" ? "openai" : "distillation",
+      systemPrompt: session.systemPrompt,
+      tools: session.tools,
+      sanitize,
+    });
+    if (!record) continue;
+    records.push(record);
+    const warning = format !== "openai" && describeMissingReasoning(reasoning);
+    if (warning) missingReasoning.push(warning);
+  }
+
+  if (records.length === 0) {
+    console.error(all
+      ? "\nError: No exportable sessions with a trainable assistant turn found.\n"
+      : `\nError: Session '${safe(targets[0]!.id)}' has no exportable messages with a trainable assistant turn.\n`);
+    return 1;
+  }
+
+  if (records.length < targets.length) console.error(`Skipped ${targets.length - records.length} session(s) without a trainable assistant turn.`);
+
+  // Warnings go to stderr so piped stdout stays valid JSONL.
+  if (missingReasoning.length > 0) {
+    console.error(records.length === 1
+      ? `Warning: ${missingReasoning[0]}`
+      : `Warning: ${missingReasoning.length} of ${records.length} exported sessions have no reasoning traces (reasoning_content).`);
+  }
+
+  const jsonl = formatOpenAISftJsonl(records);
+  if (outputPath) {
+    try {
+      await writeSftJsonlFile(outputPath, jsonl);
+    } catch (error) {
+      console.error(`\nError: Failed to write export: ${error instanceof Error ? error.message : String(error)}\n`);
+      return 1;
+    }
+    console.log(`Exported ${records.length} session${records.length === 1 ? "" : "s"} to ${outputPath}`);
+    return 0;
+  }
+
+  // main exits explicitly, so wait for the entire payload (including pipe backpressure).
+  const stdout = process.stdout;
+  // Node also emits an error event for a failed write; its callback reports the failure below.
+  const onError = () => {};
+  stdout.once("error", onError);
+  try {
+    await new Promise<void>((resolve, reject) => stdout.write(jsonl, "utf8", error => error ? reject(error) : resolve()));
+    return 0;
+  } catch (error) {
+    console.error(`Error: Failed to write export: ${error instanceof Error ? error.message : String(error)}`);
+    return 1;
+  } finally {
+    stdout.off("error", onError);
+  }
+}
 
 /**
  * Handle `agav sessions <command> [args]`
@@ -10,6 +154,10 @@ export async function runSessionsCommand(
   command: string | undefined,
   args: string[],
 ): Promise<number> {
+  if (command === "export") {
+    return runSessionsExport(args);
+  }
+
   // `--json` is only accepted by `show`; every other flag is rejected early
   // (e.g. `agav sessions delete <id> --bogus`).
   const json = command === "show" && args.includes("--json");
@@ -23,7 +171,7 @@ export async function runSessionsCommand(
 
   if (!command) {
     console.error("\nUsage: agav sessions <command> [args]");
-    console.error("Commands: show, delete (alias: rm)\n");
+    console.error("Commands: show, export, delete (alias: rm)\n");
     return 1;
   }
 
@@ -93,7 +241,7 @@ export async function runSessionsCommand(
 
     default: {
       console.error(`\nError: Unknown sessions command '${command}'.`);
-      console.error("Usage: agav sessions <show|delete|rm> <session-id>\n");
+      console.error("Usage: agav sessions <show|export|delete|rm> [args]\n");
       return 1;
     }
   }

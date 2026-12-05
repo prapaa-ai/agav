@@ -151,6 +151,20 @@ describe("OpenAIProvider responses streaming", () => {
     expect(events).toContainEqual({ type: "usage", inputTokens: 10, outputTokens: 5, cacheReadTokens: 0 });
     expect(events).toContainEqual({ type: "message_end", stopReason: "completed" });
   });
+
+  it("emits thinking_delta on raw reasoning text delta", async () => {
+    mockResponsesStream([
+      { type: "response.reasoning_text.delta", delta: "Full raw reasoning trace" },
+      { type: "response.output_text.delta", delta: "Result" },
+      { type: "response.completed", response: { status: "completed", usage: { input_tokens: 10, output_tokens: 5 } } },
+    ]);
+
+    const provider = new OpenAIProvider("test-key", "responses");
+    const events = await collectEvents(provider);
+
+    expect(events).toContainEqual({ type: "thinking_delta", text: "Full raw reasoning trace" });
+    expect(events).toContainEqual({ type: "text_delta", text: "Result" });
+  });
 });
 
 describe("OpenAIProvider effort mapping", () => {
@@ -180,6 +194,18 @@ describe("OpenAIProvider effort mapping", () => {
     expect(callArgs.reasoning).toEqual({ effort: "low", summary: "concise" });
   });
 
+  it("requests native effort with reasoning summaries for GPT-6 models", async () => {
+    mockResponsesStream([
+      { type: "response.completed", response: { status: "completed", usage: { input_tokens: 1, output_tokens: 1 } } },
+    ]);
+
+    await collectEvents(new OpenAIProvider("test-key", "responses"), { model: "gpt-6.2-astra", effort: "high", systemPrompt: "Original prompt" });
+
+    const callArgs = createResponse.mock.calls[0]?.[0];
+    expect(callArgs.reasoning).toEqual({ effort: "high", summary: "concise" });
+    expect(callArgs.instructions).toBe("Original prompt");
+  });
+
   it("steers with concise prompt when model lacks native effort", async () => {
     mockChatStream([
       { choices: [{ delta: { content: "ok" }, finish_reason: "stop" }] },
@@ -198,13 +224,19 @@ describe("OpenAIProvider effort mapping", () => {
 
 
 describe("Luna chat tools", () => {
-  it.each([undefined, "high", "minimal"])("requires none even with effort %s", async (effort) => {
+  it.each([
+    [undefined, "sys"],
+    ["high", "Think carefully. Consider edge cases. Verify your reasoning.\n\nsys"],
+    ["minimal", "Be concise. Answer directly. Skip analysis unless asked.\n\nsys"],
+  ])("requires none and falls back to prompt guidance for effort %s", async (effort, prompt) => {
     mockChatStream([{ choices: [{ delta: { content: "ok" }, finish_reason: "stop" }] }]);
     await collectEvents(new OpenAIProvider("key", "chat"), {
       model: "gpt-6-luna", effort,
       tools: [{ name: "lookup", description: "lookup", inputSchema: { type: "object" } }],
     });
-    expect(createChatCompletion.mock.calls[0]?.[0].reasoning_effort).toBe("none");
+    const request = createChatCompletion.mock.calls[0]?.[0];
+    expect(request.reasoning_effort).toBe("none");
+    expect(request.messages[0].content).toBe(prompt);
   });
   it("does not force none without tools", async () => {
     mockChatStream([]);

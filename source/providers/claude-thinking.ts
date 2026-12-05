@@ -1,6 +1,15 @@
 import { createHash } from "node:crypto";
-import { applyEffortPrompt, supportsNativeEffort } from "./effort.js";
+import { applyEffortPrompt, isClaudeAlwaysThinkingModel, supportsNativeEffort } from "./effort.js";
 import type { ContentBlock, StreamEvent, StreamParams } from "./types.js";
+
+/**
+ * Ask models that already think by default to return readable summarized
+ * thinking instead of signature-only blocks. This does not enable thinking on
+ * models where it is off by default, and leaves the replay signature unchanged.
+ */
+export function claudeThinkingConfig(model: string): { type: "adaptive"; display: "summarized" } | undefined {
+  return isClaudeAlwaysThinkingModel(model) ? { type: "adaptive", display: "summarized" } : undefined;
+}
 
 /** Assemble complete, signed Claude blocks before storing them for replay. */
 export class ClaudeThinkingBlocks {

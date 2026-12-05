@@ -1,7 +1,14 @@
-import { ClaudeThinkingBlocks, claudeThinkingPrefix, toClaudeThinkingBlock } from "./claude-thinking.js";
+import { ClaudeThinkingBlocks, claudeThinkingConfig, claudeThinkingPrefix, toClaudeThinkingBlock } from "./claude-thinking.js";
 import { createSign } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { applyEffortPrompt, mapAnthropicEffort, mapOpenAIEffort, supportsNativeEffort } from "./effort.js";
+import {
+  applyEffortPrompt,
+  mapAnthropicEffort,
+  mapGeminiThinkingLevel,
+  mapOpenAIEffort,
+  supportsNativeEffort,
+  usesGeminiThinkingLevel,
+} from "./effort.js";
 import type { ContentBlock, LLMProvider, Message, StreamEvent, StreamParams, ToolSchema } from "./types.js";
 
 const CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform";
@@ -187,6 +194,31 @@ function vertexClaudeUrl(projectId: string, model: string, location: string): st
   return `${vertexHost(location)}/v1/projects/${encodeURIComponent(projectId)}/locations/${encodeURIComponent(location)}/publishers/anthropic/models/${encodeURIComponent(vertexClaudeModelName(model))}:streamRawPredict`;
 }
 
+function vertexThinkingConfig(
+  model: string,
+  effort?: import("../config/config.js").EffortLevel,
+): Record<string, unknown> | undefined {
+  const normalized = vertexModelName(model).toLowerCase();
+  // Gemini 3+ and 4+ use thinking_level (thinking_budget causes 400 errors on Gemini 4+).
+  if (usesGeminiThinkingLevel(normalized)) {
+    return {
+      include_thoughts: true,
+      ...(effort ? { thinking_level: mapGeminiThinkingLevel(normalized, effort) } : {}),
+    };
+  }
+  // Gemini 2.5 uses thinking_budget (thinking_level is rejected on 2.5).
+  if (/(?:^|\/)gemini-2\.5(?:-|$)/.test(normalized)) {
+    const config: Record<string, unknown> = { include_thoughts: true };
+    if (effort) {
+      if (effort === "minimal" || effort === "low") config.thinking_budget = 1024;
+      else if (effort === "medium") config.thinking_budget = 8192;
+      else config.thinking_budget = 24576;
+    }
+    return config;
+  }
+  return undefined;
+}
+
 function extractThoughtSignature(value: any): string | undefined {
   const signature = value?.extra_content?.google?.thought_signature
     ?? value?.extraContent?.google?.thoughtSignature
@@ -243,6 +275,7 @@ export class VertexAIProvider implements LLMProvider {
     const projectId = await this.auth.getProjectId();
     const accessToken = await this.auth.getAccessToken();
     const systemPrompt = params.systemPrompt;
+    const thinkingConfig = vertexThinkingConfig(params.model, params.effort);
     const body: Record<string, unknown> = {
       model: vertexModelName(params.model),
       messages: this.toMessages(params.messages, systemPrompt, true),
@@ -251,7 +284,11 @@ export class VertexAIProvider implements LLMProvider {
       max_tokens: params.maxTokens ?? 16384,
       stream: true,
       stream_options: { include_usage: true },
-      ...(params.effort ? { reasoning_effort: params.effort === "max" ? "high" : mapOpenAIEffort(params.effort) } : {}),
+      // Vertex AI OpenAI-compat endpoint suppresses thoughts when reasoning_effort is set;
+      // use extra_body.google.thinking_config with include_thoughts: true instead.
+      ...(thinkingConfig
+        ? { extra_body: { google: { thinking_config: thinkingConfig } } }
+        : params.effort ? { reasoning_effort: params.effort === "max" ? "high" : mapOpenAIEffort(params.effort) } : {}),
     };
 
     // Vertex AI implicit prompt caching is enabled automatically. Keeping the
@@ -314,7 +351,10 @@ export class VertexAIProvider implements LLMProvider {
       const messageSignature = extractThoughtSignature(delta) ?? extractThoughtSignature(choice);
       const thought = delta.reasoning_content ?? delta.reasoning;
       if (typeof thought === "string" && thought) yield { type: "thinking_delta", text: thought };
-      if (typeof delta.content === "string" && delta.content) yield { type: "text_delta", text: delta.content };
+      const isGoogleThought = delta.extra_content?.google?.thought === true || delta.extraContent?.google?.thought === true;
+      if (typeof delta.content === "string" && delta.content) {
+        yield { type: isGoogleThought ? "thinking_delta" : "text_delta", text: delta.content };
+      }
       // A message-level signature carries no index of its own. Attribute it to
       // a tool call in the same delta when there is one, otherwise to the call
       // that is currently streaming — assuming index 0 misfiles the signature
@@ -387,6 +427,7 @@ export class VertexAIProvider implements LLMProvider {
     const systemPrompt = nativeEffort
       ? params.systemPrompt
       : applyEffortPrompt(params.systemPrompt, params.effort ?? "medium");
+    const thinking = claudeThinkingConfig(model);
     const tools = params.tools?.map((tool, index, all) => ({
       name: tool.name,
       description: tool.description,
@@ -401,6 +442,7 @@ export class VertexAIProvider implements LLMProvider {
       ...(systemPrompt ? { system: [{ type: "text", text: systemPrompt, cache_control: { type: "ephemeral" } }] } : {}),
       ...(tools?.length ? { tools } : {}),
       ...(nativeEffort ? { output_config: { effort: nativeEffort } } : {}),
+      ...(thinking ? { thinking } : {}),
     };
     const response = await fetch(vertexClaudeUrl(projectId, model, this.location), {
       method: "POST",
