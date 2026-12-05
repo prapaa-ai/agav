@@ -459,6 +459,11 @@ function getMarked(): Marked {
   // available to the transcript's own click detection, as with image paths.
   instance.use({
     renderer: {
+      text(token) {
+        // Tight list items carry parsed inline tokens inside a text block.
+        // Render those tokens so punctuation protection reaches the output.
+        return "tokens" in token && token.tokens ? this.parser.parseInline(token.tokens) : false;
+      },
       link({ href, tokens }) {
         return renderLink(this.parser.parseInline(tokens), href);
       },
