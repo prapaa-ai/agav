@@ -876,15 +876,25 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
       // mouse-wheel-as-arrow-key from triggering costly re-renders).
       // While already browsing, a recalled multiline entry must still allow Up
       // once its caret is on the top row (the caret branch above handles the rest).
+      // With single-line text, Up and Down cycle only through entries that start
+      // with the typed text, newest first, like prefix history search in shells;
+      // an empty draft matches everything, which is exactly the unfiltered cycle.
       if (match.action === "historyUp" && (historyIndexRef.current >= 0 || !value.includes("\n")) && !suppressHistory) {
         const history = historyRef.current;
         if (history.length === 0) return;
+        const draft = historyIndexRef.current >= 0 ? (draftRef.current ?? "") : value;
+        const matches = (text: string) => draft === "" || draft.includes("\n") || text.startsWith(draft);
+        // Scan older entries for the next match; with nothing matching, keep the text.
+        let nextIdx = historyIndexRef.current + 1;
+        while (nextIdx < history.length && !matches(history[history.length - 1 - nextIdx]!)) {
+          nextIdx++;
+        }
+        if (nextIdx >= history.length) return;
         // Save the in-progress input the first time the user enters history,
         // so pressing Down all the way back restores it instead of clearing.
         if (historyIndexRef.current === -1) {
           draftRef.current = value;
         }
-        const nextIdx = Math.min(historyIndexRef.current + 1, history.length - 1);
         historyIndexRef.current = nextIdx;
         const msg = history[history.length - 1 - nextIdx]!;
         applyEdit(msg, msg.length, /* keepHistory */ true);
@@ -897,16 +907,23 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
       // because draftRef is null and the fallback is an empty string.
       if (match.action === "historyDown" && historyIndexRef.current >= 0 && !suppressHistory) {
         const history = historyRef.current;
-        if (historyIndexRef.current <= 0) {
+        const draft = draftRef.current ?? "";
+        const matches = (text: string) => draft === "" || draft.includes("\n") || text.startsWith(draft);
+        // Scan newer entries for the next match; past the newest match, restore the draft.
+        let nextIdx = historyIndexRef.current - 1;
+        while (nextIdx >= 0 && !matches(history[history.length - 1 - nextIdx]!)) {
+          nextIdx--;
+        }
+        if (nextIdx < 0) {
           historyIndexRef.current = -1;
           // Restore the draft the user was typing before they entered history.
-          const draft = draftRef.current ?? "";
+          const restore = draftRef.current ?? "";
           draftRef.current = null;
-          applyEdit(draft, draft.length);
+          applyEdit(restore, restore.length);
           return;
         }
-        historyIndexRef.current--;
-        const msg = history[history.length - 1 - historyIndexRef.current]!;
+        historyIndexRef.current = nextIdx;
+        const msg = history[history.length - 1 - nextIdx]!;
         applyEdit(msg, msg.length, /* keepHistory */ true);
         return;
       }
