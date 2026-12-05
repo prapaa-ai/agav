@@ -9,6 +9,19 @@ function run(cmd: string, args: string[]): Promise<string> {
   });
 }
 
+/**
+ * The current branch name, or the short commit hash when HEAD is detached.
+ * Returns null outside a git repository (or when git cannot report HEAD).
+ */
+export async function getCurrentBranchLabel(): Promise<string | null> {
+  const branch = await run("git", ["rev-parse", "--abbrev-ref", "HEAD"]);
+  if (!branch) return null;
+  if (branch === "HEAD") {
+    return (await run("git", ["rev-parse", "--short", "HEAD"])) || null;
+  }
+  return branch;
+}
+
 export interface GitContext {
   isRepo: boolean;
   branch: string;

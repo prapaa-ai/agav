@@ -32,6 +32,8 @@ interface Props {
   /** Background workflow activity, e.g. "workflows: 1 running · 2 need approval" (omitted when idle). */
   workflowStatus?: string;
   sandboxBackend?: string;
+  /** Pre-formatted workspace segment, e.g. "agav (feat/footer)". */
+  workspace?: string;
   branchName?: string;
   turnStartTime?: number | null;
   lastTurnDurationMs?: number | null;
@@ -40,6 +42,15 @@ interface Props {
   agentLock?: { name: string; full: boolean };
   /** Customized footer layout; omitted/invalid falls back to the default. */
   layout?: StatusBarLayout;
+}
+
+/**
+ * The workspace segment: the directory name, plus the branch (or short commit)
+ * in parentheses when inside a git repository. Outside a repository the branch
+ * is null and only the directory name is shown.
+ */
+export function formatWorkspaceSegment(dirName: string, branch: string | null | undefined): string {
+  return branch ? `${dirName} (${branch})` : dirName;
 }
 
 /** Formats token counts into a compact display string. */
@@ -114,6 +125,7 @@ export default function StatusBar({
   loopStatus,
   workflowStatus,
   sandboxBackend,
+  workspace,
   branchName,
   turnStartTime,
   lastTurnDurationMs,
@@ -173,6 +185,7 @@ export default function StatusBar({
   // skipped by buildStatusBarText, so an absent sandbox/session/duration leaves
   // no dangling separator — identical to the historical footer.
   const statusText = buildStatusBarText({
+    workspace: workspace || "",
     model: `${provider}/${model}`,
     effort: `effort: ${effort}`,
     messages: `${messageCount} msgs`,

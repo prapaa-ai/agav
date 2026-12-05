@@ -187,7 +187,7 @@ describe("CustomizeTUI", () => {
     const h = await mount();
     await h.key(ENTER); // editor; cursor on 'model' (index 0)
     // Walk down to the last row (Tips) and toggle it off.
-    for (let i = 0; i < 7; i++) await h.key(DOWN);
+    for (let i = 0; i < 8; i++) await h.key(DOWN);
     await h.key(" ");
     const last = h.changes.at(-1)!;
     expect(last.find((i) => i.id === "hint")!.enabled).toBe(false);

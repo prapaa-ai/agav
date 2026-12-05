@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildStatusBarText, type StatusBarSegments } from "../components/status-bar.js";
+import { buildStatusBarText, formatWorkspaceSegment, type StatusBarSegments } from "../components/status-bar.js";
 import { defaultStatusBarLayout, type StatusBarLayout } from "../config/status-bar-layout.js";
 
 const FULL: StatusBarSegments = {
@@ -10,20 +10,33 @@ const FULL: StatusBarSegments = {
   duration: "⏱ 1.2s",
   sandbox: "sandbox: seatbelt",
   session: "session: abc12345",
+  workspace: "agav (feat/footer)",
 };
 
 describe("buildStatusBarText", () => {
   it("renders the default layout in catalog order joined by ' · '", () => {
     expect(buildStatusBarText(FULL)).toBe(
-      "anthropic/claude · effort: high · 3 msgs · 10 ↑ 5 ↓ · ⏱ 1.2s · sandbox: seatbelt · session: abc12345",
+      "anthropic/claude · effort: high · 3 msgs · 10 ↑ 5 ↓ · ⏱ 1.2s · sandbox: seatbelt · session: abc12345 · agav (feat/footer)",
     );
   });
 
   it("skips segments with empty text, leaving no dangling separators", () => {
     const segments: StatusBarSegments = { ...FULL, sandbox: "", session: "", duration: "" };
     expect(buildStatusBarText(segments)).toBe(
-      "anthropic/claude · effort: high · 3 msgs · 10 ↑ 5 ↓",
+      "anthropic/claude · effort: high · 3 msgs · 10 ↑ 5 ↓ · agav (feat/footer)",
     );
+  });
+
+  it("omits the workspace segment when its text is empty (no dangling separator)", () => {
+    const segments: StatusBarSegments = { ...FULL, workspace: "" };
+    expect(buildStatusBarText(segments)).toBe(
+      "anthropic/claude · effort: high · 3 msgs · 10 ↑ 5 ↓ · ⏱ 1.2s · sandbox: seatbelt · session: abc12345",
+    );
+  });
+
+  it("shows just the directory name when the workspace has no branch", () => {
+    const segments: StatusBarSegments = { ...FULL, workspace: formatWorkspaceSegment("agav", null) };
+    expect(buildStatusBarText(segments)).toMatch(/ · agav$/);
   });
 
   it("honors a custom order", () => {
@@ -35,6 +48,7 @@ describe("buildStatusBarText", () => {
       { id: "duration", enabled: false },
       { id: "sandbox", enabled: false },
       { id: "session", enabled: false },
+      { id: "workspace", enabled: false },
     ];
     expect(buildStatusBarText(FULL, layout)).toBe("10 ↑ 5 ↓ · anthropic/claude");
   });
@@ -44,7 +58,16 @@ describe("buildStatusBarText", () => {
       item.id === "usage" || item.id === "sandbox" ? { ...item, enabled: false } : item,
     );
     expect(buildStatusBarText(FULL, layout)).toBe(
-      "anthropic/claude · effort: high · 3 msgs · ⏱ 1.2s · session: abc12345",
+      "anthropic/claude · effort: high · 3 msgs · ⏱ 1.2s · session: abc12345 · agav (feat/footer)",
+    );
+  });
+
+  it("hides the workspace segment when it is disabled in the layout", () => {
+    const layout = defaultStatusBarLayout().map((item) =>
+      item.id === "workspace" ? { ...item, enabled: false } : item,
+    );
+    expect(buildStatusBarText(FULL, layout)).toBe(
+      "anthropic/claude · effort: high · 3 msgs · 10 ↑ 5 ↓ · ⏱ 1.2s · sandbox: seatbelt · session: abc12345",
     );
   });
 
@@ -63,7 +86,31 @@ describe("buildStatusBarText", () => {
     // Only 'model' is saved; the rest are appended enabled by normalization.
     const layout = [{ id: "model", enabled: true }] as StatusBarLayout;
     expect(buildStatusBarText(FULL, layout)).toBe(
-      "anthropic/claude · effort: high · 3 msgs · 10 ↑ 5 ↓ · ⏱ 1.2s · sandbox: seatbelt · session: abc12345",
+      "anthropic/claude · effort: high · 3 msgs · 10 ↑ 5 ↓ · ⏱ 1.2s · sandbox: seatbelt · session: abc12345 · agav (feat/footer)",
     );
+  });
+
+  it("shows the workspace segment for an older saved layout that predates it", () => {
+    // A layout saved before the workspace segment existed must still show it.
+    const legacy = [
+      "model", "effort", "messages", "usage", "duration", "sandbox", "session", "hint",
+    ].map((id) => ({ id, enabled: true })) as StatusBarLayout;
+    expect(buildStatusBarText(FULL, legacy)).toBe(
+      "anthropic/claude · effort: high · 3 msgs · 10 ↑ 5 ↓ · ⏱ 1.2s · sandbox: seatbelt · session: abc12345 · agav (feat/footer)",
+    );
+  });
+});
+
+describe("formatWorkspaceSegment", () => {
+  it("shows the directory with its branch inside a repository", () => {
+    expect(formatWorkspaceSegment("agav", "feat/footer")).toBe("agav (feat/footer)");
+  });
+
+  it("shows a short commit in parentheses for a detached HEAD", () => {
+    expect(formatWorkspaceSegment("agav", "a1b2c3d")).toBe("agav (a1b2c3d)");
+  });
+
+  it("shows only the directory outside a repository", () => {
+    expect(formatWorkspaceSegment("agav", null)).toBe("agav");
   });
 });
