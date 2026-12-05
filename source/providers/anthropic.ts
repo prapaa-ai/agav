@@ -1,4 +1,4 @@
-import { ClaudeThinkingBlocks, claudeThinkingPrefix, toClaudeThinkingBlock } from "./claude-thinking.js";
+import { ClaudeThinkingBlocks, claudeThinkingConfig, claudeThinkingPrefix, toClaudeThinkingBlock } from "./claude-thinking.js";
 import Anthropic from "@anthropic-ai/sdk";
 import type {
   LLMProvider,
@@ -73,6 +73,7 @@ export class AnthropicProvider implements LLMProvider {
       messages: this.toMessages(params.messages),
       tools: tools as any,
       output_config: nativeEffort ? { effort: nativeEffort } : undefined,
+      thinking: claudeThinkingConfig(params.model),
     }, { signal: params.signal });
 
     // Track which content block index maps to which tool call ID

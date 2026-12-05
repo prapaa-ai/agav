@@ -9,6 +9,8 @@ import {
   applyEffortPrompt,
   supportsNativeEffort,
   mapGeminiThinkingBudget,
+  mapGeminiThinkingLevel,
+  usesGeminiThinkingLevel,
 } from "./effort.js";
 import { createHash } from "node:crypto";
 import { appendFileSync } from "node:fs";
@@ -85,13 +87,20 @@ export class GeminiProvider implements LLMProvider {
   async *stream(params: StreamParams): AsyncIterable<StreamEvent> {
     let systemPrompt = params.systemPrompt;
     let thinkingBudget: number | undefined;
+    // Gemini 3+ rejects thinkingBudget; it takes thinkingLevel and returns thought summaries only on request.
+    const levelThinking = usesGeminiThinkingLevel(params.model);
 
-    if (params.effort && supportsNativeEffort("gemini", params.model)) {
+    if (!levelThinking && params.effort && supportsNativeEffort("gemini", params.model)) {
       thinkingBudget = mapGeminiThinkingBudget(params.effort);
     }
-    if (thinkingBudget === undefined) {
+    if (!levelThinking && thinkingBudget === undefined) {
       systemPrompt = applyEffortPrompt(systemPrompt, params.effort ?? "medium");
     }
+    const thinkingConfig = levelThinking
+      ? { includeThoughts: true, ...(params.effort ? { thinkingLevel: mapGeminiThinkingLevel(params.model, params.effort) } : {}) }
+      : thinkingBudget !== undefined
+        ? (thinkingBudget > 0 ? { thinkingBudget, includeThoughts: true } : { thinkingBudget })
+        : undefined;
 
     const contents = this.toContents(params.messages);
     const tools = params.tools?.length
@@ -102,9 +111,7 @@ export class GeminiProvider implements LLMProvider {
       contents,
       generationConfig: {
         maxOutputTokens: params.maxTokens ?? 16384,
-        ...(thinkingBudget !== undefined
-          ? { thinkingConfig: { thinkingBudget } }
-          : {}),
+        ...(thinkingConfig ? { thinkingConfig } : {}),
       },
     };
 
