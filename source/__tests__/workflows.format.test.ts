@@ -75,6 +75,19 @@ describe("formatRunTree", () => {
     expect(lines.indexOf("  ● fix: running (loop fix iteration 3/10)")).toBeLessThan(lines.indexOf("      ✓ edit: passed"));
   });
 
+  it.each([
+    { outputTruncated: true, line: "      → (stdout tail only) last lines" },
+    { outputTruncated: false, line: "      → last lines" },
+    { outputTruncated: undefined, line: "      → last lines" },
+  ])("marks job output as a tail only when outputTruncated is $outputTruncated", ({ outputTruncated, line }) => {
+    const job = { requestId: "wf-1-build-1", ...(outputTruncated === undefined ? {} : { outputTruncated }) };
+    const text = formatRunTree(run(
+      [{ id: "build", type: "job", command: "npm run build" }],
+      [{ id: "build", status: "passed", output: "last lines", job }],
+    ));
+    expect(text.split("\n").at(-1)).toBe(line);
+  });
+
   it("notification waiting list includes loop body nodes", () => {
     const parked = run(nodes, [
       { id: "plan", status: "passed" },

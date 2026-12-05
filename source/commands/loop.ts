@@ -36,30 +36,41 @@ export function stopActiveLoop(): number | null {
   return ticks;
 }
 
+type IntervalUnit = "s" | "m" | "h" | "d";
+
+type ParsedInterval =
+  | { kind: "non-interval" }
+  | { kind: "zero" }
+  | { kind: "valid"; ms: number };
+
+const INTERVAL_UNIT_MS: Record<IntervalUnit, number> = {
+  s: 1000,
+  m: 60_000,
+  h: 3_600_000,
+  d: 86_400_000,
+};
+
 /**
- * Parse a short interval token into milliseconds.
+ * Parse a short interval token into a discriminated interval result.
  *
  * Accepted formats are a positive integer optionally followed by:
  * - `s` for seconds
  * - `m` for minutes
  * - `h` for hours
+ * - `d` for days
  *
  * If no suffix is provided, minutes are assumed.
  *
  * @param token Interval token such as `30s`, `5m`, `1h`, or `10`.
- * @returns The parsed interval in milliseconds, or `null` when invalid.
+ * @returns Parsed interval status (`valid`, `zero`, or `non-interval`).
  */
-function parseInterval(token: string): number | null {
+function parseInterval(token: string): ParsedInterval {
   const match = token.match(/^(\d+)(s|m|h|d)?$/);
-  if (!match) return null;
+  if (!match) return { kind: "non-interval" };
   const value = parseInt(match[1]!, 10);
-  if (value <= 0) return null;
-  const unit = match[2] ?? "m";
-  if (unit === "s") return value * 1000;
-  if (unit === "m") return value * 60_000;
-  if (unit === "h") return value * 3_600_000;
-  if (unit === "d") return value * 86_400_000;
-  return null;
+  if (value <= 0) return { kind: "zero" };
+  const unit = (match[2] as IntervalUnit | undefined) ?? "m";
+  return { kind: "valid", ms: value * INTERVAL_UNIT_MS[unit] };
 }
 
 /**
@@ -133,14 +144,20 @@ export const loopCommand: SlashCommand = {
     let prompt: string;
 
     const parsed = parseInterval(parts[0]!);
-    if (parsed !== null && parts.length > 1) {
-      if (parsed > MAX_LOOP_INTERVAL_MS) {
+    if (parts.length > 1 && parsed.kind === "zero") {
+      return {
+        type: "message",
+        text: "Loop interval must be greater than 0 (e.g. 30s, 5m, 1h).",
+      };
+    }
+    if (parts.length > 1 && parsed.kind === "valid") {
+      if (parsed.ms > MAX_LOOP_INTERVAL_MS) {
         return {
           type: "message",
           text: `Loop interval must be at most ${MAX_LOOP_INTERVAL_MS.toLocaleString("en-US")} ms (about 24.9 days).`,
         };
       }
-      intervalMs = parsed;
+      intervalMs = parsed.ms;
       prompt = parts.slice(1).join(" ");
     } else {
       intervalMs = 10 * 60_000;

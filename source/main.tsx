@@ -228,9 +228,19 @@ export function parseArgs(argv: string[]) {
     } else if (arg === "--stream") {
       flags.stream = true;
     } else if (arg === "--output-schema") {
-      flags.outputSchema = argv[++i] ?? "";
+      const schema = argv[i + 1];
+      if (!schema?.trim() || schema.startsWith("-")) {
+        process.stderr.write("Error: --output-schema requires a non-empty JSON schema or @file path.\n");
+        process.exit(1);
+      }
+      flags.outputSchema = argv[++i]!;
     } else if (arg.startsWith("--output-schema=")) {
-      flags.outputSchema = arg.slice("--output-schema=".length);
+      const schema = arg.slice("--output-schema=".length);
+      if (!schema.trim() || schema.startsWith("-")) {
+        process.stderr.write("Error: --output-schema requires a non-empty JSON schema or @file path.\n");
+        process.exit(1);
+      }
+      flags.outputSchema = schema;
     } else if (arg === "--name") {
       const nextArg = argv[i + 1];
       if (nextArg !== undefined && !nextArg.startsWith("-")) {
@@ -763,7 +773,7 @@ export async function main() {
     $ agav sessions show <id-or-prefix> [--json]  Show saved session metadata
     $ agav sessions export <id|--all> [-o path] [--sanitize] [--format jsonl|openai]  Export training JSONL
     $ agav sessions delete <id>    Delete a saved session (alias: rm)
-    $ agav mcp list                List configured MCP servers without connecting
+    $ agav mcp list [--json]       List configured MCP servers without connecting
     $ agav mcp auth <name>         Sign in to an OAuth-protected MCP server
     $ agav mcp logout <name>       Remove cached MCP OAuth credentials
     $ agav workflows help          Background JSON/YAML tool/approval/job workflows (opt-in)
