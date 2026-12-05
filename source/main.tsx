@@ -763,7 +763,7 @@ export async function main() {
     $ agav sessions show <id-or-prefix> [--json]  Show saved session metadata
     $ agav sessions export <id|--all> [-o path] [--sanitize] [--format jsonl|openai]  Export training JSONL
     $ agav sessions delete <id>    Delete a saved session (alias: rm)
-    $ agav mcp list                List configured MCP servers without connecting
+    $ agav mcp list [--json]       List configured MCP servers without connecting
     $ agav mcp auth <name>         Sign in to an OAuth-protected MCP server
     $ agav mcp logout <name>       Remove cached MCP OAuth credentials
     $ agav workflows help          Background JSON/YAML tool/approval/job workflows (opt-in)
