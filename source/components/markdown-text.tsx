@@ -459,6 +459,14 @@ function getMarked(): Marked {
   // available to the transcript's own click detection, as with image paths.
   instance.use({
     renderer: {
+      // marked-terminal prefixes every heading with its `#` markers and only the
+      // post-processing in `renderMarkdown` strips them, for levels 1-3. Draw
+      // levels 4-6 without markers too, in plain bold so they stay subordinate
+      // to the bold cyan of levels 1-3.
+      heading({ tokens, depth }) {
+        if (depth < 4) return false;
+        return "\n" + chalk.bold(this.parser.parseInline(tokens)) + "\n\n\n";
+      },
       link({ href, tokens }) {
         return renderLink(this.parser.parseInline(tokens), href);
       },
