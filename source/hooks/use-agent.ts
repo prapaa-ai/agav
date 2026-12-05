@@ -1056,7 +1056,7 @@ export function useAgent(
         ...(followUpMessages ?? []),
       ]);
 
-      turnConversation.addUserMessage(submittedText, submittedBlocks, visibleText, trimmed, invocationReason);
+      turnConversation.addUserMessage(submittedText, submittedBlocks, visibleText, trimmed, invocationReason, isAutoContinuation);
 
       setIsLoading(true);
       updateTurnStart(Date.now());
