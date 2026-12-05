@@ -459,6 +459,12 @@ function getMarked(): Marked {
   // available to the transcript's own click detection, as with image paths.
   instance.use({
     renderer: {
+      // marked-terminal draws a rule as hyphens across the whole terminal width
+      // (nothing at all when the width is unknown), which overflows the message
+      // indent and wraps. Draw a single dim divider in the usable width instead.
+      hr() {
+        return chalk.dim("─".repeat(currentWidth())) + "\n\n";
+      },
       link({ href, tokens }) {
         return renderLink(this.parser.parseInline(tokens), href);
       },
