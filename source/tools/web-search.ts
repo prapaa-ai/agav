@@ -30,6 +30,10 @@ export const webSearchTool: ToolDefinition = {
   },
 
   async execute(input): Promise<ToolResult> {
+    const query = input.query;
+    if (typeof query !== "string" || !query.trim()) {
+      return { output: "A non-empty search query is required.", isError: true };
+    }
     const requestedLimit = input.max_results;
     if (requestedLimit !== undefined && (
       typeof requestedLimit !== "number" ||
@@ -40,7 +44,6 @@ export const webSearchTool: ToolDefinition = {
       return { output: `max_results must be an integer between 1 and ${MAX_RESULTS}`, isError: true };
     }
     const limit = requestedLimit ?? DEFAULT_MAX_RESULTS;
-    const query = String(input.query);
 
     try {
       const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`;

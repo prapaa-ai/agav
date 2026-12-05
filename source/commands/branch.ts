@@ -73,22 +73,26 @@ export const branchCommand: SlashCommand = {
     }
 
     const debug = context.getDebugState();
+    const compacted = context.conversation.wasCompacted;
+    const exportContext = context.conversation.getExportContext();
+    exportContext.transcriptPrefix = exportContext.transcriptPrefix?.map(message => ({ ...message, inherited: true }));
     const branchId = await saveSession(
       messages,
       context.config.model,
       context.config.provider,
       undefined,
       debug.tokenUsage,
-      context.conversation.wasCompacted,
+      compacted,
       name,
       context.currentSessionId,
       undefined,
       true,
       // The branch inherits the totals, so it inherits their attribution too.
       debug.usageAttribution,
+      exportContext,
     );
     context.activateSession(branchId, name);
-    context.conversation.setMessages(messages, context.conversation.wasCompacted);
+    context.conversation.setMessages(messages, compacted, exportContext);
 
     const shortId = branchId.slice(0, 8);
     return {
