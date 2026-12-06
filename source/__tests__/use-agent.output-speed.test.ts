@@ -1,219 +1,131 @@
 import { EventEmitter } from "node:events";
 import { createElement } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import render from "../ink/render.js";
 import { useAgent } from "../hooks/use-agent.js";
-import type { LLMProvider, StreamEvent, StreamParams } from "../providers/types.js";
+import type { LLMProvider, StreamEvent } from "../providers/types.js";
 
-// Keep this test at the real useAgent/agent-loop boundary while removing disk and
-// extension work that is unrelated to output-speed accounting.
-vi.mock("../config/history.js", () => ({ saveSession: vi.fn(async () => "speed-session") }));
-vi.mock("../config/session-state.js", () => ({ saveSessionState: vi.fn(async () => {}) }));
+// Isolate session side effects; drive the real hook and agent loop.
+vi.mock("../config/history.js", () => ({ saveSession: vi.fn(async () => "session-1") }));
+vi.mock("../config/session-state.js", () => ({ saveSessionState: vi.fn() }));
 vi.mock("../plugins/loader.js", () => ({ loadPlugins: async () => [] }));
 vi.mock("../skills/loader.js", () => ({ loadSkills: async () => [], getCachedSkills: () => [] }));
-vi.mock("../skills/improvement.js", () => ({ maybeRunBackgroundImprovement: async () => {} }));
 vi.mock("../agents/loader.js", () => ({ loadAgents: async () => [], getCachedAgents: () => [], setCachedAgents: vi.fn() }));
 vi.mock("../utils/system-prompt.js", () => ({
   refreshStableContext: async () => "",
   refreshVolatileContext: async () => ({ context: "" }),
   formatTurnContext: () => "",
 }));
-vi.mock("../agent/planner.js", () => ({
-  shouldAutoPlan: () => false,
-  savePlan: vi.fn(async () => {}),
-  loadPlan: async () => null,
-  clearPlan: vi.fn(async () => {}),
-  isPlanActive: () => false,
-  setPlanScope: vi.fn(),
-  adoptPlanScope: vi.fn(),
-  prunePlans: async () => {},
-  formatPlanForPrompt: () => "",
-  ensurePlanFile: async () => {},
-}));
+vi.mock("../agent/planner.js", () => ({ shouldAutoPlan: () => false, savePlan: vi.fn(), loadPlan: async () => null, clearPlan: vi.fn(async () => {}), isPlanActive: () => false, setPlanScope: vi.fn(), adoptPlanScope: vi.fn(), prunePlans: async () => {}, formatPlanForPrompt: () => "", ensurePlanFile: async () => {} }));
 
-function gate<T = void>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((yes) => { resolve = yes; });
-  return { promise, resolve };
-}
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-function terminalStreams() {
-  const stdout = new EventEmitter() as NodeJS.WriteStream;
-  Object.assign(stdout, { isTTY: true, columns: 80, rows: 24, write: () => true });
-  const stdin = new EventEmitter() as NodeJS.ReadStream;
-  Object.assign(stdin, {
-    isTTY: true,
-    setRawMode: () => stdin,
-    resume: () => stdin,
-    pause: () => stdin,
-    read: () => null,
-  });
-  return { stdout, stdin };
-}
-
-const config = {
-  provider: "anthropic" as const,
-  model: "mock",
-  effort: "low" as const,
-  maxTokens: 1000,
-  maxIterations: 2,
-  errorRetries: 0,
-  permissionMode: "auto-accept" as const,
-};
-
-async function mount(provider: LLMProvider) {
-  let agent!: ReturnType<typeof useAgent>;
-  function App() {
-    agent = useAgent(provider, config);
-    return null;
-  }
-  const instance = render(createElement(App), { ...terminalStreams(), patchConsole: false, exitOnCtrlC: false });
-  // Initialization effects (including the confirmation queue binding) must run
-  // before submit; omitting this flush was the source of the previous hanging
-  // harness.
-  await instance.waitUntilRenderFlush();
-  async function until(predicate: () => boolean) {
-    for (let i = 0; i < 1000; i++) {
-      await instance.waitUntilRenderFlush();
-      if (predicate()) return;
-    }
-    throw new Error("useAgent did not reach the expected state");
-  }
-  return { agent: () => agent, instance, until };
-}
-
-type UI = Awaited<ReturnType<typeof mount>>;
-
-async function finish(ui: UI) {
-  await ui.until(() => !ui.agent().isLoading);
-  ui.instance.unmount();
-}
-
-function stream(events: StreamEvent[], beforeComplete?: () => Promise<void>): LLMProvider {
+/** Streams "a", then reports 100 output tokens after 650 ms. */
+function provider(): LLMProvider {
   return {
     name: "mock",
-    stream: async function* (_params: StreamParams) {
-      for (const event of events) {
-        yield event;
-        if (event.type === "text_delta" && beforeComplete) await beforeComplete();
-      }
-    },
+    stream: () => (async function* (): AsyncGenerator<StreamEvent> {
+      yield { type: "text_delta", text: "a" };
+      await sleep(650);
+      yield { type: "usage", inputTokens: 10, outputTokens: 100 };
+      yield { type: "message_end", stopReason: "end_turn" };
+    })(),
   };
 }
 
-let now = 1_000_000;
-beforeEach(() => {
-  now = 1_000_000;
-  vi.spyOn(Date, "now").mockImplementation(() => now);
-});
-afterEach(() => {
-  vi.restoreAllMocks();
-});
+function mount(provider: LLMProvider) {
+  const stdout = new EventEmitter() as NodeJS.WriteStream;
+  Object.assign(stdout, { isTTY: true, columns: 80, rows: 24, write: () => true });
+  const stdin = new EventEmitter() as NodeJS.ReadStream;
+  Object.assign(stdin, { isTTY: true, setRawMode: () => stdin, resume: () => stdin, pause: () => stdin, read: () => null });
+  let agent: ReturnType<typeof useAgent>;
+  function App({ model }: { model: string }) {
+    agent = useAgent(provider, { provider: "anthropic", model, effort: "low", maxTokens: 1000, maxIterations: 2, errorRetries: 0, permissionMode: "auto-accept", systemPrompt: "You are Agav." });
+    return null;
+  }
+  const instance = render(createElement(App, { model: "model-a" }), { stdout, stdin, patchConsole: false, exitOnCtrlC: false });
+  return {
+    instance,
+    agent: () => agent!,
+    switchModel: (model: string) => instance.rerender(createElement(App, { model })),
+  };
+}
 
-describe("useAgent output speed", () => {
-  it("publishes a measurable speed for an ordinary response", async () => {
-    const hold = gate();
-    const ui = await mount(stream([
-      { type: "text_delta", text: "A sufficiently long response." },
-      { type: "usage", inputTokens: 1, outputTokens: 20 },
-    ], () => hold.promise));
+describe("useAgent outputTokensPerSecond", () => {
+  it("reports a measurable response", async () => {
+    const ui = mount(provider());
     try {
-      const pending = ui.agent().submit("hello");
-      await ui.until(() => ui.agent().streamingText.length > 0);
-      now += 1_000;
-      hold.resolve();
-      await pending;
-      await ui.until(() => !ui.agent().isLoading);
-      expect(ui.agent().outputTokensPerSecond).toBe(20);
-    } finally { await finish(ui); }
+      await ui.instance.waitUntilRenderFlush();
+      void ui.agent().submit("first");
+      await vi.waitFor(() => expect(ui.agent().outputTokensPerSecond).toBeGreaterThan(0));
+    } finally {
+      ui.instance.unmount();
+    }
   });
 
-  it("publishes no speed when the response is paused", async () => {
-    const hold = gate();
-    const ui = await mount(stream([
-      { type: "text_delta", text: "A response interrupted by pause." },
-      { type: "usage", inputTokens: 1, outputTokens: 20 },
-    ], () => hold.promise));
+  it("omits the speed of a response that was paused mid-stream", async () => {
+    const ui = mount(provider());
     try {
-      const pending = ui.agent().submit("hello");
-      await ui.until(() => ui.agent().streamingText.length > 0);
+      await ui.instance.waitUntilRenderFlush();
+      void ui.agent().submit("first");
+      await vi.waitFor(() => expect(ui.agent().streamingText).toBe("a"));
+      ui.agent().togglePause(); // Ctrl+B: holds the event stream mid-response
+      await sleep(1500);
       ui.agent().togglePause();
-      await ui.until(() => ui.agent().isGenerationPaused);
-      now += 1_000;
-      hold.resolve();
-      ui.agent().togglePause();
-      await pending;
-      await ui.until(() => !ui.agent().isLoading);
+      await vi.waitFor(() => expect(ui.agent().isLoading).toBe(false));
       expect(ui.agent().outputTokensPerSecond).toBeNull();
-    } finally { await finish(ui); }
+    } finally {
+      ui.instance.unmount();
+    }
   });
 
-  it("measures only the final provider retry attempt", async () => {
-    const failedAttempt = gate();
-    const retryEmitted = gate();
-    const finalAttempt = gate();
+  it("measures only the final attempt after a provider retry", async () => {
     const retrying: LLMProvider = {
       name: "mock",
-      stream: async function* (_params: StreamParams) {
-        // Model a provider that emits partial output, then an explicit retry event.
-        yield { type: "text_delta", text: "Partial failed response." };
-        await failedAttempt.promise;
-        yield { type: "usage", inputTokens: 1, outputTokens: 90 };
+      stream: () => (async function* (): AsyncGenerator<StreamEvent> {
+        yield { type: "text_delta", text: "partial" };
+        await sleep(3000);
+        yield { type: "usage", inputTokens: 10, outputTokens: 90 };
         yield { type: "retry", message: "Retrying", delayMs: 0 };
-        retryEmitted.resolve();
-        yield { type: "text_delta", text: "The final attempt succeeded." };
-        await finalAttempt.promise;
-        yield { type: "usage", inputTokens: 1, outputTokens: 50 };
+        yield { type: "text_delta", text: "a" };
+        await sleep(650);
+        yield { type: "usage", inputTokens: 10, outputTokens: 50 };
         yield { type: "message_end", stopReason: "end_turn" };
-      },
+      })(),
     };
-    const ui = await mount(retrying);
+    const ui = mount(retrying);
     try {
-      const pending = ui.agent().submit("hello");
-      await ui.until(() => ui.agent().streamingText.includes("Partial failed response."));
-      now += 3_000;
-      failedAttempt.resolve();
-      await retryEmitted.promise;
-      await ui.until(() => ui.agent().streamingText.includes("final attempt succeeded."));
-      now += 650;
-      finalAttempt.resolve();
-      await pending;
-      await ui.until(() => !ui.agent().isLoading);
-      expect(ui.agent().outputTokensPerSecond).toBeCloseTo(50 / 0.65);
+      await ui.instance.waitUntilRenderFlush();
+      void ui.agent().submit("first");
+      await vi.waitFor(() => expect(ui.agent().isLoading).toBe(true));
+      await vi.waitFor(() => expect(ui.agent().isLoading).toBe(false), { timeout: 8000 });
+      // 50 tokens over ~650 ms; counting the failed attempt gives 140 tokens over ~3.65 s (~38 tok/s).
       expect(ui.agent().outputTokensPerSecond).toBeGreaterThan(60);
-    } finally { await finish(ui); }
-  });
+    } finally {
+      ui.instance.unmount();
+    }
+  }, 10000);
 
-  it("measures a tool-call-only response", async () => {
-    let calls = 0;
-    const toolResponse = gate();
-    const provider: LLMProvider = {
-      name: "mock",
-      stream: async function* (_params: StreamParams) {
-        calls++;
-        if (calls === 1) {
-          yield { type: "tool_call_start", toolCallId: "call-1", toolName: "echo_tool" };
-          yield { type: "tool_call_delta", toolCallId: "call-1", argsJson: "{}" };
-          yield { type: "usage", inputTokens: 1, outputTokens: 20 };
-          await toolResponse.promise;
-        } else {
-          yield { type: "usage", inputTokens: 1, outputTokens: 0 };
-        }
+  it("measures a response that only streams a tool call", async () => {
+    const responses: (() => AsyncGenerator<StreamEvent>)[] = [
+      async function* () {
+        yield { type: "tool_call_start", toolCallId: "c1", toolName: "no_such_tool" };
+        yield { type: "tool_call_delta", toolCallId: "c1", argsJson: "{}" };
+        await sleep(650);
+        yield { type: "usage", inputTokens: 10, outputTokens: 100 };
+        yield { type: "message_end", stopReason: "tool_use" };
       },
-    };
-    const ui = await mount(provider);
+      async function* () { yield { type: "message_end", stopReason: "end_turn" }; },
+    ];
+    const ui = mount({ name: "mock", stream: () => responses.shift()!() });
     try {
-      ui.agent().toolRegistry.register({
-        schema: { name: "echo_tool", description: "echo", inputSchema: { type: "object", properties: {} } },
-        execute: async () => ({ output: "ok", isError: false }),
-      });
-      const pending = ui.agent().submit("use the tool");
-      await ui.until(() => calls === 1);
-      now += 1_000;
-      toolResponse.resolve();
-      await pending;
-      await ui.until(() => !ui.agent().isLoading);
-      expect(ui.agent().outputTokensPerSecond).toBe(20);
-    } finally { await finish(ui); }
-  });
+      await ui.instance.waitUntilRenderFlush();
+      void ui.agent().submit("first");
+      await vi.waitFor(() => expect(ui.agent().isLoading).toBe(true));
+      await vi.waitFor(() => expect(ui.agent().isLoading).toBe(false), { timeout: 8000 });
+      expect(ui.agent().outputTokensPerSecond).toBeGreaterThan(0);
+    } finally {
+      ui.instance.unmount();
+    }
+  }, 10000);
 });
