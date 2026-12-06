@@ -142,7 +142,7 @@ const UserMessage = React.memo(function UserMessage({ message, columns, onOpenRe
 });
 
 /** Renders a compact preview of diff output. */
-const DiffView = React.memo(function DiffView({ diffLines }: { diffLines: DiffLine[] }) {
+export const DiffView = React.memo(function DiffView({ diffLines, moreLabel = "more lines" }: { diffLines: DiffLine[]; moreLabel?: string }) {
   const theme = getTheme();
   const maxLines = 40;
   const truncated = diffLines.length > maxLines;
@@ -188,7 +188,7 @@ const DiffView = React.memo(function DiffView({ diffLines }: { diffLines: DiffLi
         );
       })}
       {truncated && (
-        <Text dimColor>{"     ... "}{diffLines.length - maxLines} more lines</Text>
+        <Text dimColor>{"     ... "}{diffLines.length - maxLines} {moreLabel}</Text>
       )}
     </Box>
   );
