@@ -28,15 +28,16 @@ export function levenshtein(a: string, b: string, max = Infinity): number {
 }
 
 /**
- * Closest candidate to `input` within edit distance 3, or undefined.
- * Candidates whose length differs from the input by more than 2 are skipped
+ * Closest candidate to `input` within the given edit distance, or undefined.
+ * Candidates whose length differs from the input by more than the maximum
+ * distance are skipped
  * so wildly different strings never get suggested.
  */
-export function findClosest(input: string, candidates: Iterable<string>): string | undefined {
+export function findClosest(input: string, candidates: Iterable<string>, maxDistance = 3): string | undefined {
   let best: string | undefined;
-  let bestDist = 4;
+  let bestDist = maxDistance + 1;
   for (const candidate of candidates) {
-    if (Math.abs(input.length - candidate.length) > 2) continue;
+    if (Math.abs(input.length - candidate.length) > maxDistance) continue;
     const d = levenshtein(input, candidate, bestDist - 1);
     if (d < bestDist) { bestDist = d; best = candidate; }
   }
