@@ -88,3 +88,21 @@ it("exits on the first Ctrl+C when the composer is empty", async () => {
     expect(ui.output()).not.toContain(NOTICE);
   } finally { ui.stop(); }
 });
+
+it("still exits on the first Ctrl+C while a tool confirmation is open", async () => {
+  const ui = await mount();
+  try {
+    const idle = vi.mocked(useAgent).mock.results.at(-1)!.value as ReturnType<typeof useAgent>;
+    let state = idle;
+    vi.mocked(useAgent).mockImplementation(() => state);
+    ui.key("draf");
+    await vi.waitFor(() => expect(ui.output()).toContain("draf"));
+    // A turn is running and a tool confirmation hides the composer, which still holds the draft.
+    state = { ...idle, isLoading: true, pendingConfirmation: { toolName: "run_command", input: { command: "echo confirm-me" }, resolve: vi.fn() } } as unknown as ReturnType<typeof useAgent>;
+    ui.key("t");
+    await vi.waitFor(() => expect(ui.output()).toContain("confirm-me"));
+    ui.key("\x03");
+    await vi.waitFor(() => expect(ui.unmount).toHaveBeenCalled());
+    expect(ui.output()).not.toContain(NOTICE);
+  } finally { ui.stop(); }
+});

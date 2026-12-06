@@ -1139,7 +1139,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     // Ink no longer exits on Ctrl+C (main passes exitOnCtrlC: false so workflows can settle),
     // so an idle Ctrl+C must take the same clean exit path explicitly.
     if (rawKey.ctrl && rawChar === "c") {
-      if (!exitConfirmRef.current && (readPromptRef.current?.() ?? input).length > 0) {
+      if (!exitConfirmRef.current && !isLoading && !requestPendingRef.current && (readPromptRef.current?.() ?? input).length > 0) {
         armExitConfirm();
         return;
       }
