@@ -63,6 +63,21 @@ describe("commands/registry", () => {
     });
   });
 
+  it("avoids unrelated suggestions for short inputs and suggests virtual help commands", async () => {
+    const registry = new CommandRegistry();
+    for (const input of ["/x", "/qq", "/pss"]) {
+      expect(await registry.execute(input, createContext())).toEqual({
+        type: "message", text: `Unknown command: ${input}. Type /help for available commands.`,
+      });
+    }
+    expect(await registry.execute("/exti", createContext())).toMatchObject({
+      text: "Unknown command: /exti. Did you mean /exit?",
+    });
+    expect(await registry.execute("/help pss", createContext())).toMatchObject({
+      text: "Unknown command: /pss. Did you mean /ps?",
+    });
+  });
+
   it("dispatches to a registered command with parsed args", async () => {
     const registry = new CommandRegistry();
     const context = createContext();

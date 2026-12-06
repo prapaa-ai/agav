@@ -129,7 +129,8 @@ export class CommandRegistry {
 
     const command = this.commands.get(name)
     if (!command) {
-      const suggestion = findClosest(name, this.commands.keys())
+      const maxDistance = Math.min(3, Math.max(1, Math.floor(name.length / 2)))
+      const suggestion = findClosest(name, this.commands.keys(), maxDistance)
       return {
         type: "message",
         text: suggestion

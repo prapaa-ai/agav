@@ -68,7 +68,9 @@ export function createHelpCommand(
         const cmd = commandMap.get(query);
         const virtual = VIRTUAL_COMMANDS[query];
         if (!cmd && !virtual) {
-          const suggestion = findClosest(query, commandMap.keys());
+          const maxDistance = Math.min(3, Math.max(1, Math.floor(query.length / 2)));
+          const candidates = [...commandMap.keys(), ...Object.keys(VIRTUAL_COMMANDS)];
+          const suggestion = findClosest(query, candidates, maxDistance);
           return { type: "message", text: suggestion
             ? `Unknown command: /${query}. Did you mean /${suggestion}?`
             : `Unknown command: /${query}` };
