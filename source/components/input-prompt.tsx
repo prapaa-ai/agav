@@ -563,8 +563,13 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
   const activeFileToken = getActiveFileToken(text, cursorPos);
   const showSuggestions = !activeFileToken && text.startsWith("/") && !text.includes(" ") && text.length >= 1;
   const partial = text.slice(1).toLowerCase();
-  const matchingCommands = showSuggestions
+  const prefixCommands = showSuggestions
     ? commands.filter((c) => c.name.startsWith(partial))
+    : [];
+  // Commands that contain the typed text elsewhere in the name come after the
+  // prefix matches, so Tab still picks the same command when one exists.
+  const matchingCommands = showSuggestions
+    ? [...prefixCommands, ...commands.filter((c) => !c.name.startsWith(partial) && c.name.includes(partial))]
     : [];
   const hasCommandSuggestions = matchingCommands.length > 0;
   const hasFileSuggestions = Boolean(activeFileToken) && fileSuggestions.length > 0;
@@ -582,9 +587,9 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
     // and the name isn't an exact single hit), defer to the dropdown's own hint
     // so the line doesn't show a hint for a command the user may not pick.
     const trailingSpace = exact[2] === " ";
-    if (!trailingSpace && matchingCommands.length > 1) return null;
+    if (!trailingSpace && prefixCommands.length > 1) return null;
     const name = exact[1]!.toLowerCase();
-    const command = matchingCommands.find((c) => c.name.toLowerCase() === name)
+    const command = prefixCommands.find((c) => c.name.toLowerCase() === name)
       ?? (trailingSpace ? commands.find((c) => c.name.toLowerCase() === name) : undefined);
     return command?.argumentHint ?? null;
   })();
