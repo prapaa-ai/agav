@@ -25,7 +25,7 @@ it.each([
   [{ thinkingShortcut: "Ctrl+G", showThinking: true }, "Thinking (1,234 chars) · Ctrl+G to hide"],
   [{ thinkingShortcut: "" }, "Thinking (1,234 chars)..."],
   [{ thinkingShortcut: "Ctrl+T", isPaused: true }, "Paused (1234 chars)..."],
-  [{ thinkingShortcut: "Ctrl+T", thinkingText: "" }, "Thinking · Ctrl+T to show"],
+  [{ thinkingShortcut: "Ctrl+T", thinkingText: "" }, "Thinking..."],
 ])("renders the thinking state for %j", async (props, expected) => {
   await expectResponse(props, expected);
 });

@@ -45,7 +45,7 @@ export default function StreamingResponse({ text, thinkingText, isLoading, showT
           <Text color={isPaused ? "yellow" : "cyan"}>
             {isPaused ? "⏸" : <Spinner />}
           </Text>
-          <Text dimColor> {isPaused ? "Paused..." : `Thinking${thinkingSuffix}`}</Text>
+          <Text dimColor> {isPaused ? "Paused..." : "Thinking..."}</Text>
         </Box>
       ) : null}
       {isThinking ? (
