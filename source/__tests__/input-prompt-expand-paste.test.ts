@@ -124,9 +124,9 @@ const press = async (instance: { waitUntilRenderFlush: () => Promise<void> }, st
 
 describe("expanded paste inspection", () => {
   it("recalls history only after reaching the first visual row and restores the exact soft-wrapped draft", async () => {
-    const history = "previous prompt";
     const text = "a".repeat(COLS - 2) + "bc";
     const draft = text + " "; // Registered inserts retain their trailing separator.
+    const history = draft + "earlier";
     const { instance, stdin } = await mount("", { resumeUserMessages: [history] });
     try {
       insertFn!(text);
@@ -160,10 +160,11 @@ describe("expanded paste inspection", () => {
   });
 
   it("restores the draft after recalling a soft-wrapped history entry", async () => {
-    const { instance, stdin } = await mount("draft", { resumeUserMessages: ["a".repeat(100)] });
+    const history = "draft " + "a".repeat(100);
+    const { instance, stdin } = await mount("draft", { resumeUserMessages: [history] });
     try {
       await press(instance, stdin, "\x1b[A");
-      expect(currentValue).toBe("a".repeat(100));
+      expect(currentValue).toBe(history);
       await press(instance, stdin, "\x1b[B");
       expect(currentValue).toBe("draft");
     } finally { instance.unmount(); }
