@@ -5,11 +5,18 @@ import { getToolLabel, getToolSummary, isBookkeepingTool } from "../utils/tool-l
 import { terminalRelativePaths, terminalToolValue } from "../utils/display-path.js";
 import type { DiffLine } from "../utils/diff.js";
 import { renderMarkdown } from "./markdown-text.js";
+import { formatDuration } from "./status-bar.js";
 
 function formatTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
   if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
   return String(n);
+}
+
+/** Whole seconds under a minute ("42s"), then the footer's turn timer format ("12m 34s", "1h 5m"). */
+export function formatSubagentElapsed(ms: number): string {
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  return seconds < 60 ? `${seconds}s` : formatDuration(seconds * 1000);
 }
 
 /** Props for rendering subagent execution progress. */
@@ -22,7 +29,7 @@ interface Props {
 
 /** Displays subagent progress in compact or detailed form. */
 export default function SubagentDisplay({ progress, mode = "compact", index, active }: Props) {
-  const elapsed = Math.round((Date.now() - progress.startedAt) / 1000);
+  const elapsed = formatSubagentElapsed(Date.now() - progress.startedAt);
   const totalTools = progress.totalToolCalls;
   const prefix = index != null ? `[${index + 1}] ` : "";
 
@@ -36,7 +43,7 @@ export default function SubagentDisplay({ progress, mode = "compact", index, act
 /** Renders a one-line summary of subagent progress. */
 function CompactView({ progress, elapsed, totalTools, prefix, active }: {
   progress: SubagentProgress;
-  elapsed: number;
+  elapsed: string;
   totalTools: number;
   prefix: string;
   active?: boolean;
@@ -54,7 +61,7 @@ function CompactView({ progress, elapsed, totalTools, prefix, active }: {
         <Text color="green">{"✓ "}</Text>
         <Text bold color="cyan" inverse={active}>{progress.title}</Text>
         {progress.model && <Text dimColor> · {progress.model}</Text>}
-        <Text dimColor> ({totalTools} tool{totalTools !== 1 ? "s" : ""}, {elapsed}s{tokenSummary})</Text>
+        <Text dimColor> ({totalTools} tool{totalTools !== 1 ? "s" : ""}, {elapsed}{tokenSummary})</Text>
       </Box>
     );
   }
@@ -65,6 +72,7 @@ function CompactView({ progress, elapsed, totalTools, prefix, active }: {
         <Text dimColor>{"  "}{prefix}</Text>
         <Text color="red">{"✗ "}</Text>
         <Text bold color="cyan" inverse={active}>{progress.title}</Text>
+        <Text dimColor> ({elapsed}{totalTools > 0 ? ` · ${totalTools} tool${totalTools !== 1 ? "s" : ""}` : ""})</Text>
         <Text dimColor> — {terminalRelativePaths(progress.error ?? "error")}</Text>
       </Box>
     );
@@ -75,7 +83,7 @@ function CompactView({ progress, elapsed, totalTools, prefix, active }: {
       <Text dimColor>{"  "}{prefix}</Text>
       <Text color="cyan"><Spinner />{" "}</Text>
       <Text bold color="cyan" inverse={active}>{progress.title}</Text>
-      <Text dimColor> ({elapsed}s{totalTools > 0 ? ` · ${totalTools} tool${totalTools !== 1 ? "s" : ""}` : ""}{tokenSummary})</Text>
+      <Text dimColor> ({elapsed}{totalTools > 0 ? ` · ${totalTools} tool${totalTools !== 1 ? "s" : ""}` : ""}{tokenSummary})</Text>
     </Box>
   );
 }
@@ -83,7 +91,7 @@ function CompactView({ progress, elapsed, totalTools, prefix, active }: {
 /** Renders detailed subagent progress with tool activity and output. */
 function DetailView({ progress, elapsed }: {
   progress: SubagentProgress;
-  elapsed: number;
+  elapsed: string;
 }) {
   const recentTools = progress.toolCalls;
 
@@ -99,7 +107,7 @@ function DetailView({ progress, elapsed }: {
         )}
         <Text bold color="cyan">{progress.title}</Text>
         {progress.model && <Text dimColor> · {progress.model}</Text>}
-        <Text dimColor> ({elapsed}s)</Text>
+        <Text dimColor> ({elapsed})</Text>
       </Box>
 
       <Box flexDirection="column" paddingLeft={2} marginTop={1}>
