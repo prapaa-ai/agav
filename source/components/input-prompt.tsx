@@ -299,6 +299,11 @@ function isWithinRoot(root: string, candidate: string): boolean {
   return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !rel.startsWith(sep));
 }
 
+/** Returns history entries matching `prefix` (oldest first), or all entries when `prefix` is empty. */
+function matchingHistoryEntries(history: string[], prefix: string): string[] {
+  return prefix === "" ? history : history.filter((entry) => entry.startsWith(prefix));
+}
+
 /** Renders the interactive prompt with history, completion, and paste handling. */
 export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPaste, canExpandPaste = false, onRemoveAttachment, onClearAttachments, onRegisterInsert, onRegisterReplace, onRegisterRead, onRegisterExpand, onOpenAttachment, disabled, readOnly = false, ownsVoiceControls, suppressHistory = false, commands = [], keybindings, enhancedKeyboard = false, resumeUserMessages, agentLock, agentNames = [] }: Props) {
   const { isRawModeSupported } = useStdin();
@@ -877,16 +882,18 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
       // While already browsing, a recalled multiline entry must still allow Up
       // once its caret is on the top row (the caret branch above handles the rest).
       if (match.action === "historyUp" && (historyIndexRef.current >= 0 || !value.includes("\n")) && !suppressHistory) {
-        const history = historyRef.current;
-        if (history.length === 0) return;
-        // Save the in-progress input the first time the user enters history,
+        const prefix = historyIndexRef.current === -1 ? value : (draftRef.current ?? "");
+        const matches = matchingHistoryEntries(historyRef.current, prefix);
+        if (matches.length === 0) return;
+        // Save the in-progress input (which also anchors the prefix filter
+        // for subsequent Up/Down steps) the first time the user enters history,
         // so pressing Down all the way back restores it instead of clearing.
         if (historyIndexRef.current === -1) {
           draftRef.current = value;
         }
-        const nextIdx = Math.min(historyIndexRef.current + 1, history.length - 1);
+        const nextIdx = Math.min(historyIndexRef.current + 1, matches.length - 1);
         historyIndexRef.current = nextIdx;
-        const msg = history[history.length - 1 - nextIdx]!;
+        const msg = matches[matches.length - 1 - nextIdx]!;
         applyEdit(msg, msg.length, /* keepHistory */ true);
         return;
       }
@@ -896,8 +903,8 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
       // Down while typing (historyIndexRef === -1) would wipe the input
       // because draftRef is null and the fallback is an empty string.
       if (match.action === "historyDown" && historyIndexRef.current >= 0 && !suppressHistory) {
-        const history = historyRef.current;
-        if (historyIndexRef.current <= 0) {
+        const matches = matchingHistoryEntries(historyRef.current, draftRef.current ?? "");
+        if (historyIndexRef.current <= 0 || matches.length === 0) {
           historyIndexRef.current = -1;
           // Restore the draft the user was typing before they entered history.
           const draft = draftRef.current ?? "";
@@ -905,8 +912,9 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
           applyEdit(draft, draft.length);
           return;
         }
-        historyIndexRef.current--;
-        const msg = history[history.length - 1 - historyIndexRef.current]!;
+        const nextIdx = Math.min(historyIndexRef.current - 1, matches.length - 1);
+        historyIndexRef.current = nextIdx;
+        const msg = matches[matches.length - 1 - nextIdx]!;
         applyEdit(msg, msg.length, /* keepHistory */ true);
         return;
       }
