@@ -32,6 +32,8 @@ interface Props {
   /** Background workflow activity, e.g. "workflows: 1 running · 2 need approval" (omitted when idle). */
   workflowStatus?: string;
   sandboxBackend?: string;
+  /** Pre-formatted workspace segment, e.g. "agav (feat/footer)". */
+  workspace?: string;
   branchName?: string;
   turnStartTime?: number | null;
   lastTurnDurationMs?: number | null;
@@ -114,6 +116,7 @@ export default function StatusBar({
   loopStatus,
   workflowStatus,
   sandboxBackend,
+  workspace,
   branchName,
   turnStartTime,
   lastTurnDurationMs,
@@ -173,6 +176,7 @@ export default function StatusBar({
   // skipped by buildStatusBarText, so an absent sandbox/session/duration leaves
   // no dangling separator — identical to the historical footer.
   const statusText = buildStatusBarText({
+    workspace: workspace || "",
     model: `${provider}/${model}`,
     effort: `effort: ${effort}`,
     messages: `${messageCount} msgs`,
