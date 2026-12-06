@@ -27,6 +27,7 @@ vi.mock("../components/input-prompt.js", () => ({ default: (props: any) => { bou
 vi.mock("../hooks/use-paste-handler.js", () => ({ useClipboardImageDetector: () => {} }));
 vi.mock("../config/history.js", () => ({
   saveSession: vi.fn(async () => "session"),
+  saveSessionDraft: vi.fn(async () => {}),
   listSessions: vi.fn(async () => []),
   loadSession: vi.fn(async () => null),
 }));

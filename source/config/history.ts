@@ -12,6 +12,8 @@ import { isInternalUserMessage } from "../agent/internal-prompts.js";
 import { ensureDir } from "../utils/fs.js";
 import { writeAtomic } from "../background-jobs/storage/atomic-file.js";
 import { includesRecordedUsage, type UsageAttribution } from "../utils/usage-attribution.js";
+import { submissionCarriesApiKey } from "../account/credential-input.js";
+import { attachmentTileScanner } from "../utils/attachments.js";
 
 export interface SessionTokenUsage {
   inputTokens: number;
@@ -60,6 +62,21 @@ export interface SessionRecord extends SessionExportContext, TranscriptCheckpoin
   systemPrompt?: string;
   /** Effective tool schemas sent to the model during this session (for SFT/distillation export). */
   tools?: ToolSchema[];
+  /** Unsent composer text saved on exit, detach, or session switch; never holds API keys. */
+  draft?: string;
+}
+
+/**
+ * Return a persistable composer draft, or `undefined` if empty or carrying an API key.
+ * Attachment tile placeholders (e.g. `<<Pasted #1 · ...>>`) are stripped because
+ * attachments themselves are not persisted across sessions.
+ */
+export function sanitizeDraft(draft: string | null | undefined): string | undefined {
+  if (!draft) return undefined;
+  if (submissionCarriesApiKey(draft)) return undefined;
+  const cleaned = draft.replace(attachmentTileScanner(), "");
+  if (!cleaned.trim()) return undefined;
+  return cleaned;
 }
 
 /** Resolve the directory where serialized chat sessions are stored on disk. */
@@ -105,7 +122,7 @@ function isSessionRecord(value: unknown): value is SessionRecord {
   const record = value as Record<string, unknown>;
   if (typeof record.id !== "string" || !record.id || typeof record.title !== "string" ||
       typeof record.model !== "string" || typeof record.provider !== "string" || !Array.isArray(record.messages)) return false;
-  if (["name", "parentId", "createdAt", "updatedAt", "cwd"].some(key =>
+  if (["name", "parentId", "createdAt", "updatedAt", "cwd", "draft"].some(key =>
     record[key] !== undefined && typeof record[key] !== "string")) return false;
   return record.messages.every((message: unknown) => {
     if (!message || typeof message !== "object" || Array.isArray(message)) return false;
@@ -143,6 +160,7 @@ export async function saveSession(
   branchMarkers?: true,
   usageAttribution?: UsageAttribution,
   exportContext?: SessionExportContext,
+  draft?: string | null,
 ): Promise<string> {
   const id = existingId ?? generateId();
   return withRuntimeLock(id, async store => {
@@ -157,6 +175,7 @@ export async function saveSession(
     const effectivePermissionMode = permissionMode ?? runtime?.permissionMode ?? existing?.permissionMode;
     const effectiveSystemPrompt = exportContext?.systemPrompt ?? runtime?.systemPrompt ?? existing?.systemPrompt;
     const effectiveTools = exportContext?.tools ?? runtime?.tools ?? existing?.tools;
+    const effectiveDraft = draft === undefined ? sanitizeDraft(existing?.draft) : sanitizeDraft(draft);
     let transcript = await checkpointTranscript(id, exportContext);
     // A metadata-only save may omit the export view. Reuse the checkpoint
     // only for the same retained messages; never pair it with a different tail.
@@ -180,6 +199,7 @@ export async function saveSession(
       ...(effectivePermissionMode ? { permissionMode: effectivePermissionMode } : {}),
       ...(effectiveSystemPrompt !== undefined ? { systemPrompt: effectiveSystemPrompt } : {}),
       ...(effectiveTools !== undefined ? { tools: effectiveTools } : {}),
+      ...(effectiveDraft !== undefined ? { draft: effectiveDraft } : {}),
     };
     await writeAtomic(historyPath(id), JSON.stringify(record, null, 2));
     // Local continuations may update a terminal snapshot, never a live owner.
@@ -202,6 +222,21 @@ export async function saveSession(
       });
     }
     return id;
+  });
+}
+
+/** Persist or clear only the unsent composer draft when a history record already exists. */
+export async function saveSessionDraft(id: string, draft: string | null | undefined): Promise<void> {
+  const sanitized = sanitizeDraft(draft);
+  await withRuntimeLock(id, async () => {
+    // Follow renameSession's pattern: the runtime remains authoritative for worker-owned
+    // sessions; only mirror the draft when a history record already exists.
+    const existing = await loadSession(id);
+    if (!existing) return;
+    if (existing.draft === sanitized) return;
+    const { draft: _prev, ...rest } = existing;
+    const updated: SessionRecord = sanitized !== undefined ? { ...rest, draft: sanitized } : rest;
+    await writeAtomic(historyPath(id), JSON.stringify(updated, null, 2));
   });
 }
 
