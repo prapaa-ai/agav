@@ -15,7 +15,10 @@ function run(cmd: string, args: string[]): Promise<string> {
  */
 export async function getCurrentBranchLabel(): Promise<string | null> {
   const branch = await run("git", ["rev-parse", "--abbrev-ref", "HEAD"]);
-  if (!branch) return null;
+  if (!branch) {
+    // A repository with no commits yet has no HEAD commit, but HEAD still names its branch.
+    return (await run("git", ["symbolic-ref", "--short", "-q", "HEAD"])) || null;
+  }
   if (branch === "HEAD") {
     return (await run("git", ["rev-parse", "--short", "HEAD"])) || null;
   }

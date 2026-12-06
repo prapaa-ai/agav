@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { buildStatusBarText, formatWorkspaceSegment, type StatusBarSegments } from "../components/status-bar.js";
+import { buildStatusBarText, type StatusBarSegments } from "../components/status-bar.js";
+import { formatWorkspaceSegment } from "../utils/workspace-label.js";
 import { defaultStatusBarLayout, type StatusBarLayout } from "../config/status-bar-layout.js";
 
 const FULL: StatusBarSegments = {

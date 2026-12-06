@@ -43,6 +43,11 @@ describe("getCurrentBranchLabel", () => {
     await expect(getCurrentBranchLabel()).resolves.toBeNull();
   });
 
+  it("returns the branch of a repository with no commits yet", async () => {
+    mockGit({ "symbolic-ref --short -q HEAD": { out: "main\n" } });
+    await expect(getCurrentBranchLabel()).resolves.toBe("main");
+  });
+
   it("returns null outside a git repository", async () => {
     mockGit({});
     await expect(getCurrentBranchLabel()).resolves.toBeNull();

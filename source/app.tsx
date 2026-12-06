@@ -362,7 +362,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
 
   // Footer workspace segment: refreshed whenever a turn finishes (and once at
   // mount), so a branch switch made during the session shows up.
-  const [branchLabel, setBranchLabel] = useState<string | null>(repoBranch ?? null);
+  const [branchLabel, setBranchLabel] = useState<string | null>(repoBranch && repoBranch !== "HEAD" ? repoBranch : null);
   useEffect(() => {
     if (isLoading) return;
     let cancelled = false;
