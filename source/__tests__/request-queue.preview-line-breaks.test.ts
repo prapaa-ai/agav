@@ -34,4 +34,14 @@ describe("expanded request preview", () => {
       expect(rows).not.toContain("  - [ ] second");
     } finally { ui.instance.unmount(); }
   });
+
+  it("skips leading blank lines so they do not use up the two-row budget", async () => {
+    const ui = await mount("\n\n  first\nsecond\nthird");
+    try {
+      const rows = ui.output.split("\n").map(row => row.trimEnd());
+      expect(rows).toContain("  first");
+      expect(rows).toContain("second");
+      expect(rows).not.toContain("third");
+    } finally { ui.instance.unmount(); }
+  });
 });
