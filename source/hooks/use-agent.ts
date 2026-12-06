@@ -405,6 +405,7 @@ export function useAgent(
   const abortRef = useRef<AbortController | null>(null);
 
   const isPausedRef = useRef(false);
+  const pausedDuringResponseRef = useRef(false);
   const pausePromiseRef = useRef<{ promise: Promise<void>; resolve: () => void } | null>(null);
   const [isGenerationPaused, setIsGenerationPaused] = useState(false);
 
@@ -417,6 +418,7 @@ export function useAgent(
       pausePromiseRef.current = null;
     } else {
       isPausedRef.current = true;
+      pausedDuringResponseRef.current = true;
       setIsGenerationPaused(true);
       let r!: () => void;
       const p = new Promise<void>((resolve) => { r = resolve; });
@@ -1093,7 +1095,9 @@ export function useAgent(
         const resetSpeedWindow = () => {
           responseFirstTokenAt = null;
           responseOutputTokens = 0;
+          pausedDuringResponseRef.current = false;
         };
+        resetSpeedWindow();
         let workerLaunch = false;
         const flushPartialText = (suffix = "") => {
           const partialText = currentText;
@@ -1434,6 +1438,7 @@ export function useAgent(
                 break;
 
               case "tool_call_start":
+                responseFirstTokenAt ??= Date.now();
                 setToolCalls((prev) => [
                   ...prev,
                   {
@@ -1518,7 +1523,7 @@ export function useAgent(
                 const completedText = event.text;
                 // The response this rate describes has ended. Measuring here,
                 // not at turn end, keeps the speed a property of the model.
-                if (responseFirstTokenAt !== null) {
+                if (responseFirstTokenAt !== null && !pausedDuringResponseRef.current) {
                   setOutputSpeed(outputTokensPerSecond(responseOutputTokens, Date.now() - responseFirstTokenAt));
                 }
                 resetSpeedWindow();
@@ -1655,6 +1660,7 @@ export function useAgent(
               }
 
               case "retry":
+                resetSpeedWindow();
                 setMessages((prev) => [...prev, {
                   id: nextId(), role: "system", content: event.message,
                 }]);
