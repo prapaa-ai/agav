@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { stat } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { ToolDefinition, ToolResult } from "./types.js";
 import { buildSandboxedCommand, executeBufferedCommand, isSandboxRequired, requireSandbox } from "../utils/sandbox.js";
@@ -23,6 +23,27 @@ interface TestResults {
 
 type Framework = "pytest" | "vitest" | "jest" | "go" | "cargo" | "unknown";
 
+/**
+ * Section headers that mark pytest configuration in shared Python project
+ * metadata files. Leading `#`/`;` comments never match because the header must
+ * start the line (after optional whitespace).
+ */
+const PYTEST_SECTION_PATTERNS: Record<string, RegExp> = {
+  "pyproject.toml": /^[ \t]*\[[ \t]*tool[ \t]*\.[ \t]*pytest(?:[ \t]*\.[ \t]*ini_options)?[ \t]*\][ \t]*(?:#.*)?$/m,
+  "setup.cfg": /^[ \t]*\[tool:pytest\][ \t]*(?:[#;].*)?$/m,
+};
+
+async function hasPytestSection(file: string, path: string): Promise<boolean> {
+  const pattern = PYTEST_SECTION_PATTERNS[file];
+  if (!pattern) return true;
+  try {
+    const raw = await readFile(join(path, file), "utf-8");
+    return pattern.test(raw.replace(/\r\n?/g, "\n"));
+  } catch {
+    return false;
+  }
+}
+
 export async function detectFramework(path: string): Promise<Framework> {
   const checks: [string, Framework][] = [
     ["pytest.ini", "pytest"],
@@ -44,6 +65,7 @@ export async function detectFramework(path: string): Promise<Framework> {
   for (const [file, fw] of checks) {
     try {
       await stat(join(path, file));
+      if (fw === "pytest" && !(await hasPytestSection(file, path))) continue;
       return fw;
     } catch {}
   }

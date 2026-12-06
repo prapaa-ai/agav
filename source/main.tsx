@@ -228,9 +228,19 @@ export function parseArgs(argv: string[]) {
     } else if (arg === "--stream") {
       flags.stream = true;
     } else if (arg === "--output-schema") {
-      flags.outputSchema = argv[++i] ?? "";
+      const schema = argv[i + 1];
+      if (!schema?.trim() || schema.startsWith("-")) {
+        process.stderr.write("Error: --output-schema requires a non-empty JSON schema or @file path.\n");
+        process.exit(1);
+      }
+      flags.outputSchema = argv[++i]!;
     } else if (arg.startsWith("--output-schema=")) {
-      flags.outputSchema = arg.slice("--output-schema=".length);
+      const schema = arg.slice("--output-schema=".length);
+      if (!schema.trim() || schema.startsWith("-")) {
+        process.stderr.write("Error: --output-schema requires a non-empty JSON schema or @file path.\n");
+        process.exit(1);
+      }
+      flags.outputSchema = schema;
     } else if (arg === "--name") {
       const nextArg = argv[i + 1];
       if (nextArg !== undefined && !nextArg.startsWith("-")) {

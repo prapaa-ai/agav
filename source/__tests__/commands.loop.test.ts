@@ -58,4 +58,81 @@ describe("/loop intervals", () => {
     vi.advanceTimersByTime(1);
     expect(handleSubmit).toHaveBeenCalledTimes(1);
   });
+
+  it("uses ten minutes when the leading token is not a recognized interval", async () => {
+    await loopCommand.execute("0.5s check", context);
+
+    expect(getLoopStatus()).toMatchObject({ prompt: "0.5s check", interval: "10m" });
+    vi.advanceTimersByTime(10 * 60_000 - 1);
+    expect(handleSubmit).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(handleSubmit).toHaveBeenCalledExactlyOnceWith(
+      "0.5s check",
+      expect.objectContaining({ source: "loop" }),
+    );
+  });
+
+  it.each(["0s", "0m", "0h", "0d", "0", "00s", "00m"])(
+    "rejects zero interval %s without scheduling a timer",
+    async (interval) => {
+      const result = await loopCommand.execute(`${interval} summarize progress`, context);
+
+      expect(result).toEqual({
+        type: "message",
+        text: "Loop interval must be greater than 0 (e.g. 30s, 5m, 1h).",
+      });
+      expect(getLoopStatus()).toBeNull();
+      expect(vi.getTimerCount()).toBe(0);
+      expect(handleSubmit).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["0s", "0m"])(
+    "keeps the current loop running when replacement interval is %s",
+    async (interval) => {
+      await loopCommand.execute("5m check status", context);
+
+      const result = await loopCommand.execute(`${interval} new prompt`, context);
+
+      expect(result).toEqual({
+        type: "message",
+        text: "Loop interval must be greater than 0 (e.g. 30s, 5m, 1h).",
+      });
+      expect(getLoopStatus()).toMatchObject({ prompt: "check status", interval: "5m" });
+      expect(vi.getTimerCount()).toBe(1);
+      vi.advanceTimersByTime(5 * 60_000);
+      expect(handleSubmit).toHaveBeenCalledExactlyOnceWith(
+        "check status",
+        expect.objectContaining({ source: "loop" }),
+      );
+    },
+  );
+
+  it.each([
+    ["30s", 30_000, "30s"],
+    ["5m", 5 * 60_000, "5m"],
+    ["1h", 3_600_000, "1h"],
+    ["1d", 86_400_000, "24h"],
+  ])(
+    "schedules valid interval %s and replaces any active loop",
+    async (interval, expectedMs, expectedLabel) => {
+      await loopCommand.execute("10m old prompt", context);
+
+      const result = await loopCommand.execute(`${interval} check status`, context);
+
+      expect(result).toEqual({
+        type: "message",
+        text: `Loop started: "check status" every ${expectedLabel}. Use /loop stop to cancel.`,
+      });
+      expect(getLoopStatus()).toMatchObject({ prompt: "check status", interval: expectedLabel });
+      expect(vi.getTimerCount()).toBe(1);
+      vi.advanceTimersByTime(expectedMs - 1);
+      expect(handleSubmit).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(handleSubmit).toHaveBeenCalledExactlyOnceWith(
+        "check status",
+        expect.objectContaining({ source: "loop" }),
+      );
+    },
+  );
 });

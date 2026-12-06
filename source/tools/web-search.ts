@@ -111,7 +111,12 @@ function parseResults(html: string): SearchResult[] {
     // DuckDuckGo wraps URLs in a redirect
     const uddg = url.match(/uddg=([^&]+)/);
     if (uddg) {
-      url = decodeURIComponent(uddg[1]!);
+      try {
+        url = decodeURIComponent(uddg[1]!);
+      } catch {
+        // One undecodable redirect should not discard the other results.
+        continue;
+      }
     }
 
     if (title && url) {

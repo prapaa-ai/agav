@@ -208,7 +208,8 @@ describe("VertexAIProvider", () => {
       .mockResolvedValueOnce(new Response(JSON.stringify({ access_token: "access-token" }), { status: 200 }))
       .mockResolvedValueOnce(new Response('data: {"choices":[{"delta":{"content":"done"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n', { status: 200 }));
 
-    for await (const _event of new VertexAIProvider(credentialsPath).stream({
+    // Single-region locations keep chat/completions for Gemini 3+.
+    for await (const _event of new VertexAIProvider(credentialsPath, "us-east5").stream({
       model: "vertex/gemini-3.5-flash",
       messages: [
         { role: "assistant", content: [{ type: "tool_use", toolCallId: "old", toolName: "overview", toolInput: {} }] },
@@ -225,7 +226,7 @@ describe("VertexAIProvider", () => {
       .mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: "Function call is missing a thought_signature in functionCall parts." } }), { status: 400 }))
       .mockResolvedValueOnce(new Response('data: {"choices":[{"delta":{"content":"done"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n', { status: 200 }));
 
-    for await (const _event of new VertexAIProvider(credentialsPath).stream({
+    for await (const _event of new VertexAIProvider(credentialsPath, "us-east5").stream({
       model: "vertex/gemini-3.5-flash",
       messages: [
         { role: "assistant", content: [
@@ -528,12 +529,13 @@ describe("VertexAIProvider", () => {
     ["vertex/gemini-3.1-flash-lite-image", "low", { include_thoughts: true, thinking_level: "MINIMAL" }],
     ["vertex/gemini-3.5-flash-lite", "minimal", { include_thoughts: true, thinking_level: "MINIMAL" }],
     ["vertex/gemini-4-argon", undefined, { include_thoughts: true }],
-  ] as const)("sends a supported thinking_config on %s with effort %s", async (model, effort, expected) => {
+  ] as const)("sends a supported chat/completions thinking_config on %s with effort %s", async (model, effort, expected) => {
     const fetchMock = vi.spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(new Response(JSON.stringify({ access_token: "access-token", expires_in: 3600 }), { status: 200 }))
       .mockResolvedValueOnce(new Response('data: [DONE]\n\n', { status: 200, headers: { "Content-Type": "text/event-stream" } }));
 
-    const provider = new VertexAIProvider(credentialsPath);
+    // Single-region locations keep chat/completions; Interactions is covered in providers.gemini-interactions.test.ts.
+    const provider = new VertexAIProvider(credentialsPath, "us-east5");
     for await (const _ of provider.stream({
       model,
       effort,
@@ -545,7 +547,7 @@ describe("VertexAIProvider", () => {
     expect(body.extra_body).toEqual({ google: { thinking_config: expected } });
   });
 
-  it("requests thinking_level with include_thoughts on Gemini 4 and parses extra_content.google.thought deltas", async () => {
+  it("requests thinking_level with include_thoughts on Gemini 4 chat/completions and parses extra_content.google.thought deltas", async () => {
     const fetchMock = vi.spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(new Response(JSON.stringify({ access_token: "access-token", expires_in: 3600 }), { status: 200 }))
       .mockResolvedValueOnce(new Response([
@@ -556,7 +558,7 @@ describe("VertexAIProvider", () => {
       ].join("\n"), { status: 200, headers: { "Content-Type": "text/event-stream" } }));
 
     const events = [];
-    const provider = new VertexAIProvider(credentialsPath);
+    const provider = new VertexAIProvider(credentialsPath, "us-east5");
     for await (const event of provider.stream({
       model: "vertex/gemini-4-neon",
       effort: "max",
