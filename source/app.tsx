@@ -63,6 +63,9 @@ import { getLoopStatus, stopActiveLoop } from "./commands/loop.js";
 import { loadScheduledTasks, cronMatches, markTaskRun } from "./config/scheduler.js";
 import { getSharedCoordinator, reconcileWorkflowRunsOnStartup, startScheduleTicker, stopScheduleTicker } from "./background-jobs-integration.js";
 import { getSandboxName, isSandboxRequired, runInSandbox } from "./utils/sandbox.js";
+import { getCurrentBranchLabel } from "./utils/git.js";
+import { formatWorkspaceSegment } from "./utils/workspace-label.js";
+import { basename } from "node:path";
 import { expandFileMentions } from "./utils/file-mentions.js";
 import { terminalRelativePaths } from "./utils/display-path.js";
 import { openTarget } from "./utils/open-target.js";
@@ -358,6 +361,17 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     interveneWhilePaused,
     iterationsBudget
   } = useAgent(activeProvider, config, resumeMessages, resumeSessionId, resumeTokenUsage, resumeCompacted, resumeSessionName, resumeRuntime, resumePermissionMode, resumeUsageAttribution, resumeExportContext);
+
+  // Footer workspace segment: refreshed whenever a turn finishes (and once at
+  // mount), so a branch switch made during the session shows up.
+  const [branchLabel, setBranchLabel] = useState<string | null>(repoBranch && repoBranch !== "HEAD" ? repoBranch : null);
+  useEffect(() => {
+    if (isLoading) return;
+    let cancelled = false;
+    void getCurrentBranchLabel().then((label) => { if (!cancelled) setBranchLabel(label); });
+    return () => { cancelled = true; };
+  }, [isLoading]);
+  const workspaceLabel = formatWorkspaceSegment(basename(process.cwd()), branchLabel);
 
   const [systemMessages, setSystemMessages] = useState<DisplayMessage[]>([]);
   const [feedback, setFeedback] = useState<SessionNotice[]>([]);
@@ -2127,6 +2141,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
               duration: lastTurnDurationMs != null ? "⏱ …" : "",
               speed: formatOutputSpeed(outputTokensPerSecond),
               sandbox: `sandbox: ${getSandboxName()}`,
+              workspace: workspaceLabel,
               session: (sessionName ?? (sessionId ? sessionId.slice(0, 8) : ""))
                 ? `session: ${sessionName ?? sessionId!.slice(0, 8)}`
                 : "",
@@ -2270,6 +2285,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
           loopStatus={(() => { const ls = getLoopStatus(); return ls ? `⟳ Loop: "${ls.prompt}" every ${ls.interval} (tick #${ls.tickCount})` : undefined; })()}
           workflowStatus={workflowBadge}
           sandboxBackend={`sandbox: ${getSandboxName()}`}
+          workspace={workspaceLabel}
           branchName={sessionName ?? sessionId?.slice(0, 8)}
           turnStartTime={turnStartTime}
           lastTurnDurationMs={lastTurnDurationMs}

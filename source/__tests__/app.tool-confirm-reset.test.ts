@@ -78,18 +78,22 @@ describe("App confirmation prompts", () => {
     try {
       const first = boundary.agent!.requestConfirmation("write_file", { path: "first.txt", content: "x" });
       const resolvedNext = vi.fn();
-      const next = boundary.agent!.requestConfirmation("write_file", { path: "next.txt", content: "y" }).then(resolvedNext);
+      // Equal-length labels keep the Yes control in the same cell; this test
+      // isolates double-click safety rather than prompt reflow.
+      const next = boundary.agent!.requestConfirmation("write_file", { path: "other.txt", content: "y" }).then(resolvedNext);
       await vi.waitFor(() => expect(screen()).toContain("first.txt"));
+      await instance!.waitUntilRenderFlush();
       const cell = yesCell();
       await click(cell);
       await expect(first).resolves.toBe("yes");
-      await vi.waitFor(() => expect(screen()).toContain("next.txt"));
+      await vi.waitFor(() => expect(screen()).toContain("other.txt"));
+      await instance!.waitUntilRenderFlush();
       expect(yesCell()).toBe(cell);
 
       now += 100;
       await click(cell);
       expect(resolvedNext).not.toHaveBeenCalled();
-      expect(screen()).toContain("next.txt");
+      expect(screen()).toContain("other.txt");
 
       now += 400;
       await click(cell);
