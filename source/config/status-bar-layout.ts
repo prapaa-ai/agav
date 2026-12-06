@@ -15,6 +15,7 @@
 
 /** Stable identifiers for the customizable footer segments. */
 export type StatusBarItemId =
+  | "workspace"
   | "model"
   | "effort"
   | "messages"
@@ -30,7 +31,7 @@ export type StatusBarItemId =
  * visibility, not its position among the inline segments.
  */
 export const INLINE_STATUS_BAR_ITEMS: readonly StatusBarItemId[] = [
-  "model", "effort", "messages", "usage", "duration", "sandbox", "session",
+  "model", "effort", "messages", "usage", "duration", "sandbox", "session", "workspace",
 ];
 
 /** One segment's on/off state within an ordered layout. */
@@ -62,6 +63,7 @@ export const STATUS_BAR_ITEMS: readonly StatusBarItemMeta[] = [
   { id: "duration", label: "Turn duration", description: "Elapsed or last turn time" },
   { id: "sandbox", label: "Sandbox", description: "Active sandbox backend" },
   { id: "session", label: "Session", description: "Short ID of the active session" },
+  { id: "workspace", label: "Workspace", description: "Project directory and git branch (or short commit when detached)" },
   { id: "hint", label: "Tips", description: "Rotating 💡 tip line below the status" },
 ];
 
