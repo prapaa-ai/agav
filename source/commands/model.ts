@@ -17,22 +17,38 @@ export interface FetchedModel {
 }
 
 async function fetchAnthropicModels(apiKey: string): Promise<FetchedModel[]> {
+  const models = new Map<string, FetchedModel>();
   try {
-    const res = await fetch("https://api.anthropic.com/v1/models", {
-      headers: {
-        "x-api-key": apiKey,
-        "anthropic-version": "2023-06-01",
-      },
-      signal: AbortSignal.timeout(5000),
-    });
-    if (!res.ok) return [];
-    const data = (await res.json()) as { data?: { id: string; max_input_tokens?: number }[] };
-    return (data.data ?? [])
-      .map((m) => ({ id: m.id, provider: "anthropic", contextWindow: m.max_input_tokens ?? undefined }))
-      .sort((a, b) => a.id.localeCompare(b.id));
+    // One deadline for the whole listing, not one per page.
+    const signal = AbortSignal.timeout(5000);
+    const cursors = new Set<string>();
+    let url = "https://api.anthropic.com/v1/models";
+    while (true) {
+      const res = await fetch(url, {
+        headers: {
+          "x-api-key": apiKey,
+          "anthropic-version": "2023-06-01",
+        },
+        signal,
+      });
+      if (!res.ok) break;
+      const data = (await res.json()) as {
+        data?: { id: string; max_input_tokens?: number }[];
+        has_more?: boolean;
+        last_id?: string | null;
+      };
+      for (const m of data.data ?? []) {
+        models.set(m.id, { id: m.id, provider: "anthropic", contextWindow: m.max_input_tokens ?? undefined });
+      }
+      const cursor = data.has_more ? data.last_id : undefined;
+      if (!cursor || cursors.has(cursor)) break;
+      cursors.add(cursor);
+      url = `https://api.anthropic.com/v1/models?after_id=${encodeURIComponent(cursor)}`;
+    }
   } catch {
-    return [];
+    // Keep whatever earlier pages returned.
   }
+  return [...models.values()].sort((a, b) => a.id.localeCompare(b.id));
 }
 
 /**

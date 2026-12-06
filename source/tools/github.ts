@@ -75,6 +75,10 @@ export const githubTool: ToolDefinition = {
           type: "string",
           description: "Filter list_prs and list_issues by a single label name, such as \"good first issue\".",
         },
+        author: {
+          type: "string",
+          description: "Filter list_prs and list_issues by author login, or \"@me\" for the authenticated user.",
+        },
       },
       required: ["operation"],
     },
@@ -116,6 +120,16 @@ export const githubTool: ToolDefinition = {
       }
     }
     const labelName = typeof label === "string" ? label.trim() : undefined;
+    const author = input.author;
+    if (author !== undefined) {
+      if (op !== "list_prs" && op !== "list_issues") {
+        return { output: `author is only supported for list_prs and list_issues, not ${op}.`, isError: true };
+      }
+      if (typeof author !== "string" || !author.trim()) {
+        return { output: "Invalid author: expected a nonblank string.", isError: true };
+      }
+    }
+    const authorName = typeof author === "string" ? author.trim() : undefined;
     const repo = input.repo;
     const repoMatch = typeof repo === "string"
       ? /^(?:([a-z0-9]+(?:[.-][a-z0-9]+)*)\/)?[a-z0-9]+(?:-[a-z0-9]+)*\/(?!\.{1,2}$)[a-z0-9_.-]+$/i.exec(repo)
@@ -160,6 +174,7 @@ export const githubTool: ToolDefinition = {
         if (typeof state === "string") args.push("--state", state);
         if (typeof limit === "number") args.push("--limit", String(limit));
         if (labelName) args.push("--label", labelName);
+        if (authorName) args.push("--author", authorName);
         const emptyMsg = state === "all" ? "No PRs found." : `No ${typeof state === "string" ? state : "open"} PRs.`;
         const result = await runInRepo(args);
         return {
@@ -193,6 +208,7 @@ export const githubTool: ToolDefinition = {
         if (typeof state === "string") args.push("--state", state);
         if (typeof limit === "number") args.push("--limit", String(limit));
         if (labelName) args.push("--label", labelName);
+        if (authorName) args.push("--author", authorName);
         const emptyMsg = state === "all" ? "No issues found." : `No ${typeof state === "string" ? state : "open"} issues.`;
         const result = await runInRepo(args);
         return {
