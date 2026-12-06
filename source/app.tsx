@@ -1914,11 +1914,12 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
               const progress = done === total
                 ? <Text color="green">{`  ✓ All ${total} steps complete`}</Text>
                 : <Text dimColor>{`  ${done}/${total} complete`}</Text>;
-              if (showPlanDetail) return progress;
+              const planDetailKey = formatKeybinding(keybindings, "togglePlanDetail");
+              if (showPlanDetail || !planDetailKey) return progress;
               return (
                 <>
                   {progress}
-                  <Text dimColor italic>{`  ${formatKeybinding(keybindings, "togglePlanDetail")}: full plan`}</Text>
+                  <Text dimColor italic>{`  ${planDetailKey}: full plan`}</Text>
                 </>
               );
             })()}

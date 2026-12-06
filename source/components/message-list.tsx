@@ -340,7 +340,7 @@ const MessageBubble = React.memo(function MessageBubble({ message, prevMessage, 
     const displayContent = terminalRelativePaths(message.content);
     return (
       <Box flexDirection="column" marginBottom={1}>
-        {hadTools ? <Text dimColor>  ({toolDetailKey} to expand tools)</Text> : null}
+        {hadTools && toolDetailKey ? <Text dimColor>  ({toolDetailKey} to expand tools)</Text> : null}
         <ClickableMarkdown
           rawText={displayContent}
           styledText={renderMarkdown(displayContent)}

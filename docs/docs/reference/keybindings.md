@@ -86,6 +86,17 @@ Values can be a string or an array. Chords separate strokes with spaces:
 
 Names are case-insensitive. `esc`, `return`, and `cmd` normalize to `escape`, `enter`, and `meta`.
 
+An empty array unbinds an action, including one bound in `~/.agav/keybindings.json` or by default, which frees its keys for other actions or for the terminal. Agav stops advertising the shortcut, and the keybinding list shows it as `unbound`:
+
+```json
+{
+  "scrollTop": [],
+  "scrollBottom": []
+}
+```
+
+`submit`, `cancel`, `interrupt`, and `exit` are required: they can be rebound, but an empty array is ignored for them and the inherited binding stays. An array with invalid entries is ignored as a whole rather than treated as empty.
+
 ## Pause and intervene mid-turn
 
 For foreground in-process turns, while the agent is streaming or running tools, press **Ctrl+B** (or **Alt+P**) to pause generation, and press it again to resume. Pausing does not cancel the turn — it holds the loop so you can read what has happened so far.
