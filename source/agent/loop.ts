@@ -44,6 +44,16 @@ export type AgentEvent =
   | { type: "turn_complete" }
   | { type: "steer_applied"; directives: string[] }
   | { type: "usage"; inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number }
+  /**
+   * Streaming speed of one main model response: the provider-reported output
+   * tokens and the time from the first streamed token to the end of that
+   * response (tool execution and confirmations excluded). `outputTokens` is 0
+   * when the provider reported no usage, which tells the footer to clear its
+   * value rather than keep showing an earlier response's speed. Emitted once
+   * per completed main response that streamed something; never for compaction
+   * summaries.
+   */
+  | { type: "response_speed"; outputTokens: number; durationMs: number }
   | { type: "error"; error: Error; reason?: "iterations_exhausted" | "provider_idle_timeout" };
 
 export class ProviderIdleTimeoutError extends Error {
@@ -249,6 +259,8 @@ interface LoopParams {
    * When unset or <= 0, no timer is set and SDK defaults stay unchanged.
    */
   providerIdleTimeout?: number;
+  /** Monotonic millisecond clock for `response_speed` timing; defaults to `performance.now()`. Injectable for tests. */
+  now?: () => number;
   /**
    * `/usage` attribution. When set, every model request this loop sends —
    * including compaction summaries — is estimated by component and reported
@@ -413,6 +425,7 @@ export async function* runAgentLoop(
   };
 
   let pendingSummarizeUsage: Record<string, number> | null = null;
+  const now = params.now ?? (() => performance.now());
 
   const attribution = params.usageAttribution;
   // MCP tools are told apart by registry metadata, matching `/context`.
@@ -642,6 +655,12 @@ export async function* runAgentLoop(
       { name: string; argsJson: string; providerMetadata?: Record<string, unknown> }
     >();
     let stopReason = "";
+    // Speed of this response only. Compaction summaries stream through
+    // summarize(), a separate loop that never touches these.
+    let firstTokenAt: number | undefined;
+    let responseEndAt: number | undefined;
+    let responseOutputTokens = 0;
+    const markStreamed = () => { firstTokenAt ??= now(); };
 
     const dispatchContext = seededCall ? conversation.getMessages() : undefined;
     if (seededCall) {
@@ -714,6 +733,7 @@ export async function* runAgentLoop(
 
           switch (event.type) {
             case "text_delta":
+              markStreamed();
               textAccum += event.text;
               const lastBlock = assistantContent.at(-1);
               if (lastBlock?.type === "text") lastBlock.text = (lastBlock.text ?? "") + event.text;
@@ -726,11 +746,13 @@ export async function* runAgentLoop(
               break;
 
             case "thinking_delta":
+              markStreamed();
               reasoningAccum += event.text;
               yield { type: "thinking", text: event.text };
               break;
 
             case "tool_call_start":
+              markStreamed();
               assistantContent.push({ type: "tool_use", toolCallId: event.toolCallId });
               toolCalls.set(event.toolCallId, {
                 name: event.toolName,
@@ -744,6 +766,7 @@ export async function* runAgentLoop(
               break;
 
             case "tool_call_delta": {
+              markStreamed();
               const call = toolCalls.get(event.toolCallId);
               if (call) {
                 call.argsJson += event.argsJson;
@@ -762,11 +785,13 @@ export async function* runAgentLoop(
             }
 
             case "usage":
+              responseOutputTokens += event.outputTokens;
               yield { type: "usage", inputTokens: event.inputTokens, outputTokens: event.outputTokens, cacheReadTokens: event.cacheReadTokens, cacheWriteTokens: event.cacheWriteTokens };
               break;
 
             case "message_end":
               stopReason = event.stopReason;
+              responseEndAt = now();
               break;
 
             case "retry": {
@@ -775,6 +800,10 @@ export async function* runAgentLoop(
                 return match ? parseInt(match[1], 10) * 1000 : 0;
               })();
               watchdog.suspendForBackoff(backoffMs);
+              // The provider restarts the request, so time the new attempt only.
+              firstTokenAt = undefined;
+              responseEndAt = undefined;
+              responseOutputTokens = 0;
               yield event;
               break;
             }
@@ -796,6 +825,17 @@ export async function* runAgentLoop(
           }
           yield { type: "error", error: new Error("Aborted") };
           return;
+        }
+        // Emitted after the stream is drained so late usage frames are counted;
+        // the window still ends at message_end when the provider sent one.
+        // Every completed response that streamed something reports, even with
+        // no usage (0 tokens), so the footer replaces the previous response's
+        // speed instead of leaving it up. A stream that produced no token at
+        // all (e.g. empty, or aborted/failed before the first token, which
+        // returns above) has no response to measure, so it emits nothing.
+        if (firstTokenAt !== undefined) {
+          const endAt = responseEndAt ?? now();
+          yield { type: "response_speed", outputTokens: responseOutputTokens, durationMs: Math.max(0, endAt - firstTokenAt) };
         }
       }
     } catch (err) {
