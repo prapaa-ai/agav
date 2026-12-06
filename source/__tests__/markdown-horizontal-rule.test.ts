@@ -27,6 +27,15 @@ describe("renderMarkdown horizontal rules", () => {
     }
   });
 
+  it("keeps a rule inside a blockquote or list item within the message width", () => {
+    setColumns(60);
+    for (const md of ["> quote\n>\n> ---", "- item\n\n  ---", "> > nested\n> >\n> > ---"]) {
+      const rule = plain(renderMarkdown(md)).split("\n").filter((l) => l.includes("─"));
+      expect(rule, md).toHaveLength(1);
+      expect(stringWidth(rule[0]!), md).toBeLessThanOrEqual(60 - 4);
+    }
+  });
+
   it("uses the 80-column fallback when the terminal width is unknown", () => {
     setColumns(undefined);
     const rule = plain(renderMarkdown("above unknown\n\n***\n\nbelow")).split("\n").filter((l) => l.includes("─"));

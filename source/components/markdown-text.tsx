@@ -465,6 +465,11 @@ function getMarked(): Marked {
       hr() {
         return chalk.dim("─".repeat(currentWidth())) + "\n\n";
       },
+      text(token) {
+        // Tight list items carry parsed inline tokens inside a text block.
+        // Render those tokens so punctuation protection reaches the output.
+        return "tokens" in token && token.tokens ? this.parser.parseInline(token.tokens) : false;
+      },
       link({ href, tokens }) {
         return renderLink(this.parser.parseInline(tokens), href);
       },
@@ -489,27 +494,32 @@ export function renderMarkdown(text: string): string {
   if (cached !== undefined) return cached;
 
   try {
-    // Hide ASCII punctuation in converted math until *all* Markdown passes
+    // Hide ASCII punctuation in converted math and inline code until *all* Markdown passes
     // finish, including the legacy emphasis cleanup below. Each placeholder
     // has the same terminal width as its character, so table sizing stays exact.
     // Choose characters absent from the input to avoid corrupting literal PUA.
-    const mathCharacters = new Map<string, string>();
+    const literalCharacters = new Map<string, string>();
     const placeholders = new Map<string, string>();
     let nextPlaceholder = 0xe000;
-    const protectMath = (rendered: string) => rendered.replace(/[!-/:-@\[-`{-~]/g, (character) => {
+    const protectLiteral = (rendered: string) => rendered.replace(/[!-/:-@\[-`{-~]/g, (character) => {
       let placeholder = placeholders.get(character);
       if (placeholder === undefined) {
         while (text.includes(String.fromCodePoint(nextPlaceholder))) nextPlaceholder++;
         // The private-use area is finite; fall back to the original Markdown
         // through renderMarkdown's catch rather than choose an unsafe marker.
-        if (nextPlaceholder > 0xf8ff) throw new Error("Math placeholder space exhausted");
+        if (nextPlaceholder > 0xf8ff) throw new Error("Literal placeholder space exhausted");
         placeholder = String.fromCodePoint(nextPlaceholder++);
         placeholders.set(character, placeholder);
-        mathCharacters.set(placeholder, character);
+        literalCharacters.set(placeholder, character);
       }
       return placeholder;
     });
-    const result = getMarked().parse(renderMathInMarkdown(stripUnsupportedFenceLanguages(text), protectMath));
+    const marked = getMarked();
+    const tokens = marked.lexer(renderMathInMarkdown(stripUnsupportedFenceLanguages(text), protectLiteral));
+    marked.walkTokens(tokens, (token) => {
+      if (token.type === "codespan") token.text = protectLiteral(token.text);
+    });
+    const result = marked.parser(tokens);
     if (typeof result !== "string") return text;
     let cleaned = result.replace(/\n+$/, "");
     cleaned = cleaned.replace(/^(\s*)\* /gm, "$1• ");
@@ -517,6 +527,12 @@ export function renderMarkdown(text: string): string {
       // Skip lines containing box-drawing characters (table borders/rows) —
       // the bold/italic/code regexes would corrupt column alignment.
       const stripped = stripAnsi(line);
+      // A rule nested in a blockquote or list item is indented by marked-terminal;
+      // shorten it so indent plus rule still fits the usable width and never wraps.
+      const rule = /^(\s*)(─+)$/.exec(stripped);
+      if (rule && rule[1]!.length + rule[2]!.length > currentWidth()) {
+        return rule[1] + chalk.dim("─".repeat(Math.max(1, currentWidth() - rule[1]!.length)));
+      }
       if (BOX_DRAWING_RE.test(stripped)) return line;
 
       const headingMatch = stripped.match(/^(#{1,3})\s+(.+)$/);
@@ -528,7 +544,7 @@ export function renderMarkdown(text: string): string {
         .replace(/\*([^*]+)\*/g, (_match, em) => chalk.italic(em))
         .replace(/`([^`]+)`/g, (_match, code) => chalk.bold.yellow(code));
     });
-    const output = lines.join("\n").replace(/[\uE000-\uF8FF]/g, (character) => mathCharacters.get(character) ?? character);
+    const output = lines.join("\n").replace(/[\uE000-\uF8FF]/g, (character) => literalCharacters.get(character) ?? character);
     // Only cache if the text is short enough to benefit from caching.
     // Streaming text changes every token, so caching long strings wastes
     // memory on entries that will never be re-read.
