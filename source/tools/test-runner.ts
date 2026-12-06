@@ -209,20 +209,35 @@ function parseGoTest(output: string): TestResults {
   let passed = 0;
   let failed = 0;
 
-  for (const line of output.split("\n")) {
-    if (line.startsWith("--- PASS")) passed++;
-    if (line.startsWith("--- FAIL")) {
-      failed++;
-      const nameMatch = line.match(/--- FAIL:\s+(\S+)/);
-      const testName = nameMatch?.[1] ?? "unknown";
-      const idx = output.indexOf(line);
-      const context = output.slice(Math.max(0, idx - 200), idx).trim();
-      const errLine = context.split("\n").reverse().find((l) => l.trim().length > 0);
-      failures.push({
-        test: testName,
-        error: errLine ?? "Test failed",
-      });
+  const lines = output.split("\n");
+  // Attribute diagnostics to the test that emitted them: Go prints output
+  // under `=== RUN Parent/Child` banners, while every `--- FAIL` line (parent
+  // and children) is grouped at the end. A backward scan from a child FAIL
+  // crosses sibling boundaries — Subtest2 used to wear Subtest3's error.
+  const errByTest = new Map<string, string>();
+  let current: string | null = null;
+  for (const raw of lines) {
+    const t = raw.trim();
+    const runMatch = t.match(/^=== RUN\s+(\S+)/);
+    if (runMatch) { current = runMatch[1]!; continue; }
+    if (t === "" || t.startsWith("--- ") || /^(?:PASS|FAIL|ok\s|=== )/.test(t)) continue;
+    if (current && !errByTest.has(current)) errByTest.set(current, t);
+  }
+  for (const line of lines) {
+    const trimmed = line.trimStart();
+    // Counters use the untrimmed line so only top-level tests count — indented
+    // subtests would otherwise inflate the totals (#984 semantics).
+    if (line.startsWith("--- PASS")) {
+      passed++;
+      continue;
     }
+    if (line.startsWith("--- FAIL")) failed++;
+    // Failure details still come from the trimmed line: child names belong in
+    // the failures list even though they must not move the counters.
+    if (!trimmed.startsWith("--- FAIL")) continue;
+    const nameMatch = trimmed.match(/--- FAIL:\s+(\S+)/);
+    const testName = nameMatch?.[1] ?? "unknown";
+    failures.push({ test: testName, error: errByTest.get(testName) ?? "Test failed" });
   }
 
   return { framework: "go test", passed, failed, errors: 0, failures };

@@ -226,6 +226,34 @@ describe("built-in test runner", () => {
     expect(result.verification?.status).toBe("passed");
     expect(result.output).not.toContain("Failures:");
   });
+  it("includes failing Go subtest names in results", async () => {
+    childOutput(`=== RUN   TestFoo
+=== RUN   TestFoo/Subtest1
+=== RUN   TestFoo/Subtest2
+    main_test.go:7: boom
+=== RUN   TestFoo/Subtest3
+    main_test.go:8: kaboom
+--- FAIL: TestFoo (0.00s)
+    --- PASS: TestFoo/Subtest1 (0.00s)
+    --- FAIL: TestFoo/Subtest2 (0.00s)
+    --- FAIL: TestFoo/Subtest3 (0.00s)
+FAIL
+FAIL\tgotest\t0.026s
+FAIL`);
+    const result = await testRunnerTool.execute({ framework: "go" });
+    expect(result.isError).toBe(true);
+    // Totals stay top-level (#984): the parent is 1 failed, indented subtests
+    // are listed by name but must not inflate the counters.
+    expect(result.verification).toMatchObject({ status: "failed", passed: 0, failed: 1 });
+    expect(result.output).toContain("TestFoo/Subtest2");
+    expect(result.output).toContain("TestFoo/Subtest3");
+    expect(result.output).toContain("TestFoo");
+    // Each subtest keeps its own diagnostic: Subtest2 logged `boom`,
+    // Subtest3 logged `kaboom` — a sibling's error must not leak over.
+    expect(result.output).toMatch(/TestFoo\/Subtest2[\s\S]{0,60}?boom/);
+    expect(result.output).toMatch(/TestFoo\/Subtest3[\s\S]{0,60}?kaboom/);
+    expect(result.output).not.toMatch(/TestFoo\/Subtest2[\s\S]{0,60}?kaboom/);
+  });
   it.each([
     ["vitest", " Test Files  9 passed (9)\n Tests  2 passed (2)", 2],
     ["jest", "Test Suites: 9 passed, 9 total\nTests: 2 passed, 2 total", 2],
