@@ -474,10 +474,13 @@ function getMarked(): Marked {
   // flagged `task`, so each item showed its marker twice. Clear the flag so
   // only the token is drawn, and draw it as a glyph that tells done from open.
   instance.use({
-    walkTokens(token: any) {
-      if (token.type === "list_item" && token.task) token.task = false;
-    },
     renderer: {
+      // renderMarkdown lexes and parses separately, so a walkTokens extension
+      // never runs; clear the flag here, then fall through to marked-terminal.
+      list(token) {
+        for (const item of token.items) item.task = false;
+        return false;
+      },
       checkbox({ checked }: { checked: boolean }) {
         return checked ? "[✓] " : "[ ] ";
       },
