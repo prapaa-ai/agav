@@ -77,6 +77,21 @@ describe("commands/registry", () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
+  it("does not suggest unrelated commands for short typos", async () => {
+    const registry = new CommandRegistry();
+    for (const input of ["/x", "/qq", "/pss"]) {
+      expect(await registry.execute(input, createContext())).toEqual({
+        type: "message", text: `Unknown command: ${input}. Type /help for available commands.`,
+      });
+    }
+    expect(await registry.execute("/exti", createContext())).toEqual({
+      type: "message", text: "Unknown command: /exti. Did you mean /exit? Type /help for available commands.",
+    });
+    expect(await registry.execute("/help pss", createContext())).toEqual({
+      type: "message", text: "Unknown command: /pss. Did you mean /ps?",
+    });
+  });
+
   it("dispatches to a registered command with parsed args", async () => {
     const registry = new CommandRegistry();
     const context = createContext();

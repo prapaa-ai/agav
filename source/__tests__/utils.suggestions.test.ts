@@ -66,6 +66,11 @@ describe("findClosest", () => {
     expect(findClosest("a", ["errorRetries"])).toBeUndefined();
   });
 
+  it("accepts an optional maximum distance", () => {
+    expect(findClosest("exti", ["exit"], 2)).toBe("exit");
+    expect(findClosest("exti", ["exit"], 1)).toBeUndefined();
+  });
+
   it("prefers the closest of several matches", () => {
     expect(findClosest("model", ["modle", "model", "modell"])).toBe("model");
   });

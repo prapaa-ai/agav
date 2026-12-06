@@ -129,7 +129,7 @@ export class CommandRegistry {
 
     const command = this.commands.get(name)
     if (!command) {
-      const suggestion = findClosest(name, this.commands.keys())
+      const suggestion = findClosest(name, this.commands.keys(), Math.min(3, Math.max(1, Math.floor(name.length / 2))))
       return {
         type: "message",
         text: `Unknown command: /${name}${suggestion ? `. Did you mean /${suggestion}?` : "."} Type /help for available commands.`,
