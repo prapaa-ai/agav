@@ -459,6 +459,12 @@ function getMarked(): Marked {
   // available to the transcript's own click detection, as with image paths.
   instance.use({
     renderer: {
+      // marked-terminal draws a rule as hyphens across the whole terminal width
+      // (nothing at all when the width is unknown), which overflows the message
+      // indent and wraps. Draw a single dim divider in the usable width instead.
+      hr() {
+        return chalk.dim("─".repeat(currentWidth())) + "\n\n";
+      },
       text(token) {
         // Tight list items carry parsed inline tokens inside a text block.
         // Render those tokens so punctuation protection reaches the output.
@@ -538,6 +544,12 @@ export function renderMarkdown(text: string): string {
       // Skip lines containing box-drawing characters (table borders/rows) —
       // the bold/italic/code regexes would corrupt column alignment.
       const stripped = stripAnsi(line);
+      // A rule nested in a blockquote or list item is indented by marked-terminal;
+      // shorten it so indent plus rule still fits the usable width and never wraps.
+      const rule = /^(\s*)(─+)$/.exec(stripped);
+      if (rule && rule[1]!.length + rule[2]!.length > currentWidth()) {
+        return rule[1] + chalk.dim("─".repeat(Math.max(1, currentWidth() - rule[1]!.length)));
+      }
       if (BOX_DRAWING_RE.test(stripped)) return line;
 
       const headingMatch = stripped.match(/^(#{1,3})\s+(.+)$/);
