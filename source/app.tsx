@@ -2003,7 +2003,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
               {toolCalls
                 .filter((tc) => tc.toolName !== "subagent")
                 .map((tc, i) => (
-                  <ToolCallDisplay key={`${tc.toolName}-${i}`} toolCall={tc} />
+                  <ToolCallDisplay key={`${tc.toolName}-${i}`} toolCall={tc} paused={isGenerationPaused || !!pendingConfirmation} />
                 ))}
               {subagentStates.map((sa, i) => {
                 const isSelected = i === selectedSubagentIdx;
