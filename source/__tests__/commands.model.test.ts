@@ -13,6 +13,7 @@ const { fetchAvailableModels, findMatchingModels, modelCommand } = await import(
 
 import type { CommandContext } from "../commands/types.js";
 import type { AgavConfig } from "../config/config.js";
+import { ToolRegistry } from "../tools/registry.js";
 
 const originalFetch = globalThis.fetch;
 
@@ -683,6 +684,30 @@ describe("commands/model", () => {
     expect(context.setModel).toHaveBeenCalledWith("anthropic/claude-sonnet-4.5");
     expect(context.setProvider).not.toHaveBeenCalled();
     expect(messageText(result)).toBe("Model changed to: anthropic/claude-sonnet-4.5");
+  });
+
+  it("warns with the catalog context window when the conversation no longer fits the new model", async () => {
+    globalThis.fetch = vi.fn(async (input: any) => {
+      if (String(input).includes("openrouter.ai/api/v1/models")) {
+        return { ok: true, json: async () => ({ data: [{ id: "vendor/small-demo", context_length: 128_000 }] }) } as any;
+      }
+      throw new Error("unreachable");
+    }) as any;
+
+    const context = createContext({ provider: "anthropic", openrouterApiKey: "sk-or-v1-test" });
+    context.conversation = {
+      tokenCount: 180_000,
+      getSystemPrompt: () => "",
+      getManualContextWindow: () => undefined,
+    } as any;
+    context.toolRegistry = new ToolRegistry();
+    const result = await modelCommand.execute("vendor/small-demo", context);
+
+    expect(context.setModel).toHaveBeenCalledWith("vendor/small-demo");
+    expect(messageText(result)).toBe(
+      "Model changed to: vendor/small-demo (switched to openrouter)\n\n"
+      + "Conversation uses ~180k tokens; vendor/small-demo has 128k. Run /compact before continuing.",
+    );
   });
 
   it("swallows OpenRouter API errors gracefully when fetching models", async () => {
