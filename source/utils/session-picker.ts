@@ -416,26 +416,35 @@ export async function pickSession(
     const prefixLen = 5; // "  ! ❯ " minus one — "  " + gutter + marker + " "
     const titleCol = Math.min(50, Math.max(16, cols - prefixLen - metaWidth - 2));
 
-    function sanitizeTitle(raw: string, maxLen: number): string {
-      let result = "";
+    // Normalize quotes/dashes/ellipsis to ASCII, drop control characters, line/
+    // paragraph separators and bidi embedding/isolate controls (which could
+    // visually reorder or spoof a row), keep every other character (any script,
+    // emoji), then fit by terminal cell width so wide glyphs keep columns aligned.
+    function sanitizeTitle(raw: string, maxCells: number): string {
+      let text = "";
       for (const ch of raw) {
         const code = ch.codePointAt(0)!;
-        if (code >= 0x20 && code <= 0x7E) {
-          result += ch;
+        if (
+          code < 0x20 ||
+          (code >= 0x7F && code <= 0x9F) ||
+          code === 0x2028 || code === 0x2029 ||
+          (code >= 0x202A && code <= 0x202E) ||
+          (code >= 0x2066 && code <= 0x2069)
+        ) {
+          continue;
         } else if (code === 0x2018 || code === 0x2019) {
-          result += "'";
+          text += "'";
         } else if (code === 0x201C || code === 0x201D) {
-          result += '"';
+          text += '"';
         } else if (code === 0x2014) {
-          result += "-";
+          text += "-";
         } else if (code === 0x2026) {
-          result += "...";
+          text += "...";
         } else {
-          result += "?";
+          text += ch;
         }
-        if (result.length >= maxLen) break;
       }
-      return result.length > maxLen ? result.slice(0, maxLen) : result.padEnd(maxLen);
+      return fitCells(text, maxCells, true);
     }
 
     for (let i = scrollStart; i < scrollEnd; i++) {
