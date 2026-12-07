@@ -673,4 +673,92 @@ describe("commands/model", () => {
 
     expect(messageText(result)).toContain("No providers reachable");
   });
+
+  describe("Anthropic model pagination", () => {
+    type Page = { data: { id: string; max_input_tokens?: number }[]; has_more?: boolean; last_id?: string | null };
+
+    /** Serve the given Anthropic pages in order; an Error or a number fails that request. */
+    function stubPages(...pages: (Page | Error | number)[]) {
+      const requests: { url: URL; signal: AbortSignal }[] = [];
+      globalThis.fetch = vi.fn(async (input: any, init: any) => {
+        const url = new URL(String(input));
+        if (url.hostname !== "api.anthropic.com") throw new Error("unreachable");
+        const page = pages[requests.length];
+        requests.push({ url, signal: init.signal });
+        if (page === undefined || page instanceof Error) throw page ?? new Error("unexpected request");
+        if (typeof page === "number") return { ok: false, status: page } as any;
+        return { ok: true, json: async () => page } as any;
+      }) as any;
+      return requests;
+    }
+
+    const listIds = async () => (await fetchAvailableModels({
+      ...createContext({ anthropicApiKey: "anthropic-key" }).config,
+    })).models.map((model) => model.id);
+
+    it("follows last_id as after_id under one shared deadline", async () => {
+      const timeout = vi.spyOn(AbortSignal, "timeout");
+      const requests = stubPages(
+        { data: [{ id: "claude-c" }], has_more: true, last_id: "claude-c" },
+        { data: [{ id: "claude-b" }], has_more: true, last_id: "claude/b" },
+        { data: [{ id: "claude-a", max_input_tokens: 1000 }], has_more: false, last_id: "claude-a" },
+      );
+
+      const { models } = await fetchAvailableModels({
+        ...createContext({ anthropicApiKey: "anthropic-key" }).config,
+      });
+
+      expect(models.map((model) => model.id)).toEqual(["claude-a", "claude-b", "claude-c"]);
+      expect(models[0]?.contextWindow).toBe(1000);
+      expect(requests.map((request) => request.url.searchParams.get("after_id")))
+        .toEqual([null, "claude-c", "claude/b"]);
+      expect(new Set(requests.map((request) => request.signal)).size).toBe(1);
+      // The other call is the Ollama probe.
+      expect(timeout.mock.calls.filter(([ms]) => ms === 5000)).toHaveLength(1);
+    });
+
+    it("keeps the single-page request unchanged", async () => {
+      const requests = stubPages({ data: [{ id: "claude-a" }], has_more: false, last_id: "claude-a" });
+
+      expect(await listIds()).toEqual(["claude-a"]);
+      expect(requests.map((request) => request.url.href)).toEqual(["https://api.anthropic.com/v1/models"]);
+    });
+
+    it.each([undefined, null, ""])("stops when the cursor is %j", async (cursor) => {
+      const requests = stubPages({ data: [{ id: "claude-a" }], has_more: true, last_id: cursor });
+
+      expect(await listIds()).toEqual(["claude-a"]);
+      expect(requests).toHaveLength(1);
+    });
+
+    it("stops when a cursor repeats, even non-consecutively", async () => {
+      const requests = stubPages(
+        { data: [{ id: "claude-a" }], has_more: true, last_id: "one" },
+        { data: [{ id: "claude-b" }], has_more: true, last_id: "two" },
+        { data: [{ id: "claude-c" }], has_more: true, last_id: "one" },
+      );
+
+      expect(await listIds()).toEqual(["claude-a", "claude-b", "claude-c"]);
+      expect(requests).toHaveLength(3);
+    });
+
+    it("deduplicates model IDs across pages", async () => {
+      stubPages(
+        { data: [{ id: "claude-a" }, { id: "claude-b" }], has_more: true, last_id: "claude-b" },
+        { data: [{ id: "claude-b" }, { id: "claude-c" }], has_more: false },
+      );
+
+      expect(await listIds()).toEqual(["claude-a", "claude-b", "claude-c"]);
+    });
+
+    it.each([
+      ["an HTTP error", 500],
+      ["a timeout", new DOMException("timed out", "TimeoutError")],
+    ])("keeps already fetched models when a later page fails with %s", async (_name, failure) => {
+      const requests = stubPages({ data: [{ id: "claude-a" }], has_more: true, last_id: "claude-a" }, failure);
+
+      expect(await listIds()).toEqual(["claude-a"]);
+      expect(requests).toHaveLength(2);
+    });
+  });
 });

@@ -263,3 +263,64 @@ describe("GitHub list label filtering", () => {
     expect(execFile).not.toHaveBeenCalled();
   });
 });
+
+describe("GitHub list author filtering", () => {
+  beforeEach(() => {
+    vi.mocked(execFile).mockReset();
+    vi.mocked(execFile).mockImplementation((...args: unknown[]) => {
+      (args.at(-1) as (error: null, stdout: string, stderr: string) => void)(null, "ok", "");
+      return {} as ReturnType<typeof execFile>;
+    });
+  });
+
+  it.each([
+    ["list_prs", "pr"],
+    ["list_issues", "issue"],
+  ])("passes --author as one argument for %s and composes with state, limit, label and repo", async (operation, cmd) => {
+    const res = await githubTool.execute({ operation, author: "octocat", label: "bug", state: "closed", limit: 5, repo: "owner/repo" });
+    expect(res).toEqual({ output: "ok", isError: false });
+    expect(ghCalls()).toEqual([
+      ["auth", "status"],
+      [cmd, "list", "--state", "closed", "--limit", "5", "--label", "bug", "--author", "octocat", "--repo", "owner/repo"],
+    ]);
+  });
+
+  it.each([
+    ["list_prs", "pr"],
+    ["list_issues", "issue"],
+  ])("accepts @me and trims surrounding spaces for %s", async (operation, cmd) => {
+    const res = await githubTool.execute({ operation, author: " @me " });
+    expect(res.isError).toBe(false);
+    expect(ghCalls()).toEqual([
+      ["auth", "status"],
+      [cmd, "list", "--author", "@me"],
+    ]);
+  });
+
+  it.each([
+    ["list_prs", "pr"],
+    ["list_issues", "issue"],
+  ])("omits --author for %s when author is not provided", async (operation, cmd) => {
+    const res = await githubTool.execute({ operation });
+    expect(res.isError).toBe(false);
+    expect(ghCalls()).toEqual([
+      ["auth", "status"],
+      [cmd, "list"],
+    ]);
+  });
+
+  it.each([
+    { operation: "list_issues", author: "" },
+    { operation: "list_issues", author: "   " },
+    { operation: "list_prs", author: 123 },
+    { operation: "list_prs", author: null },
+    { operation: "list_prs", author: ["octocat"] },
+    { operation: "view_pr", author: "octocat", number: 1 },
+    { operation: "create_issue", author: "octocat", title: "Title" },
+    { operation: "comment_issue", author: "octocat", number: 1, body: "hi" },
+  ])("rejects invalid or unsupported author input %j before invoking gh", async (input) => {
+    const res = await githubTool.execute(input);
+    expect(res.isError).toBe(true);
+    expect(execFile).not.toHaveBeenCalled();
+  });
+});
