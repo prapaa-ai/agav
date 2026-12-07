@@ -57,7 +57,7 @@ function fmt(n: number): string {
 }
 
 /** Format milliseconds into a human-readable duration (e.g. "1.2s", "2m 15s"). */
-function formatDuration(ms: number): string {
+export function formatDuration(ms: number): string {
   if (ms < 1000) return `${ms}ms`;
   const totalSeconds = Math.floor(ms / 1000);
   if (totalSeconds < 60) {

@@ -1447,6 +1447,7 @@ export function useAgent(
                     input: {},
                     argsJson: "",
                     status: "running",
+                    startedAt: Date.now(),
                   },
                 ]);
                 break;
