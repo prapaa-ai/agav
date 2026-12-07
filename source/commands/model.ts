@@ -304,9 +304,17 @@ function pickModel(
   let copyNotice: ClipboardResult | "No model to copy" | undefined;
 
   function getFiltered(): FetchedModel[] {
-    if (!filter) return models;
     const lower = filter.toLowerCase();
-    return models.filter((m) => m.id.toLowerCase().includes(lower) || m.provider.toLowerCase().includes(lower));
+    const words = lower.split(/\s+/).filter(Boolean);
+    // Single-word (or whitespace-only) filters keep the original literal substring match.
+    if (words.length <= 1) {
+      return models.filter((m) => m.id.toLowerCase().includes(lower) || m.provider.toLowerCase().includes(lower));
+    }
+    return models.filter((m) => {
+      const id = m.id.toLowerCase();
+      const provider = m.provider.toLowerCase();
+      return words.every((word) => id.includes(word) || provider.includes(word));
+    });
   }
 
   function render(keepWindow = false) {
