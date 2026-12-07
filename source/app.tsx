@@ -58,7 +58,7 @@ import { getRandomHint } from "./utils/hints.js";
 import { getClipboardImage, type ClipboardImage } from "./utils/clipboard-image.js";
 import { getClipboardText } from "./utils/clipboard-text.js";
 import { useClipboardImageDetector } from "./hooks/use-paste-handler.js";
-import { KeybindingResolver, GLOBAL_ACTIONS, formatKeybinding, formatKeybindings, normalizeKeyEvent, type Keybindings } from "./config/keybindings.js";
+import { KeybindingResolver, GLOBAL_ACTIONS, formatKeybinding, formatKeybindings, formatUsableKeybinding, normalizeKeyEvent, type Keybindings } from "./config/keybindings.js";
 import { getLoopStatus, stopActiveLoop } from "./commands/loop.js";
 import { loadScheduledTasks, cronMatches, markTaskRun } from "./config/scheduler.js";
 import { getSharedCoordinator, reconcileWorkflowRunsOnStartup, startScheduleTicker, stopScheduleTicker } from "./background-jobs-integration.js";
@@ -114,6 +114,8 @@ interface QueuedRequest {
 }
 
 let sysMessageId = 0;
+/** How long the "Press Ctrl+C again to exit" notice waits for the second press. */
+const EXIT_CONFIRM_MS = 3000;
 
 // One ToolConfirm per confirmation request, so no editor or selection state carries over to the next
 // prompt. Keyed on the request object: two queued requests can carry the same tool and input.
@@ -417,6 +419,25 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     if (isError) reportNotice(text, "error");
     else setSystemMessages([{ id: `sys-${++sysMessageId}`, role: "system", content: text }]);
   }, [reportNotice]);
+
+  // An idle Ctrl+C over an unsent draft asks for a second press first: drafts are not saved to prompt history.
+  const exitConfirmRef = useRef<{ id: string; timer: ReturnType<typeof setTimeout> } | null>(null);
+  const clearExitConfirm = useCallback(() => {
+    const pending = exitConfirmRef.current;
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    exitConfirmRef.current = null;
+    setSystemMessages((prev) => prev.filter((message) => message.id !== pending.id));
+  }, []);
+  const armExitConfirm = useCallback(() => {
+    const id = `sys-${++sysMessageId}`;
+    const timer = setTimeout(clearExitConfirm, EXIT_CONFIRM_MS);
+    exitConfirmRef.current = { id, timer };
+    setSystemMessages([{ id, role: "system", content: "Press Ctrl+C again to exit" }]);
+  }, [clearExitConfirm]);
+  useEffect(() => () => {
+    if (exitConfirmRef.current) clearTimeout(exitConfirmRef.current.timer);
+  }, []);
 
   const voiceDraftVersion = useRef(0);
   const replaceVoicePromptRef = useRef<((text: string, preserveCursor?: boolean) => void) | null>(null);
@@ -1025,6 +1046,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
   /** Reserve a few global shortcuts for cancellation and tool/subagent inspection. */
   useInput((rawChar, rawKey) => {
     if (workflowsTUI) return; // The full-screen workflow view owns the keyboard.
+    if (exitConfirmRef.current && !(rawKey.ctrl && rawChar === "c")) clearExitConfirm();
     // Resolve before confirmation/queue guards: detaching must never answer consent.
     const normalized = normalizeKeyEvent(rawChar, rawKey);
     const detachMatch = detachResolverRef.current.feed(normalized.input, normalized.key);
@@ -1119,6 +1141,11 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     // Ink no longer exits on Ctrl+C (main passes exitOnCtrlC: false so workflows can settle),
     // so an idle Ctrl+C must take the same clean exit path explicitly.
     if (rawKey.ctrl && rawChar === "c") {
+      if (!exitConfirmRef.current && !isLoading && !requestPendingRef.current && (readPromptRef.current?.() ?? input).length > 0) {
+        armExitConfirm();
+        return;
+      }
+      clearExitConfirm();
       exit();
       return;
     }
@@ -2031,7 +2058,14 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
                 }
                 return null;
               })()}
-              <StreamingResponse text={streamingText} thinkingText={thinkingText} isLoading={!pendingConfirmation} showThinking={showThinking} isPaused={isGenerationPaused} />
+              <StreamingResponse
+                text={streamingText}
+                thinkingText={thinkingText}
+                isLoading={!pendingConfirmation}
+                showThinking={showThinking}
+                isPaused={isGenerationPaused}
+                thinkingShortcut={formatUsableKeybinding(keybindings, "toggleThinking", enhancedKeyboard)}
+              />
               {hasSubagents && (
                 <Box marginTop={1} paddingLeft={2} flexWrap="wrap" key={subagentSurface.revision}>
                   <Text dimColor>{"↑↓: select · "}</Text>

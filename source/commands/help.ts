@@ -1,5 +1,6 @@
 import type { SlashCommand, CommandResult } from "./types.js";
 import { formatMidTurnSafeCommands } from "./mid-turn.js";
+import { findClosest } from "../utils/suggestions.js";
 
 const CATEGORIES: Record<string, string[]> = {
   "Chat": ["clear", "new", "model", "effort", "fast", "deep", "compact", "status", "ps", "export", "copy", "open", "voice"],
@@ -67,7 +68,12 @@ export function createHelpCommand(
         const cmd = commandMap.get(query);
         const virtual = VIRTUAL_COMMANDS[query];
         if (!cmd && !virtual) {
-          return { type: "message", text: `Unknown command: /${query}` };
+          const maxDistance = Math.min(3, Math.max(1, Math.floor(query.length / 2)));
+          const candidates = [...commandMap.keys(), ...Object.keys(VIRTUAL_COMMANDS)];
+          const suggestion = findClosest(query, candidates, maxDistance);
+          return { type: "message", text: suggestion
+            ? `Unknown command: /${query}. Did you mean /${suggestion}?`
+            : `Unknown command: /${query}` };
         }
         if (cmd) {
           const lines = [`/${cmd.name} — ${cmd.description}`];
