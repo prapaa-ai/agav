@@ -7,7 +7,7 @@ import { visualLen } from "../utils/wrap-text.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import stringWidth from "string-width";
 import render from "../ink/render.js";
-import MessageList, { type DisplayMessage } from "../components/message-list.js";
+import MessageList, { formatBannerContext, type DisplayMessage } from "../components/message-list.js";
 import { VERSION } from "../version.js";
 
 const banner: DisplayMessage = { id: "banner", role: "banner", content: "" };
@@ -96,8 +96,8 @@ describe("compact startup banner", () => {
       jsx: "transform",
       target: "es2022",
     });
-    const element = new Function("React", "Box", "Text", "visualLen", "VERSION", "columns", `${outputText}; return Preview();`)(
-      { createElement: h }, Box, Text, visualLen, VERSION, columns,
+    const element = new Function("React", "Box", "Text", "visualLen", "VERSION", "columns", "message", "formatBannerContext", `${outputText}; return Preview();`)(
+      { createElement: h }, Box, Text, visualLen, VERSION, columns, banner, formatBannerContext,
     );
     const rows = await renderMessages(columns, [], element);
     const offset = columns >= 48 ? 3 : 0;
@@ -188,5 +188,49 @@ describe("compact startup banner", () => {
   it("keeps the following transcript message visible", async () => {
     const rows = await renderMessages(80, [banner, { id: "next", role: "system", content: "Next message" }]);
     expect(rows.join("\n")).toContain("Next message");
+  });
+
+  it("shows the launch provider/model and project directory under the tagline", async () => {
+    const withContext: DisplayMessage = { ...banner, content: "anthropic/claude-sonnet-4-5", projectDir: process.cwd() };
+    for (const columns of [32, 80, 200]) {
+      const rows = await renderMessages(columns, [withContext]);
+      const taglineRow = rows.findIndex((row) => row.includes("Stay in the Shell."));
+      const contextRow = rows.findIndex((row) => row.includes("anthropic/claude-sonnet-4-5 · "));
+      expect(contextRow).toBe(taglineRow + 1);
+      expect(rows).toHaveLength(columns >= 48 ? 5 : 8);
+      for (const row of rows) expect(stringWidth(row)).toBeLessThanOrEqual(columns);
+    }
+  });
+
+  it("keeps the Windows logo and row layout with the context line", async () => {
+    Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+    const withContext: DisplayMessage = { ...banner, content: "anthropic/claude-sonnet-4-5", projectDir: process.cwd() };
+    const rows = await renderMessages(80, [withContext]);
+    const iconRows = rows.filter((row) => /[▀▄█]/.test(row));
+    expect(iconRows.map((row) => row.slice(3, 19).padEnd(16))).toEqual(deriveBlockLogo());
+    expect(iconRows.some((row) => row.includes("anthropic/claude-sonnet-4-5"))).toBe(true);
+    expect(rows).toHaveLength(7);
+  });
+});
+
+describe("formatBannerContext", () => {
+  const home = "/home/dev";
+
+  it("abbreviates the home directory as ~", () => {
+    expect(formatBannerContext("anthropic/claude-sonnet-4-5", "/home/dev/Repos/agav", 80, home))
+      .toBe("anthropic/claude-sonnet-4-5 · ~/Repos/agav");
+    expect(formatBannerContext("openai/gpt-5", "/home/devops/agav", 80, home)).toBe("openai/gpt-5 · /home/devops/agav");
+    expect(formatBannerContext("openai/gpt-5", "/home/dev", 80, home)).toBe("openai/gpt-5 · ~");
+  });
+
+  it("shortens the path from the left to fit the width", () => {
+    const line = formatBannerContext("openai/gpt-5", "/home/dev/Repos/some/deeply/nested/project", 32, home);
+    expect(line).toBe("openai/gpt-5 · …y/nested/project");
+    expect(stringWidth(line)).toBe(32);
+  });
+
+  it("drops the path when there is no room for it", () => {
+    expect(formatBannerContext("openai/gpt-5", "/srv/agav", 14, home)).toBe("openai/gpt-5");
+    expect(formatBannerContext("openai/gpt-5", undefined, 80, home)).toBe("openai/gpt-5");
   });
 });

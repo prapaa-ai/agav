@@ -100,12 +100,6 @@ interface Props {
   detachedSessionRef?: { current: string | null };
 }
 
-const BANNER: DisplayMessage = {
-  id: "banner",
-  role: "banner",
-  content: "",
-};
-
 interface QueuedRequest {
   id: number;
   text: string;
@@ -157,6 +151,13 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
   const [config, setConfig] = useState(() => ({
     ...initialConfig,
     permissionMode: resolveResumePermissionMode(initialConfig, { savedPermissionMode: resumePermissionMode }),
+  }));
+  // The banner reflects the launch configuration; later changes show in the footer.
+  const [banner] = useState<DisplayMessage>(() => ({
+    id: "banner",
+    role: "banner",
+    content: `${initialConfig.provider}/${initialConfig.model}`,
+    projectDir: process.cwd(),
   }));
   const modelSelectionVersion = useRef(0);
   const activeProvider = useMemo<LLMProvider | null>(() => {
@@ -1805,8 +1806,8 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     pickerActive, queueActive, queueBlocked, queuedRequests, requestCompletion, handleSubmit, updateQueue, showStatusLine, voice.phase, voice.isActive]);
 
   const allMessages = useMemo(() => {
-    return [BANNER, ...messages];
-  }, [messages]);
+    return [banner, ...messages];
+  }, [banner, messages]);
 
   // Explicit new user turns follow the tail; asynchronous replies and notices
   // should not pull the reader away from older messages.
