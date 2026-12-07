@@ -163,6 +163,31 @@ describe("commands/model", () => {
     }
   });
 
+  it("matches each whitespace-separated filter word in any order", async () => {
+    const { result, stdout, send } = await openPicker(["claude-sonnet-4-5", "claude-haiku-4-5"]);
+    try {
+      for (const key of "sonnet claude") send(key);
+      expect(stdout.write.mock.lastCall?.[0]).toContain("Filter: sonnet claude");
+      expect(stdout.write.mock.lastCall?.[0]).toContain("❯ claude-sonnet-4-5");
+      expect(stdout.write.mock.lastCall?.[0]).not.toContain("claude-haiku-4-5");
+    } finally {
+      send("\x1b");
+      await result;
+    }
+  });
+
+  it("keeps single-word filters with trailing whitespace as literal substrings", async () => {
+    const { result, stdout, send } = await openPicker(["claude-sonnet-4-5", "claude-haiku-4-5"]);
+    try {
+      for (const key of "claude ") send(key);
+      expect(stdout.write.mock.lastCall?.[0]).toContain("Filter: claude ");
+      expect(stdout.write.mock.lastCall?.[0]).not.toContain("❯ claude-sonnet-4-5");
+    } finally {
+      send("\x1b");
+      await result;
+    }
+  });
+
   it("preserves filter input delivered with mouse reports", async () => {
     const { stdout, result, send } = await openPicker();
     try {
