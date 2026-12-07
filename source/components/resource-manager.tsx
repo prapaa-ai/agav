@@ -315,6 +315,8 @@ export function ResourceManager({ adapter, onExit, actions = [], onBusyChange, h
     else if (key.downArrow) setIndex(Math.min(Math.max(0, filtered.length - 1), selected + 1));
     else if (key.leftArrow) setIndex(Math.max(0, (page - 1) * pageSize));
     else if (key.rightArrow) setIndex(Math.min(Math.max(0, filtered.length - 1), (page + 1) * pageSize));
+    else if (key.home) setIndex(0);
+    else if (key.end) setIndex(Math.max(0, filtered.length - 1));
     else if (key.return || input === "i") inspect();
     else if (input === "r") void run(reload);
     else if (input === "t" && canToggle) void run(async () => {

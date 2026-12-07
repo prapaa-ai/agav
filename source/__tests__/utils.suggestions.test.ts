@@ -69,4 +69,10 @@ describe("findClosest", () => {
   it("prefers the closest of several matches", () => {
     expect(findClosest("model", ["modle", "model", "modell"])).toBe("model");
   });
+
+  it("honors a custom edit-distance limit while retaining the default", () => {
+    expect(findClosest("modle", ["model"], 1)).toBeUndefined();
+    expect(findClosest("modle", ["model"], 2)).toBe("model");
+    expect(findClosest("abc", ["xyz"])).toBe("xyz");
+  });
 });
