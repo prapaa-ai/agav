@@ -4,6 +4,7 @@ import type { SlashCommand, CommandResult, CommandContext } from "./types.js"
 import { type AgavConfig } from "../config/config.js";
 import { providerSetupHints, orgPolicyError } from "../config/startup.js";
 import { fetchVertexAIModels } from "../providers/vertex-ai.js";
+import { contextWindowSwitchWarning } from "./context-usage.js";
 import { parseMouseEvent, type ParsedMouse } from "../ink/parse-mouse.js";
 import { extendSelection, getSelectedText, type SelectionRange } from "../ink/selection.js";
 import { writeClipboard, type ClipboardResult } from "../ink/termio/clipboard.js";
@@ -624,10 +625,13 @@ export const modelCommand: SlashCommand = {
       if (pairError) return { type: "message", text: `${pairError}${warningSuffix(warnings)}` };
       if (switchProvider) context.setProvider(nextProvider);
       context.setModel(selectedModel);
+      const contextWarning = warningSuffix([await contextWindowSwitchWarning(context, selectedModel, {
+        knownWindow: match?.contextWindow, providerChanged: Boolean(switchProvider),
+      })].filter(Boolean));
       if (switchProvider) {
-        return { type: "message", text: `Model changed to: ${selectedModel} (switched to ${match!.provider})` };
+        return { type: "message", text: `Model changed to: ${selectedModel} (switched to ${match!.provider})${contextWarning}` };
       }
-      return { type: "message", text: `Model changed to: ${selectedModel}` };
+      return { type: "message", text: `Model changed to: ${selectedModel}${contextWarning}` };
     }
 
     context.showStatus("Fetching available models...");
@@ -669,9 +673,13 @@ export const modelCommand: SlashCommand = {
     if (pairError) return { type: "message", text: `${pairError}${warningSuffix(warnings)}` };
     if (switchProvider) context.setProvider(nextProvider);
     context.setModel(picked.id);
+    const contextWarning = await contextWindowSwitchWarning(context, picked.id, {
+      knownWindow: picked.contextWindow, providerChanged: switchProvider,
+    });
+    const allWarnings = contextWarning ? [contextWarning, ...warnings] : warnings;
     if (switchProvider) {
-      return { type: "message", text: `Model changed to: ${picked.id} (switched to ${picked.provider})${warningSuffix(warnings)}` };
+      return { type: "message", text: `Model changed to: ${picked.id} (switched to ${picked.provider})${warningSuffix(allWarnings)}` };
     }
-    return { type: "message", text: `Model changed to: ${picked.id}${warningSuffix(warnings)}` };
+    return { type: "message", text: `Model changed to: ${picked.id}${warningSuffix(allWarnings)}` };
   },
 };
