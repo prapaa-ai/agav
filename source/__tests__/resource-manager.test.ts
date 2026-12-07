@@ -181,7 +181,7 @@ describe("shared resource manager", () => {
       await ui.key("\x1b[F");
       expect(ui.frame()).toContain("→ Item 11");
       await ui.key("\x1b[H");
-      expect(ui.frame()).toContain("→ Item 1");
+      expect(ui.frame()).toContain("→ Item 1 [enabled]");
       await ui.key("\x1b");
       await ui.key("s");
       await ui.key("zzz");
