@@ -48,6 +48,10 @@ import { drainSteers, queueSteer, queueSubagentSteer } from "../commands/steer.j
 import { useSessionAttachment } from "./use-session-attachment.js";
 import type { PendingSessionApproval } from "../sessions/approvals.js";
 
+function stepLimitNotice(limit: number): string {
+  return `Stopped at the ${limit}-step limit. Reply "continue" to keep going, or raise maxIterations.`;
+}
+
 let messageId = 0;
 /** Generate incremental display ids so transient UI rows have stable React keys. */
 function nextId(): string {
@@ -344,11 +348,15 @@ export function useAgent(
       setThinkingText(record.thinkingText ?? "");
       currentIterationsBudgetRef.current = record.iterationsBudget ?? null;
       const transcript = JSON.stringify([record.generation, record.messages, record.transcriptHead, record.transcriptTailStart,
-        record.transcriptComplete, record.compacted, record.systemPrompt, record.tools]);
+        record.transcriptComplete, record.compacted, record.systemPrompt, record.tools, record.stepLimit]);
       if (attachedTranscriptRef.current !== transcript) {
         attachedTranscriptRef.current = transcript;
         conversationRef.current.setMessages(record.messages, record.compacted, { ...record, transcriptPrefix });
-        setMessages(messagesToDisplay(record.messages));
+        const display = messagesToDisplay(record.messages);
+        if (record.stepLimit !== undefined) {
+          display.push({ id: `step-limit-${record.generation}`, role: "system", content: stepLimitNotice(record.stepLimit) });
+        }
+        setMessages(display);
         setTranscriptRevision(revision => revision + 1);
       }
       if (record.tokenUsage) {
@@ -1558,8 +1566,15 @@ export function useAgent(
                 }));
                 break;
 
-              case "turn_complete":
+              case "turn_complete": {
                 abortController.signal.throwIfAborted();
+                const stepLimit = event.stepLimit;
+                if (stepLimit !== undefined) {
+                  setMessages((prev) => [
+                    ...prev,
+                    { id: nextId(), role: "system", content: stepLimitNotice(stepLimit) },
+                  ]);
+                }
                 setIsLoading(false);
                 finalizeTurnTimer();
                 setSubagentStates([]);
@@ -1646,6 +1661,7 @@ export function useAgent(
                   setPlanContinueMsg({ text: `Do Step ${next.id} only: ${next.title}. Mark it in_progress, do the work, mark it done, then end your response silently — no commentary about stopping or pausing.`, epoch: requestEpoch });
                 }).catch(() => { });
                 break;
+              }
 
               case "steer_applied": {
                 const count = event.directives.length;
@@ -1678,7 +1694,10 @@ export function useAgent(
                   {
                     id: nextId(),
                     role: "system",
-                    content: `Error: ${errorMsg}`,
+                    content: event.reason === "iterations_exhausted"
+                      ? `Error: ${errorMsg}
+${stepLimitNotice(iterationsBudget.total)}`
+                      : `Error: ${errorMsg}`,
                     isError: true,
                   },
                 ]);

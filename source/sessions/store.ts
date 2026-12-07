@@ -46,6 +46,8 @@ export interface SessionRuntimeRecord extends TranscriptCheckpoint {
   allowedTools?: string[];
   hooks?: AgavConfig["hooks"];
   iterationsBudget?: { remaining: number; total: number };
+  /** Display-only step limit recorded when this execution ends. */
+  stepLimit?: number;
   compacted?: boolean;
   messages: Message[];
   toolCalls?: import("../components/tool-call-display.js").ToolCallInfo[];

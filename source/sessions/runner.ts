@@ -229,6 +229,7 @@ export function startSessionExecution(id: string, deps: SessionExecutionDeps): S
     let restored = false;
     let failure: string | undefined;
     let completed = false;
+    let stepLimit: number | undefined;
     let progressWrites: Promise<void> = Promise.resolve();
     let progressError: unknown;
     let acceptingProgress = true;
@@ -407,8 +408,14 @@ export function startSessionExecution(id: string, deps: SessionExecutionDeps): S
         // coalesced to at most ten snapshots per second, even if the provider pauses midstream.
         if (boundary || event.type === "tool_confirmation_request") await flushProgress(boundary);
         else scheduleProgress();
-        if (event.type === "error") failure = event.error.message;
-        if (event.type === "turn_complete") completed = true;
+        if (event.type === "error") {
+          failure = event.error.message;
+          if (event.reason === "iterations_exhausted") stepLimit = iterationsBudget.total;
+        }
+        if (event.type === "turn_complete") {
+          completed = true;
+          stepLimit = event.stepLimit;
+        }
         deps.onEvent?.(event);
       }
     } catch (error) {
@@ -437,6 +444,8 @@ export function startSessionExecution(id: string, deps: SessionExecutionDeps): S
       record.thinkingText = "";
       record.toolCalls = [];
       record.subagentStates = [];
+      if (!controller.signal.aborted && stepLimit !== undefined) record.stepLimit = stepLimit;
+      else delete record.stepLimit;
       if (failure) record.error = failure;
     });
     await saveSessionRuntime(settled, deps.store);

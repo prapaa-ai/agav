@@ -120,6 +120,26 @@ async function mount(initial?: SessionRecord) {
 }
 
 describe("useAgent durable session attachment", () => {
+  it("renders the worker's step-limit notice once and keeps it out of model history", async () => {
+    const record = await store.create({
+      cwd: root, provider: "anthropic", model: "mock", permissionMode: "ask", sandboxRequired: false,
+      messages: [{ role: "assistant", content: [{ type: "text", text: "Worker summary" }] }],
+    });
+    const session = await loadResumableSession(record.id);
+    expect(session).toBeDefined();
+    const ui = await mount(session!);
+    await ui.until(() => ui.agent().messages.some(message => message.content === "Worker summary"));
+
+    await store.update(record.id, record.generation, state => {
+      state.status = "completed";
+      state.stepLimit = 4;
+    });
+
+    await ui.until(() => ui.agent().messages.some(message => message.content.includes("Stopped at the 4-step limit")));
+    expect(ui.agent().messages.filter(message => message.content.includes("Stopped at the 4-step limit"))).toHaveLength(1);
+    expect(JSON.stringify(ui.agent().conversation.getMessages())).not.toContain("Stopped at the");
+  });
+
   it("routes foreground directives to the main queue or only the named child", async () => {
     const child = createSteerQueue("steer-child");
     try {

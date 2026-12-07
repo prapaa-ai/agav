@@ -67,6 +67,8 @@ describe("useAgent per-submission iteration budget", () => {
       await vi.waitFor(() => expect(ui.agent().messages.map(message => message.content).join("\n")).toContain("maximum iterations"));
       expect(ui.stream).toHaveBeenCalledTimes(1);
       expect(ui.agent().iterationsBudget?.remaining).toBe(0);
+      expect(ui.agent().messages.filter(message => message.content.includes("raise maxIterations"))).toHaveLength(1);
+      expect(JSON.stringify(ui.agent().conversation.getMessages())).not.toContain("Stopped at the");
       expect(await ui.agent().submit("new prompt or shell output", undefined, label)).toBe(true);
       await vi.waitFor(() => expect(boundary.allowances).toHaveLength(2));
       await vi.waitFor(() => expect(ui.agent().isLoading).toBe(false));
