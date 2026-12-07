@@ -62,6 +62,9 @@ import { getLoopStatus, stopActiveLoop } from "./commands/loop.js";
 import { loadScheduledTasks, cronMatches, markTaskRun } from "./config/scheduler.js";
 import { getSharedCoordinator, reconcileWorkflowRunsOnStartup, startScheduleTicker, stopScheduleTicker } from "./background-jobs-integration.js";
 import { getSandboxName, isSandboxRequired, runInSandbox } from "./utils/sandbox.js";
+import { getCurrentBranchLabel } from "./utils/git.js";
+import { formatWorkspaceSegment } from "./utils/workspace-label.js";
+import { basename } from "node:path";
 import { expandFileMentions } from "./utils/file-mentions.js";
 import { terminalRelativePaths } from "./utils/display-path.js";
 import { openTarget } from "./utils/open-target.js";
@@ -81,6 +84,7 @@ interface Props {
   resumeTokenUsage?: import("./config/history.js").SessionTokenUsage;
   resumeUsageAttribution?: import("./utils/usage-attribution.js").UsageAttribution;
   resumeCompacted?: boolean;
+  resumeExportContext?: import("./agent/conversation.js").SessionExportContext;
   resumeSessionName?: string;
   resumeRuntime?: import("./config/history.js").SessionRecord["runtime"];
   resumePermissionMode?: AgavConfig["permissionMode"];
@@ -121,7 +125,7 @@ function confirmationKey(confirmation: object): number {
 }
 
 /** Render the interactive terminal UI and coordinate command, tool, and subagent views. */
-export default function App({ config: initialConfig, keybindings, resumeMessages, resumeSessionId, resumeTokenUsage, resumeUsageAttribution, resumeCompacted, resumeSessionName, resumePermissionMode, resumeRuntime, repoBranch, enhancedKeyboard = false, showChangelogOnLaunch = false, startupWarning, shutdownRef, detachedSessionRef }: Props) {
+export default function App({ config: initialConfig, keybindings, resumeMessages, resumeSessionId, resumeTokenUsage, resumeUsageAttribution, resumeCompacted, resumeExportContext, resumeSessionName, resumePermissionMode, resumeRuntime, repoBranch, enhancedKeyboard = false, showChangelogOnLaunch = false, startupWarning, shutdownRef, detachedSessionRef }: Props) {
 
   const [input, setInput] = useState("");
   const readPromptRef = useRef<(() => string) | null>(null);
@@ -354,7 +358,18 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     togglePause,
     interveneWhilePaused,
     iterationsBudget
-  } = useAgent(activeProvider, config, resumeMessages, resumeSessionId, resumeTokenUsage, resumeCompacted, resumeSessionName, resumeRuntime, resumePermissionMode, resumeUsageAttribution);
+  } = useAgent(activeProvider, config, resumeMessages, resumeSessionId, resumeTokenUsage, resumeCompacted, resumeSessionName, resumeRuntime, resumePermissionMode, resumeUsageAttribution, resumeExportContext);
+
+  // Footer workspace segment: refreshed whenever a turn finishes (and once at
+  // mount), so a branch switch made during the session shows up.
+  const [branchLabel, setBranchLabel] = useState<string | null>(repoBranch && repoBranch !== "HEAD" ? repoBranch : null);
+  useEffect(() => {
+    if (isLoading) return;
+    let cancelled = false;
+    void getCurrentBranchLabel().then((label) => { if (!cancelled) setBranchLabel(label); });
+    return () => { cancelled = true; };
+  }, [isLoading]);
+  const workspaceLabel = formatWorkspaceSegment(basename(process.cwd()), branchLabel);
 
   const [systemMessages, setSystemMessages] = useState<DisplayMessage[]>([]);
   const [feedback, setFeedback] = useState<SessionNotice[]>([]);
@@ -2123,6 +2138,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
               usage: tokenUsage.inputTokens + tokenUsage.outputTokens > 0 ? "… tokens" : "0 tokens",
               duration: lastTurnDurationMs != null ? "⏱ …" : "",
               sandbox: `sandbox: ${getSandboxName()}`,
+              workspace: workspaceLabel,
               session: (sessionName ?? (sessionId ? sessionId.slice(0, 8) : ""))
                 ? `session: ${sessionName ?? sessionId!.slice(0, 8)}`
                 : "",
@@ -2266,6 +2282,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
           loopStatus={(() => { const ls = getLoopStatus(); return ls ? `⟳ Loop: "${ls.prompt}" every ${ls.interval} (tick #${ls.tickCount})` : undefined; })()}
           workflowStatus={workflowBadge}
           sandboxBackend={`sandbox: ${getSandboxName()}`}
+          workspace={workspaceLabel}
           branchName={sessionName ?? sessionId?.slice(0, 8)}
           turnStartTime={turnStartTime}
           lastTurnDurationMs={lastTurnDurationMs}

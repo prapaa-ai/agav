@@ -15,6 +15,7 @@ import { open, unlink } from "node:fs/promises";
 import { exportCommand } from "../commands/export.js";
 import { createHelpCommand } from "../commands/help.js";
 import { ConversationState } from "../agent/conversation.js";
+import { ToolRegistry } from "../tools/registry.js";
 import { MAX_STEPS_PROMPT } from "../agent/internal-prompts.js";
 import * as history from "../config/history.js";
 import type { CommandContext, CommandResult } from "../commands/types.js";
@@ -39,6 +40,13 @@ function context(input = messages(), compacted = false): CommandContext {
     config: { model: "test-model", provider: "openai" },
     getDebugState: () => ({ tokenUsage: usage }),
   } as CommandContext;
+}
+// Let the caller change the active session while history I/O is pending.
+function delaySessionLoad() {
+  let finish!: (record: history.SessionRecord) => void;
+  const pending = new Promise<history.SessionRecord>(resolve => { finish = resolve; });
+  vi.spyOn(history, "loadSession").mockReturnValue(pending);
+  return finish;
 }
 function text(result: CommandResult): string {
   expect(result.type).toBe("message");
@@ -134,6 +142,32 @@ describe("export command", () => {
     },
   );
 
+  it("snapshots branch messages, usage and headers before awaiting fork metadata", async () => {
+    const finish = delaySessionLoad();
+    const input = messages();
+    const conversation = new ConversationState();
+    conversation.setMessages(input, false);
+    const ctx = { ...context(), conversation, currentSessionId: "first" };
+    const debug = { ...ctx.getDebugState(), tokenUsage: { ...usage } };
+    ctx.getDebugState = () => debug;
+
+    const pending = exportCommand.execute("json --branch-only", ctx);
+    expect(history.loadSession).toHaveBeenCalledWith("first");
+    expect(open).not.toHaveBeenCalled();
+    input[1].content[1].toolInput!.path = "late.ts";
+    conversation.setMessages([], true);
+    ctx.currentSessionId = "second";
+    ctx.config.model = "late-model";
+    ctx.config.provider = "ollama";
+    debug.tokenUsage.inputTokens++;
+    vi.setSystemTime(new Date(now.getTime() + 1000));
+    finish({ id: "first", branchMarkers: true } as history.SessionRecord);
+
+    expect(text(await pending)).toContain(`agav-export-${now.getTime()}.json`);
+    expect(json()).toMatchObject({ sessionId: "first", model: "test-model", provider: "openai",
+      compacted: false, tokenUsage: usage, exportedAt: now.toISOString(), messages: messages() });
+  });
+
   it.each([undefined, "root", "legacy-branch", "missing-history"])(
     "rejects branch-only export for %s without creating a file", async (sessionId) => {
       vi.spyOn(history, "loadSession").mockResolvedValue(
@@ -181,6 +215,8 @@ describe("export command", () => {
     const help = createHelpCommand(() => [exportCommand]);
     expect(text(await help.execute("export", context()))).toContain(direct);
     expect(direct).toContain("Review before sharing");
+    expect(direct).toContain("Strict OpenAI SFT JSONL without reasoning_content");
+    expect(exportCommand.argumentHint).toContain("openai");
     expect(open).not.toHaveBeenCalled();
   });
 
@@ -412,5 +448,225 @@ describe("export file lifecycle", () => {
       if (process.platform !== "win32") expect((await stat(destination)).mode & 0o777).toBe(0o600);
       expect(await readdir(directory)).toHaveLength(2);
     } finally { await rm(directory, { recursive: true, force: true }); }
+  });
+});
+
+describe("JSONL exports", () => {
+  it("exports OpenAI tool-calling JSONL with system prompt, tools, and reasoning_content", async () => {
+    const conversation = new ConversationState(true);
+    conversation.setSystemPrompt("You are Agav.");
+    conversation.setTools([{
+      name: "read_file",
+      description: "Read a file",
+      inputSchema: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+      destructive: false,
+    }]);
+    conversation.addUserMessage("Inspect a.ts");
+    conversation.addAssistantMessage([
+      { type: "tool_use", toolCallId: "call-1", toolName: "read_file", toolInput: { path: "a.ts" } },
+    ], "Let me read a.ts first.");
+    conversation.addToolResults([
+      { type: "tool_result", toolCallId: "call-1", toolResult: "const a = 1;", isError: false },
+    ]);
+    conversation.addAssistantMessage([{ type: "text", text: "a.ts defines `a = 1`." }], "Clear and simple.");
+
+    const ctx = context();
+    ctx.conversation = conversation;
+    const result = await exportCommand.execute("jsonl", ctx);
+
+    expect(text(result)).toContain("Exported distillation JSONL to");
+    expect(text(result)).not.toContain("No reasoning traces");
+    expect(open).toHaveBeenCalledWith(expect.stringMatching(/\.jsonl$/), "wx", 0o600);
+    const lines = output().trim().split("\n");
+    expect(lines).toHaveLength(1);
+    const parsed = JSON.parse(lines[0]!);
+    expect(parsed).toEqual({
+      messages: [
+        { role: "system", content: "You are Agav." },
+        { role: "user", content: "Inspect a.ts" },
+        {
+          role: "assistant",
+          reasoning_content: "Let me read a.ts first.",
+          content: null,
+          tool_calls: [{ id: "call-1", type: "function", function: { name: "read_file", arguments: '{"path":"a.ts"}' } }],
+        },
+        { role: "tool", tool_call_id: "call-1", name: "read_file", content: "const a = 1;" },
+        { role: "assistant", reasoning_content: "Clear and simple.", content: "a.ts defines `a = 1`." },
+      ],
+      tools: [{
+        type: "function",
+        function: {
+          name: "read_file",
+          description: "Read a file",
+          parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+        },
+      }],
+    });
+  });
+
+  it.each([undefined, "private reasoning"])("writes strict OpenAI SFT JSONL without reasoning or a warning (trace: %s)", async (reasoning) => {
+    const input: Message[] = [
+      { role: "user", content: [{ type: "text", text: "Hi" }] },
+      { role: "assistant", reasoning, content: [{ type: "text", text: "Hello" }] },
+    ];
+    const result = await exportCommand.execute("--sanitize openai", context(input));
+    expect(text(result)).toContain("Exported sanitized OpenAI SFT JSONL to");
+    expect(text(result)).not.toContain("No reasoning traces");
+    expect(open).toHaveBeenCalledWith(expect.stringMatching(/-sanitized\.jsonl$/), "wx", 0o600);
+    expect(json()).toEqual({ messages: [{ role: "user", content: "Hi" }, { role: "assistant", content: "Hello" }] });
+  });
+
+  it("uses the dispatch transcript and only the original session's recorded prompt and tools", async () => {
+    const finish = delaySessionLoad();
+    const conversation = new ConversationState(true);
+    conversation.setTools([{ name: "recorded", description: "At dispatch", inputSchema: {} }]);
+    conversation.addUserMessage("Hi");
+    conversation.addAssistantMessage([{ type: "text", text: "Hello" }]);
+    const ctx = { ...context(), conversation, currentSessionId: "first" };
+
+    const pending = exportCommand.execute("jsonl", ctx);
+    expect(history.loadSession).toHaveBeenCalledWith("first");
+    ctx.currentSessionId = "second";
+    conversation.setMessages([], true);
+    conversation.setSystemPrompt("Unrelated");
+    conversation.setTools([]);
+    finish({ id: "first", systemPrompt: "Saved" } as history.SessionRecord);
+
+    expect(text(await pending)).not.toContain("Earlier messages were compacted");
+    expect(json()).toEqual({
+      messages: [{ role: "system", content: "Saved" }, { role: "user", content: "Hi" }, { role: "assistant", content: "Hello" }],
+      tools: [{ type: "function", function: { name: "recorded", description: "At dispatch", parameters: {} } }],
+    });
+  });
+
+  it.each([false, true])("does not fill missing legacy metadata from current settings (saved tools: %s)", async (savedTools) => {
+    const tool = { name: "historic", description: "Original tool", inputSchema: { type: "object" } };
+    const ctx = { ...context(), currentSessionId: "legacy" };
+    ctx.config.systemPrompt = "Today's prompt";
+    ctx.toolRegistry = new ToolRegistry();
+    ctx.toolRegistry.register({ schema: { ...tool, name: "unrelated" }, execute: vi.fn() });
+    vi.spyOn(history, "loadSession").mockResolvedValue({ id: "legacy", tools: savedTools ? [tool] : undefined } as history.SessionRecord);
+
+    await exportCommand.execute("jsonl", ctx);
+    expect(json().messages[0]).toEqual({ role: "user", content: "Hello" });
+    if (savedTools) expect(json().tools[0].function.name).toBe("historic");
+    else expect(json()).not.toHaveProperty("tools");
+  });
+
+  it("warns when the jsonl export contains no reasoning traces", async () => {
+    const conversation = new ConversationState(true);
+    conversation.addUserMessage("hi");
+    conversation.addAssistantMessage([{ type: "thinking", thinking: "", signature: "sig" }, { type: "text", text: "Hello" }]);
+
+    const ctx = context();
+    ctx.conversation = conversation;
+    const result = await exportCommand.execute("jsonl", ctx);
+
+    expect(text(result)).toContain("Exported distillation JSONL to");
+    expect(text(result)).toContain("No reasoning traces: reasoning_content is missing from the only assistant turn. 1 had reasoning the provider hid");
+    expect(JSON.parse(output().trim()).messages[1]).toEqual({ role: "assistant", content: "Hello" });
+  });
+
+  it("recovers full pre-compaction transcript and reasoning in jsonl export", async () => {
+    const conversation = new ConversationState(true);
+    conversation.setSystemPrompt("System prompt");
+    for (let i = 0; i < 12; i++) {
+      conversation.addUserMessage(`question ${i} ` + "x".repeat(500));
+      conversation.addAssistantMessage([{ type: "text", text: `answer ${i}` }], `reasoning ${i}`);
+    }
+    await conversation.compactIfNeeded(true);
+    expect(conversation.wasCompacted).toBe(true);
+    expect(conversation.getMessages().length).toBeLessThan(24);
+
+    const ctx = context();
+    ctx.conversation = conversation;
+    const result = await exportCommand.execute("jsonl", ctx);
+    expect(text(result)).not.toContain("Earlier messages were compacted");
+    const parsed = JSON.parse(output().trim());
+    // system + 12 user + 12 assistant = 25 messages
+    expect(parsed.messages).toHaveLength(25);
+    expect(parsed.messages[1]).toEqual({ role: "user", content: expect.stringContaining("question 0") });
+    expect(parsed.messages[2]).toEqual({ role: "assistant", reasoning_content: "reasoning 0", content: "answer 0" });
+  });
+
+  it.each(["jsonl sanitize", "sanitize jsonl", "jsonl --sanitize"])("sanitizes jsonl output and omits images (%s)", async (args) => {
+    const secret = "sk-abcdefgh123456789";
+    const input: Message[] = [
+      {
+        role: "user",
+        content: [
+          { type: "text", text: `Look at /home/ann/secret with ${secret}` },
+          { type: "image", imageData: "c2VjcmV0", imageMediaType: "image/png" },
+        ],
+      },
+      { role: "assistant", reasoning: `Reasoning with ${secret}`, content: [{ type: "text", text: "Done" }] },
+    ];
+    const result = await exportCommand.execute(args, context(input));
+    expect(open).toHaveBeenCalledWith(expect.stringMatching(/-sanitized\.jsonl$/), "wx", 0o600);
+    expect(output()).not.toContain(secret);
+    expect(output()).not.toContain("/home/ann");
+    expect(output()).not.toContain("c2VjcmV0");
+    expect(text(result)).toContain("Omitted 1 image payload(s)");
+  });
+
+  it("snapshots branch-only JSONL even without a transcript recorder", async () => {
+    const sessionId = "0da34d29-867e-43c6-ac4d-61a9ddd1298e";
+    const input: Message[] = [
+      { role: "user", inherited: true, content: [{ type: "text", text: "PARENT_ONLY" }] },
+      { role: "user", content: [{ type: "text", text: "Branch prompt" }] },
+      { role: "assistant", reasoning: "Branch thought", content: [{ type: "text", text: "Branch reply" }] },
+    ];
+    const finish = delaySessionLoad();
+    const pending = exportCommand.execute("jsonl --branch-only", { ...context(input), currentSessionId: sessionId });
+    delete input[0].inherited;
+    input[2].reasoning = "Unrelated thought";
+    finish({ id: sessionId, branchMarkers: true } as history.SessionRecord);
+    expect(text(await pending)).toContain("Exported distillation JSONL");
+    expect(output()).not.toContain("PARENT_ONLY");
+    expect(JSON.parse(output().trim()).messages).toEqual([
+      { role: "user", content: "Branch prompt" },
+      { role: "assistant", reasoning_content: "Branch thought", content: "Branch reply" },
+    ]);
+  });
+
+  it.each(["jsonl", "openai"])("reports a nonempty branch without a trainable assistant for %s", async (format) => {
+    const input: Message[] = [
+      { role: "assistant", inherited: true, content: [{ type: "text", text: "Parent answer" }] },
+      { role: "user", content: [{ type: "text", text: "Branch question" }] },
+    ];
+    vi.spyOn(history, "loadSession").mockResolvedValue({ branchMarkers: true } as history.SessionRecord);
+    const result = await exportCommand.execute(`${format} --branch-only`, { ...context(input), currentSessionId: "branch" });
+    expect(text(result)).toContain("No trainable assistant");
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("reports a nonempty but unusable transcript instead of writing a system-only record", async () => {
+    const input: Message[] = [{ role: "user", content: [{ type: "tool_result", toolCallId: "orphan", toolResult: "ignored" }] }];
+    const result = await exportCommand.execute("openai", context(input));
+    expect(text(result)).toContain("No trainable assistant");
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("distinguishes an empty branch from one without a trainable target", async () => {
+    vi.spyOn(history, "loadSession").mockResolvedValue({ branchMarkers: true } as history.SessionRecord);
+    const input = messages().map(message => ({ ...message, inherited: true as const }));
+    const result = await exportCommand.execute("openai --branch-only", { ...context(input), currentSessionId: "branch" });
+    expect(text(result)).toBe("No new branch messages to export.");
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it.each(["json jsonl", "jsonl --full", "json openai", "openai jsonl", "openai --full"])("rejects incompatible format combination %s", async (args) => {
+    const result = text(await exportCommand.execute(args, context()));
+    expect(result).toMatch(/Choose only one|JSONL already preserves/);
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("preserves and redacts reasoning in /export json", async () => {
+    const input: Message[] = [
+      { role: "user", content: [{ type: "text", text: "hi" }] },
+      { role: "assistant", reasoning: "Check /home/ann/key sk-abcdefgh123456789", content: [{ type: "text", text: "ok" }] },
+    ];
+    await exportCommand.execute("json sanitize", context(input));
+    expect(json().messages[1].reasoning).toBe("Check ~/key ***REDACTED***");
   });
 });
