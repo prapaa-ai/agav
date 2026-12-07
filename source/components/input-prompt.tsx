@@ -1070,6 +1070,7 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
   const visibleLines = wrappedLines.slice(startRow, startRow + maxRows);
   wrappedLinesRef.current = visibleLines;
   const isMultiline = wrappedLines.length > 1;
+  const newlineKey = formatUsableKeybinding(keybindings, "newline", enhancedKeyboard);
 
   // ---------------------------------------------------------------------------
   // Mouse handlers for caret placement and drag-to-select.
@@ -1337,7 +1338,7 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
       )}
       {isMultiline && (
         <Box marginTop={1}>
-          <Text dimColor>  ↑↓ move · {formatKeybinding(keybindings, "submit")} send · {formatUsableKeybinding(keybindings, "newline", enhancedKeyboard)} newline</Text>
+          <Text dimColor>  ↑↓ move · {formatKeybinding(keybindings, "submit")} send{newlineKey ? ` · ${newlineKey} newline` : ""}</Text>
         </Box>
       )}
     </Box>
