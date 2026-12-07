@@ -2,9 +2,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgavConfig } from "../config/config.js";
 import { listSessions } from "../config/history.js";
 import {
+  isAuthFailure,
   noProviderCredentialsError,
   orgPolicyError,
   providerConfigurationError,
+  rejectedKeyHint,
   resolveStartupSelection,
   selectConfiguredProvider,
 } from "../config/startup.js";
@@ -776,5 +778,23 @@ describe("partial managed pins produce a compatible pair (applyOrgConfig -> reso
     const selection = await resolveStartupSelection(cfg, {});
     expect(selection.provider).toBe("openai");
     expect(selection.model).toBe("gpt-5.4-mini");
+  });
+});
+
+describe("rejected API key hint", () => {
+  it("detects 401 and 403 from SDK status fields and fetch-provider messages", () => {
+    expect(isAuthFailure(Object.assign(new Error("401 invalid x-api-key"), { status: 401 }))).toBe(true);
+    expect(isAuthFailure(Object.assign(new Error("forbidden"), { status: 403 }))).toBe(true);
+    expect(isAuthFailure(new Error("Gemini API error 403: PERMISSION_DENIED"))).toBe(true);
+    expect(isAuthFailure(new Error("Vertex AI authentication failed (401): bad key"))).toBe(true);
+    expect(isAuthFailure(Object.assign(new Error("rate limited"), { status: 429 }))).toBe(false);
+    expect(isAuthFailure(new Error("Gemini API error 500: oops"))).toBe(false);
+    expect(isAuthFailure(new Error("context has 401 tokens"))).toBe(false);
+  });
+
+  it("names the active provider's env var and config key", () => {
+    expect(rejectedKeyHint("anthropic")).toBe("Check ANTHROPIC_API_KEY or anthropicApiKey in config, or run /model to switch provider");
+    expect(rejectedKeyHint("openai")).toBe("Check OPENAI_API_KEY or openaiApiKey in config, or run /model to switch provider");
+    expect(rejectedKeyHint("vertex-ai")).toBe("Check VERTEX_AI_CREDENTIALS_PATH or vertexAICredentialsPath in config, or run /model to switch provider");
   });
 });

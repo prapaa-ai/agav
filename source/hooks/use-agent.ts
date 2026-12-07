@@ -7,6 +7,7 @@ import type { AgavConfig } from "../config/config.js";
 import { ConversationState, type SessionExportContext } from "../agent/conversation.js";
 import { runAgentLoop } from "../agent/loop.js";
 import { clampPermissionMode } from "../config/org-config.js";
+import { isAuthFailure, rejectedKeyHint } from "../config/startup.js";
 import { isInternalUserMessage } from "../agent/internal-prompts.js";
 import { createToolRegistry } from "../tools/registry-factory.js";
 import type { ToolRegistry } from "../tools/registry.js";
@@ -1673,12 +1674,14 @@ export function useAgent(
                 flushPartialText();
                 const errorMsg = event.error.message || "Unknown error";
                 setError(errorMsg);
+                // A rejected key: point at the setting to fix, never at the key itself.
+                const authHint = isAuthFailure(event.error) ? `\n${rejectedKeyHint(configRef.current.provider)}` : "";
                 setMessages((prev) => [
                   ...prev,
                   {
                     id: nextId(),
                     role: "system",
-                    content: `Error: ${errorMsg}`,
+                    content: `Error: ${errorMsg}${authHint}`,
                     isError: true,
                   },
                 ]);
