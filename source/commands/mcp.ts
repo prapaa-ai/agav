@@ -1,4 +1,5 @@
 import type { MCPServerStatus } from "../mcp/manager.js";
+import { MCPAuthenticationRequiredError } from "../mcp/oauth.js";
 import type { SlashCommand } from "./types.js";
 
 function describeStatus(status: MCPServerStatus): string {
@@ -19,6 +20,8 @@ function describeStatus(status: MCPServerStatus): string {
 export const mcpCommand: SlashCommand = {
   name: "mcp",
   description: "View MCP connections, reconnect a server, or sign in or out of a server",
+  argumentHint: "[list|reconnect|auth|logout] [name]",
+  argumentChoices: ["list", "reconnect", "auth", "logout"],
   usage: "Usage: /mcp [reconnect <name> | auth <name> | logout <name>]\n\nBrowser sign-in only starts when you run /mcp auth <name>.",
   async execute(args, context) {
     const input = args.trim();
@@ -30,6 +33,7 @@ export const mcpCommand: SlashCommand = {
         return { type: "message", text: [
           `MCP servers (${statuses.length}):`,
           ...statuses.map(describeStatus),
+          ...(statuses.some(status => status.state === "failed") ? ["Run /mcp reconnect <name> to retry."] : []),
           hint,
         ].join("\n") };
       }
@@ -45,11 +49,13 @@ export const mcpCommand: SlashCommand = {
     if (reconnect && context.reconnectMCPServer) {
       const name = reconnect[1]!;
       if (context.isLoading) return { type: "message", text: "Cannot reconnect an MCP server while a turn is running. Try again when the turn finishes." };
+      if (context.isWorkerAttached?.()) return { type: "message", text: "Cannot reconnect an MCP server while attached to a background session: its MCP servers run in the background worker." };
       context.showStatus(`Reconnecting MCP server "${name}"...`);
       try {
         const count = await context.reconnectMCPServer(name);
         return { type: "message", text: `Reconnected MCP server "${name}" with ${count} tool${count === 1 ? "" : "s"}.` };
       } catch (error) {
+        if (error instanceof MCPAuthenticationRequiredError) return { type: "message", text: `MCP server "${name}" requires sign-in. Run /mcp auth ${name} to sign in.` };
         return { type: "message", text: `MCP reconnect failed for "${name}": ${error instanceof Error ? error.message : String(error)}` };
       }
     }

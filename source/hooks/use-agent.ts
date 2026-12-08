@@ -31,7 +31,7 @@ import {
 } from "../agent/planner.js";
 import { MCPAuthenticationRequiredError } from "../mcp/oauth.js";
 import { formatMCPAuthenticationWarning } from "../mcp/auth-status.js";
-import { MCPManager, isMCPServerConfig, redactMCPConfigSecrets } from "../mcp/manager.js";
+import { MCPManager, describeStartupFailure, isMCPServerConfig, redactMCPConfigSecrets } from "../mcp/manager.js";
 import type { MCPServerStatus } from "../mcp/manager.js";
 import { createPromptCommand } from "../mcp/prompt-command.js";
 import type { SlashCommand } from "../commands/types.js";
@@ -1991,16 +1991,20 @@ export function useAgent(
     reconnectMCPServer: async (name: string) => {
       const servers = configRef.current.mcpServers ?? {};
       const configured = Object.entries(servers)
-        .filter(([, value]) => typeof value === "object" && value !== null && ("command" in value || "url" in value))
+        .filter(([, value]) => isMCPServerConfig(value))
         .map(([key]) => key);
-      if (!configured.includes(name)) {
+      const server = servers[name];
+      if (!configured.includes(name) || !isMCPServerConfig(server)) {
         throw new Error(`Unknown MCP server "${name}". Configured servers: ${configured.length ? configured.join(", ") : "none"}`);
       }
       try {
-        const tools = await mcpManagerRef.current.startServer(name, servers[name]!);
+        const tools = await mcpManagerRef.current.startServer(name, server);
         const prefix = `MCP server ${name} failed to start: `;
         setMcpStartupWarnings(previous => previous.filter(warning => !warning.startsWith(prefix)));
         return tools.length;
+      } catch (error) {
+        if (error instanceof MCPAuthenticationRequiredError) throw error;
+        throw new Error(describeStartupFailure(error, server));
       } finally {
         syncMcpState();
       }
