@@ -130,6 +130,25 @@ describe("jobs adapter", () => {
     expect(detail).toContain("── stderr ──\n(no output captured)");
   });
 
+  it.each(["stdout", "stderr"])("keeps job details when %s is unreadable", async (failed) => {
+    mocks.coordinator.poll.mockResolvedValue(summary);
+    mocks.coordinator.log.mockImplementation(async (_id, { stream }) => {
+      if (stream === failed) throw new Error("read failed");
+      return { text: "last line", truncated: true, cursor: "" };
+    });
+    const detail = (await createJobsAdapter().get(summary.jobId))!.detail;
+    const readable = failed === "stdout" ? "stderr" : "stdout";
+    expect(detail).toContain(`jobId: ${summary.jobId}`);
+    expect(detail).toContain(`── ${failed} ──\n(log unavailable)`);
+    expect(detail).toContain(`── ${readable} (last 64 KB) ──\nlast line`);
+  });
+
+  it("reports a missing job even when neither stream can be read", async () => {
+    mocks.coordinator.poll.mockRejectedValueOnce(new BackgroundJobError("not-found", "missing"));
+    mocks.coordinator.log.mockRejectedValue(new Error("read failed"));
+    await expect(createJobsAdapter().get("missing")).rejects.toThrow("No matching background job");
+  });
+
   it("labels each job with the schedule that launched it, or as an independent run", async () => {
     const other = { ...summary, jobId: "fedcba9876543210", requestId: "req-2", startedAt: "2023-01-01T00:00:00Z" };
     mocks.coordinator.list.mockResolvedValue([summary, other]);

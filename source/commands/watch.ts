@@ -5,12 +5,14 @@ import type { SlashCommand, CommandResult, CommandContext } from "./types.js"
 
 let activeWatcher: ReturnType<typeof watch> | null = null
 let pendingRun: ReturnType<typeof setTimeout> | null = null
+let activeTarget: { pattern: string; command: string } | null = null
 
 function stopWatcher(): void {
   if (pendingRun) clearTimeout(pendingRun)
   pendingRun = null
   activeWatcher?.close()
   activeWatcher = null
+  activeTarget = null
 }
 
 export function matchGlob(
@@ -78,7 +80,9 @@ export const watchCommand: SlashCommand = {
     }
 
     if (!trimmed) {
-      const status = activeWatcher ? "Active" : "Inactive"
+      const status = activeWatcher && activeTarget
+        ? `Active\nWatching: ${activeTarget.pattern}\nCommand: ${activeTarget.command}`
+        : "Inactive"
       return {
         type: "message",
         text: `Watcher: ${status}\nUsage: /watch <path|glob> <command>\nExample: /watch source/**/*.ts tsc --noEmit\nStop: /watch stop`,
@@ -113,10 +117,16 @@ export const watchCommand: SlashCommand = {
         pendingRun = setTimeout(() => {
           pendingRun = null
           _context.showStatus(`AUTOMATION  /watch · ${filename} changed → ${command}`)
-          execFile("/bin/sh", ["-c", command], { timeout: 30_000, cwd: process.cwd() }, (_err, stdout, stderr) => {
+          execFile("/bin/sh", ["-c", command], { timeout: 30_000, cwd: process.cwd() }, (err, stdout, stderr) => {
             const output = (stdout + stderr).trim()
-            if (output) {
-              process.stderr.write(`\n[AUTOMATION /watch] ${filename} changed → ${command}\n${output}\n`)
+            let failure = ""
+            if (err) {
+              failure = err.killed
+                ? `${filename} changed → ${command} timed out`
+                : `${filename} changed → ${command} failed with exit code ${err.code ?? err.signal ?? "unknown"}`
+            }
+            if (failure || output) {
+              process.stderr.write(`\n[AUTOMATION /watch] ${failure || `${filename} changed → ${command}`}\n${output ? `${output}\n` : ""}`)
             }
           })
         }, 300)
@@ -124,6 +134,7 @@ export const watchCommand: SlashCommand = {
     } catch (err: any) {
       return { type: "message", text: `Watch failed: ${err.message ?? err}` }
     }
+    activeTarget = { pattern: watchPattern, command }
 
     const displayPath = hasGlob ? `${watchPattern} (watching ${watchDir})` : watchPattern
     return {

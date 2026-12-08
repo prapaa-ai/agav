@@ -63,6 +63,21 @@ describe("commands/registry", () => {
     });
   });
 
+  it("avoids unrelated suggestions for short inputs and suggests virtual help commands", async () => {
+    const registry = new CommandRegistry();
+    for (const input of ["/x", "/qq", "/pss"]) {
+      expect(await registry.execute(input, createContext())).toEqual({
+        type: "message", text: `Unknown command: ${input}. Type /help for available commands.`,
+      });
+    }
+    expect(await registry.execute("/exti", createContext())).toMatchObject({
+      text: "Unknown command: /exti. Did you mean /exit?",
+    });
+    expect(await registry.execute("/help pss", createContext())).toMatchObject({
+      text: "Unknown command: /pss. Did you mean /ps?",
+    });
+  });
+
   it("dispatches to a registered command with parsed args", async () => {
     const registry = new CommandRegistry();
     const context = createContext();
@@ -79,6 +94,21 @@ describe("commands/registry", () => {
 
     expect(execute).toHaveBeenCalledWith("alpha beta", context);
     expect(result).toEqual({ type: "message", text: "args=alpha beta" });
+  });
+
+  it("suggests registered commands without executing them", async () => {
+    const registry = new CommandRegistry();
+    const execute = vi.fn<SlashCommand["execute"]>();
+    registry.register({ name: "release-notes", description: "Custom", execute });
+    for (const input of ["/release-note", "/help /release-note"]) {
+      expect(await registry.execute(input, createContext())).toEqual({
+        type: "message", text: "Unknown command: /release-note. Did you mean /release-notes?",
+      });
+    }
+    expect(await registry.execute("/modle", createContext())).toMatchObject({
+      text: "Unknown command: /modle. Did you mean /model?",
+    });
+    expect(execute).not.toHaveBeenCalled();
   });
 });
 

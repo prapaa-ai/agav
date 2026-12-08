@@ -69,7 +69,9 @@ export default function RequestQueue({ requests, onCancel, active, onClose, onAc
     {!active && requests.length > visible.length && <Text dimColor>  +{requests.length - visible.length} more</Text>}
     {active && <Text dimColor>{start + 1}–{Math.min(start + 4, requests.length)} of {requests.length}</Text>}
     {active && requests[index] && <Text dimColor>{wrapToWidth(
-      requests[index]!.text.slice(0, Math.max(16, columns * 6)).replace(/[\x00-\x1f\x7f]/g, " "),
+      // Keep line breaks (\n, \r) so wrapToWidth preserves the text's line boundaries and indentation.
+      // Leading blank lines would otherwise use up the two-row budget and hide the text.
+      requests[index]!.text.slice(0, Math.max(16, columns * 6)).replace(/^(?:[ \t]*(?:\r\n|\r|\n))+/, "").replace(/\t/g, "  ").replace(/[\x00-\x09\x0b\x0c\x0e-\x1f\x7f]/g, " "),
       Math.max(1, columns - 2),
     ).slice(0, 2).join("\n")}</Text>}
   </Box>;

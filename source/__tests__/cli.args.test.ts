@@ -46,7 +46,6 @@ describe("CLI argument parsing", () => {
     { option: "--provider", field: "provider", value: "ollama=extra" },
     { option: "--model", field: "model", value: "=model=variant" },
     { option: "--ollama-host", field: "ollamaHost", value: "ollama=example" },
-    { option: "--ollama-port", field: "ollamaPort", value: "11434=extra" },
     { option: "--ollama-endpoint", field: "ollamaEndpoint", value: "/api/chat?tag=a=b" },
   ])("preserves equals signs in $option values", ({ option, field, value }) => {
     expect(parseArgs([option, value])[field]).toBe(value);

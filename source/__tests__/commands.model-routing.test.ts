@@ -4,6 +4,10 @@ import { deepCommand, fastCommand } from "../commands/model-routing.js";
 import type { CommandContext } from "../commands/types.js";
 import type { AgavConfig } from "../config/config.js";
 import { PROVIDERS } from "../config/startup.js";
+import { ToolRegistry } from "../tools/registry.js";
+
+vi.mock("../utils/system-prompt.js", () => ({ buildSystemPrompt: async () => "baseline" }));
+vi.mock("../skills/loader.js", () => ({ getCachedSkills: () => [], buildSkillCatalog: () => "" }));
 
 const createContext = (provider: AgavConfig["provider"]): CommandContext => ({
   conversation: {} as any,
@@ -113,5 +117,45 @@ describe("Vertex deep location compatibility", () => {
     await deepCommand.execute("", context);
     expect(context.setModel).toHaveBeenCalledWith("vertex/claude-opus-5-5");
     expect(context.config.vertexAILocation).toBe(location);
+  });
+});
+
+describe("context window warning after a switch", () => {
+  const withConversation = (usedTokens: number, window: number | undefined) => {
+    const context = createContext("anthropic");
+    (context.setModel as ReturnType<typeof vi.fn>).mockReturnValue(null);
+    context.conversation = {
+      tokenCount: usedTokens,
+      getSystemPrompt: () => "",
+      getManualContextWindow: () => undefined,
+    } as any;
+    context.toolRegistry = new ToolRegistry();
+    context.provider = { getContextWindow: vi.fn(async () => window) } as any;
+    return context;
+  };
+
+  it("warns with both numbers and suggests /compact when the conversation exceeds the new window", async () => {
+    const context = withConversation(180_000, 128_000);
+    const result = await fastCommand.execute("", context);
+    expect(context.setModel).toHaveBeenCalledWith("claude-haiku-5-5");
+    expect((result as { text: string }).text).toBe(
+      "Switched to fast model: claude-haiku-5-5\n\nConversation uses ~180k tokens; claude-haiku-5-5 has 128k. Run /compact before continuing.",
+    );
+    expect(context.provider!.getContextWindow).toHaveBeenCalledWith("claude-haiku-5-5");
+  });
+
+  it("warns when the conversation uses most of the new window", async () => {
+    const result = await deepCommand.execute("", withConversation(110_000, 128_000));
+    expect((result as { text: string }).text).toContain("Conversation uses ~110k tokens; claude-opus-5-5 has 128k. Run /compact");
+  });
+
+  it("does not warn when the conversation fits comfortably", async () => {
+    const result = await fastCommand.execute("", withConversation(50_000, 128_000));
+    expect((result as { text: string }).text).toBe("Switched to fast model: claude-haiku-5-5");
+  });
+
+  it("does not warn when the new model's window is unknown", async () => {
+    const result = await fastCommand.execute("", withConversation(5_000_000, undefined));
+    expect((result as { text: string }).text).toBe("Switched to fast model: claude-haiku-5-5");
   });
 });

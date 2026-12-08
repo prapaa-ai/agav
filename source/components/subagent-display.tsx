@@ -3,8 +3,8 @@ import { Box, Text, Spinner } from "../ink/index.js";
 import type { SubagentProgress } from "../agent/subagent-types.js";
 import { getToolLabel, getToolSummary, isBookkeepingTool } from "../utils/tool-labels.js";
 import { terminalRelativePaths, terminalToolValue } from "../utils/display-path.js";
-import type { DiffLine } from "../utils/diff.js";
 import { renderMarkdown } from "./markdown-text.js";
+import { DiffView } from "./message-list.js";
 
 function formatTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
@@ -144,7 +144,11 @@ function DetailView({ progress, elapsed }: {
               {summary ? <Text dimColor> {summary}</Text> : null}
             </Box>
             <ToolInput input={tc.input} argsJson={tc.argsJson} />
-            {tc.diffLines && tc.diffLines.length > 0 ? <ToolDiff diffLines={tc.diffLines} /> : null}
+            {tc.diffLines && tc.diffLines.length > 0 ? (
+              <Box paddingLeft={5}>
+                <DiffView diffLines={tc.diffLines} moreLabel="more diff lines" />
+              </Box>
+            ) : null}
           </Box>
         );
       })}
@@ -180,16 +184,3 @@ function ToolInput({ input, argsJson }: { input: Record<string, unknown>; argsJs
   );
 }
 
-function ToolDiff({ diffLines }: { diffLines: DiffLine[] }) {
-  const visible = diffLines.slice(0, 40);
-  return (
-    <Box flexDirection="column" paddingLeft={5}>
-      {visible.map((line, index) => (
-        <Text key={index} color={line.type === "add" ? "green" : line.type === "remove" ? "red" : undefined} dimColor={line.type === "context"}>
-          {line.type === "add" ? "+ " : line.type === "remove" ? "- " : "  "}{line.text}
-        </Text>
-      ))}
-      {diffLines.length > visible.length && <Text dimColor>{`... ${diffLines.length - visible.length} more diff lines`}</Text>}
-    </Box>
-  );
-}

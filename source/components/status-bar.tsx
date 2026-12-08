@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { Box, Text, Spinner } from "../ink/index.js";
 import { getRandomHint } from "../utils/hints.js";
+import { formatOutputSpeed } from "../utils/output-speed.js";
 import { terminalRelativePaths } from "../utils/display-path.js";
 import type { ClipboardNotice } from "../ink/termio/clipboard.js";
 import {
@@ -32,9 +33,13 @@ interface Props {
   /** Background workflow activity, e.g. "workflows: 1 running · 2 need approval" (omitted when idle). */
   workflowStatus?: string;
   sandboxBackend?: string;
+  /** Pre-formatted workspace segment, e.g. "agav (feat/footer)". */
+  workspace?: string;
   branchName?: string;
   turnStartTime?: number | null;
   lastTurnDurationMs?: number | null;
+  /** Output tokens per second for the most recent model response, when measured. */
+  outputSpeed?: number | null;
   isLoading?: boolean;
   isPaused?: boolean;
   agentLock?: { name: string; full: boolean };
@@ -52,7 +57,7 @@ function fmt(n: number): string {
 }
 
 /** Format milliseconds into a human-readable duration (e.g. "1.2s", "2m 15s"). */
-function formatDuration(ms: number): string {
+export function formatDuration(ms: number): string {
   if (ms < 1000) return `${ms}ms`;
   const totalSeconds = Math.floor(ms / 1000);
   if (totalSeconds < 60) {
@@ -114,9 +119,11 @@ export default function StatusBar({
   loopStatus,
   workflowStatus,
   sandboxBackend,
+  workspace,
   branchName,
   turnStartTime,
   lastTurnDurationMs,
+  outputSpeed,
   isLoading,
   isPaused,
   agentLock,
@@ -173,11 +180,13 @@ export default function StatusBar({
   // skipped by buildStatusBarText, so an absent sandbox/session/duration leaves
   // no dangling separator — identical to the historical footer.
   const statusText = buildStatusBarText({
+    workspace: workspace || "",
     model: `${provider}/${model}`,
     effort: `effort: ${effort}`,
     messages: `${messageCount} msgs`,
     usage: parts.join(" "),
     duration: durationText,
+    speed: formatOutputSpeed(outputSpeed),
     sandbox: sandboxBackend || "",
     session: branchName ? `session: ${branchName}` : "",
   }, layout);

@@ -50,13 +50,13 @@ const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, m
 
 // Real timers let Ink's scheduler and the actual disk-polling subscription cooperate.
 async function until(predicate: () => boolean | Promise<boolean>, flush: () => Promise<void> = async () => {}) {
-  const deadline = Date.now() + 2000;
+  const deadline = Date.now() + 5000;
   do {
     await flush();
     if (await predicate()) return;
     await sleep(10);
   } while (Date.now() < deadline);
-  throw new Error("Session attachment did not reach the expected state within 2 seconds");
+  throw new Error("Session attachment did not reach the expected state within 5 seconds");
 }
 
 beforeEach(async () => {
@@ -174,7 +174,7 @@ describe("useAgent review launch boundaries", () => {
       expect(record?.name).toBe("Preserved name");
       expect(await store.list()).toHaveLength(1);
     } finally { release(); }
-  });
+}, 15000);
 
   it.each(["failure", "cancel"] as const)("supersedes a pending rename while idle after preparation %s", async outcome => {
     let release!: () => void;

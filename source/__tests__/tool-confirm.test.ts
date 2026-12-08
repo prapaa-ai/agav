@@ -118,6 +118,104 @@ describe("ToolConfirm shell commands", () => {
     } finally { ui.instance.unmount(); }
   });
 
+  it.each(["run_command", "skill_shell_block"])("only hints when the %s compact preview is truncated", async (toolName) => {
+    for (const command of ["npm test", "npm test\nnpm run build", "x".repeat(80)]) {
+      const ui = await mount({ toolName, input: { command } });
+      try {
+        expect(ui.getFrame()).not.toContain("[E]xpand");
+        await renderAfterInput(ui.instance, () => { ui.stdin.emit("data", "e"); });
+        expect(ui.getFrame()).toContain("[E] Collapse");
+        await clickRow(ui, "command:");
+        expect(ui.getFrame()).not.toContain("[E]xpand");
+        expect(ui.getFrame()).not.toContain("[E] Collapse");
+        expect(ui.onConfirm).not.toHaveBeenCalled();
+      } finally { ui.instance.unmount(); }
+    }
+    const ui = await mount({ toolName, input: { command: "x".repeat(81) } });
+    try { expect(ui.getFrame()).toContain("[E]xpand"); }
+    finally { ui.instance.unmount(); }
+  });
+
+  it.each(["run_command", "skill_shell_block"])("toggles %s preview with E without deciding, even with conflicting bindings", async (toolName) => {
+    const command = `BEGIN_${"x".repeat(90)}_END`;
+    const ui = await mount({ toolName, input: { command }, keybindings: { ...DEFAULT_KEYBINDINGS, detachSession: ["e"], submit: ["e"], cancel: ["e"] } }, { columns: 160 });
+    try {
+      expect(ui.getFrame()).toContain("[E]xpand");
+      expect(ui.getFrame()).not.toContain("_END");
+      await renderAfterInput(ui.instance, () => { ui.stdin.emit("data", "e"); });
+      expect(ui.getFrame()).toContain(command);
+      expect(ui.getFrame()).toContain("[E] Collapse");
+      await renderAfterInput(ui.instance, () => { ui.stdin.emit("data", "E"); });
+      expect(ui.getFrame()).not.toContain("_END");
+      expect(ui.getFrame()).toContain("[E]xpand");
+      expect(ui.onConfirm).not.toHaveBeenCalled();
+    } finally { ui.instance.unmount(); }
+  });
+
+  it("keeps E in feedback and submits the denial normally", async () => {
+    const ui = await mount({ toolName: "run_command", input: { command: "echo hello" } });
+    try {
+      await renderAfterInput(ui.instance, () => { ui.stdin.emit("data", "d"); });
+      await renderAfterInput(ui.instance, () => { ui.stdin.emit("data", "eE"); });
+      expect(ui.getFrame()).toContain("eE");
+      expect(ui.onConfirm).not.toHaveBeenCalled();
+      await renderAfterInput(ui.instance, () => { ui.stdin.emit("data", "\r"); });
+      expect(ui.onConfirm).toHaveBeenCalledExactlyOnceWith({ choice: "no", feedback: "eE" });
+    } finally { ui.instance.unmount(); }
+  });
+
+  it("resets the scroll position on collapse and the preview for a new request", async () => {
+    const input = { command: `START_${"x".repeat(400)}_END` };
+    const ui = await mount({ toolName: "run_command", input }, { columns: 40, rows: 16 });
+    try {
+      await renderAfterInput(ui.instance, () => { ui.stdin.emit("data", "e"); });
+      expect(ui.getFrame()).toContain("START_");
+      await renderAfterInput(ui.instance, () => { for (let i = 0; i < 20; i++) ui.stdin.emit("data", "\x1b[B"); });
+      expect(ui.getFrame()).toContain("_END");
+      await renderAfterInput(ui.instance, () => { ui.stdin.emit("data", "e"); });
+      await renderAfterInput(ui.instance, () => { ui.stdin.emit("data", "e"); });
+      expect(ui.getFrame()).toContain("START_");
+      expect(ui.getFrame()).not.toContain("_END");
+      ui.instance.render(h(ToolConfirm, { toolName: "run_command", input: { ...input }, onConfirm: ui.onConfirm, keybindings: DEFAULT_KEYBINDINGS }));
+      await flush(ui.instance);
+      expect(ui.getFrame()).toContain("[E]xpand");
+      expect(ui.getFrame()).not.toContain("_END");
+      expect(ui.onConfirm).not.toHaveBeenCalled();
+    } finally { ui.instance.unmount(); }
+  });
+
+  it("shows the shortcut and scrollable command in a narrow terminal", async () => {
+    const ui = await mount({ toolName: "run_command", input: { command: `START_${"x".repeat(150)}_END` } }, { columns: 18, rows: 16 });
+    try {
+      expect(ui.getFrame()).toContain("[E]xpand");
+      await renderAfterInput(ui.instance, () => { ui.stdin.emit("data", "e"); });
+      expect(ui.getFrame()).toContain("[E] Collapse");
+      expect(ui.getFrame()).toContain("START_");
+      await renderAfterInput(ui.instance, () => { for (let i = 0; i < 20; i++) ui.stdin.emit("data", "\x1b[B"); });
+      expect(ui.getFrame()).toContain("_END");
+      expect(ui.onConfirm).not.toHaveBeenCalled();
+    } finally { ui.instance.unmount(); }
+  });
+
+  it("ignores modified, repeated and released E, and leaves other tools unchanged", async () => {
+    const ui = await mount({ toolName: "run_command", input: { command: "x".repeat(81) }, keybindings: { ...DEFAULT_KEYBINDINGS, submit: ["e"] } });
+    try {
+      for (const key of ["\x1b[101;5u", "\x1b[101;1:2u", "\x1b[101;1:3u"]) {
+        await renderAfterInput(ui.instance, () => { ui.stdin.emit("data", key); });
+        expect(ui.getFrame()).toContain("[E]xpand");
+        expect(ui.onConfirm).not.toHaveBeenCalled();
+      }
+    } finally { ui.instance.unmount(); }
+    const other = await mount();
+    try {
+      await renderAfterInput(other.instance, () => { other.stdin.emit("data", "e"); });
+      expect(other.getFrame()).not.toContain("[E]xpand");
+      expect(other.onConfirm).not.toHaveBeenCalled();
+      await renderAfterInput(other.instance, () => { other.stdin.emit("data", "y"); });
+      expect(other.onConfirm).toHaveBeenCalledExactlyOnceWith("yes");
+    } finally { other.instance.unmount(); }
+  });
+
   it.each([
     { length: 175, presses: 1 },
     { length: 400, presses: 20 },
