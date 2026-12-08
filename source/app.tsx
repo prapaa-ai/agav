@@ -328,6 +328,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     loadedPlugins,
     mcpServers,
     getMCPAuthenticationRequired,
+    getMCPServerStatuses,
     authenticateMCPServer,
     logoutMCPServer,
     reconnectMCPServer,
@@ -1629,6 +1630,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
             steer: (directive) => steer(directive, focusedSubagent?.id),
             steerTargetId: focusedSubagent?.id,
             getMCPAuthenticationRequired,
+            getMCPServerStatuses,
             authenticateMCPServer,
             logoutMCPServer,
             reconnectMCPServer,
@@ -1825,7 +1827,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
         }
       }
     },
-    [steer, focusedSubagent, detachCurrentSession, config, conversation, clearMessages, refreshPlan, exit, submit, addDisplayMessage, updateAttachments, isLoading, isWorkerAttached, pendingConfirmation, isGenerationPaused, interveneWhilePaused, tokenUsage, loadedPlugins, mcpServers, getMCPAuthenticationRequired, authenticateMCPServer, logoutMCPServer, reconnectMCPServer, mcpResourceCount, mcpPromptCount, runPsQuery, refreshDisplay, loadSession, activateSession, renameSession, sessionId, updateQueue, showStatusLine, reportNotice, notices, showQueuedCommandNotice, voice.start, voice.isActive, stdout.isTTY, stdin.isTTY, createWorkflowJobDeps],
+    [steer, focusedSubagent, detachCurrentSession, config, conversation, clearMessages, refreshPlan, exit, submit, addDisplayMessage, updateAttachments, isLoading, isWorkerAttached, pendingConfirmation, isGenerationPaused, interveneWhilePaused, tokenUsage, loadedPlugins, mcpServers, getMCPAuthenticationRequired, getMCPServerStatuses, authenticateMCPServer, logoutMCPServer, reconnectMCPServer, mcpResourceCount, mcpPromptCount, runPsQuery, refreshDisplay, loadSession, activateSession, renameSession, sessionId, updateQueue, showStatusLine, reportNotice, notices, showQueuedCommandNotice, voice.start, voice.isActive, stdout.isTTY, stdin.isTTY, createWorkflowJobDeps],
   );
 
   // Explicit Enter sends the snapshot only after the helper has released ownership.

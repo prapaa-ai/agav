@@ -1,0 +1,169 @@
+import { EventEmitter } from "node:events";
+import { createElement } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import render from "../ink/render.js";
+import { useAgent } from "../hooks/use-agent.js";
+import { MCPClient } from "../mcp/client.js";
+import { MCPManager, describeStartupFailure } from "../mcp/manager.js";
+import { MCPAuthenticationRequiredError } from "../mcp/oauth.js";
+import { CommandRegistry } from "../commands/registry.js";
+import type { AgavConfig } from "../config/config.js";
+import type { CommandContext } from "../commands/types.js";
+vi.mock("../plugins/loader.js", () => ({ loadPlugins: async () => [] }));
+vi.mock("../skills/loader.js", () => ({ loadSkills: async () => [], getCachedSkills: () => [] }));
+vi.mock("../skills/improvement.js", () => ({ maybeRunBackgroundImprovement: async () => {} }));
+vi.mock("../agent/planner.js", () => ({ setPlanScope: vi.fn(), ensurePlanFile: async () => {}, clearPlan: async () => {}, loadPlan: async () => null, prunePlans: async () => {}, isPlanActive: () => false }));
+
+afterEach(() => vi.restoreAllMocks());
+
+function tools(count: number) {
+  return Array.from({ length: count }, (_, i) => ({ name: `tool-${i}`, serverName: "x", description: "", inputSchema: {} }));
+}
+
+describe("MCP server status", () => {
+  it("reports connected, sign-in and failed servers from what startup found, without reconnecting", async () => {
+    const start = vi.spyOn(MCPClient.prototype, "start").mockImplementation(async function (this: MCPClient) {
+      const name = this.serverName;
+      if (name === "linear") throw new MCPAuthenticationRequiredError("requires login");
+      if (name === "broken") throw new Error("spawn missing-binary ENOENT");
+    });
+    vi.spyOn(MCPClient.prototype, "getTools").mockReturnValue(tools(3));
+    vi.spyOn(MCPClient.prototype, "stop").mockImplementation(() => {});
+    const manager = new MCPManager();
+    await manager.startServer("github", { command: "fixture" });
+    await manager.startServer("linear", { url: "https://mcp.example/mcp" }).catch(() => {});
+    await manager.startServer("broken", { command: "missing-binary" }).catch(() => {});
+    expect(start).toHaveBeenCalledTimes(3);
+
+    expect(manager.getServerStatus("github")).toEqual({ name: "github", state: "connected", toolCount: 3 });
+    expect(manager.getServerStatus("linear")).toEqual({ name: "linear", state: "authentication-required" });
+    expect(manager.getServerStatus("broken")).toEqual({ name: "broken", state: "failed", error: "spawn missing-binary ENOENT" });
+    expect(start).toHaveBeenCalledTimes(3);
+    manager.stopAll();
+  });
+
+  it("reports a server whose startup has not finished, and drops a failure once the server connects", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    vi.spyOn(MCPClient.prototype, "start")
+      .mockRejectedValueOnce(new Error("first try failed"))
+      .mockImplementationOnce(() => gate);
+    vi.spyOn(MCPClient.prototype, "getTools").mockReturnValue([]);
+    vi.spyOn(MCPClient.prototype, "stop").mockImplementation(() => {});
+    const manager = new MCPManager();
+    await manager.startServer("slow", { command: "fixture" }).catch(() => {});
+    expect(manager.getServerStatus("slow")).toMatchObject({ state: "failed", error: "first try failed" });
+    const retry = manager.startServer("slow", { command: "fixture" });
+    expect(manager.getServerStatus("slow")).toEqual({ name: "slow", state: "starting" });
+    release();
+    await retry;
+    expect(manager.getServerStatus("slow")).toEqual({ name: "slow", state: "connected", toolCount: 0 });
+    manager.stopAll();
+  });
+
+  it("does not report a server that was stopped during startup as failed", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    vi.spyOn(MCPClient.prototype, "start").mockImplementation(() => gate);
+    vi.spyOn(MCPClient.prototype, "stop").mockImplementation(() => {});
+    const manager = new MCPManager();
+    const starting = manager.startServer("pending", { command: "fixture" });
+    manager.stopAll();
+    release();
+    await starting.catch(() => {});
+    expect(manager.getServerStatus("pending")).toEqual({ name: "pending", state: "failed", error: "not connected" });
+  });
+});
+
+describe("describeStartupFailure", () => {
+  it("never shows a header, environment or URL credential value from the configuration", () => {
+    const error = new Error("POST https://user:hunter22@mcp.example/mcp?token=abc12345 failed: 401 Bearer sk-live-9999 with API_KEY=envsecret1");
+    const text = describeStartupFailure(error, {
+      url: "https://user:hunter22@mcp.example/mcp?token=abc12345",
+      headers: { Authorization: "Bearer sk-live-9999" },
+      env: { API_KEY: "envsecret1" },
+    });
+    for (const secret of ["hunter22", "abc12345", "sk-live-9999", "envsecret1"]) expect(text).not.toContain(secret);
+    expect(text).toContain("failed: 401");
+  });
+
+  it("keeps a multi-line, long error to one short line", () => {
+    const text = describeStartupFailure(new Error(`first line\n  second line\n${"x".repeat(500)}`), { command: "fixture" });
+    expect(text).not.toContain("\n");
+    expect(text.startsWith("first line second line")).toBe(true);
+    expect(text.length).toBeLessThanOrEqual(160);
+  });
+
+  it("does not hide short values that would mangle ordinary words", () => {
+    expect(describeStartupFailure(new Error("spawn fixture ENOENT"), { command: "fixture", env: { A: "n", B: "" } })).toBe("spawn fixture ENOENT");
+  });
+});
+
+describe("/mcp listing", () => {
+  const registry = new CommandRegistry();
+  const hint = "Run /mcp auth <name> to sign in. Only this explicit action opens your browser.";
+
+  it("lists every configured server with its state", async () => {
+    const context = {
+      getDebugState: () => ({ mcpServers: ["github"] }),
+      getMCPAuthenticationRequired: () => ["linear"],
+      getMCPServerStatuses: () => [
+        { name: "github", state: "connected", toolCount: 12 },
+        { name: "one", state: "connected", toolCount: 1 },
+        { name: "linear", state: "authentication-required" },
+        { name: "broken", state: "failed", error: "spawn missing-binary ENOENT" },
+        { name: "slow", state: "starting" },
+      ],
+    } as unknown as CommandContext;
+    expect(await registry.execute("/mcp", context)).toEqual({ type: "message", text: [
+      "MCP servers (5):",
+      "  github: connected, 12 tools",
+      "  one: connected, 1 tool",
+      "  linear: needs sign-in (/mcp auth linear)",
+      "  broken: failed to start: spawn missing-binary ENOENT",
+      "  slow: starting",
+      hint,
+    ].join("\n") });
+    expect(await registry.execute("/mcp list", context)).toEqual(await registry.execute("/mcp", context));
+  });
+
+  it("says when no server is configured", async () => {
+    const context = { getDebugState: () => ({ mcpServers: [] }), getMCPServerStatuses: () => [] } as unknown as CommandContext;
+    expect(await registry.execute("/mcp", context)).toEqual({ type: "message", text: "No MCP servers are configured." });
+  });
+});
+
+describe("MCP status in the live hook", () => {
+  it("lists the configured servers by state, and leaves out the entries that are not servers", async () => {
+    vi.spyOn(MCPClient.prototype, "start").mockImplementation(async function (this: MCPClient) {
+      if (this.serverName === "linear") throw new MCPAuthenticationRequiredError("requires login");
+      if (this.serverName === "broken") throw new Error("spawn missing-binary ENOENT");
+    });
+    vi.spyOn(MCPClient.prototype, "getTools").mockReturnValue(tools(2));
+    vi.spyOn(MCPClient.prototype, "stop").mockImplementation(() => {});
+    const stdout = new EventEmitter() as NodeJS.WriteStream;
+    Object.assign(stdout, { isTTY: true, columns: 80, rows: 24, write: () => true });
+    const stdin = new EventEmitter() as NodeJS.ReadStream;
+    Object.assign(stdin, { isTTY: true, setRawMode: () => stdin, resume: () => stdin, pause: () => stdin, read: () => null });
+    const config = { model: "mock", mcpServers: {
+      description: "not a server",
+      github: { command: "fixture" },
+      linear: { url: "https://mcp.example/mcp" },
+      broken: { command: "missing-binary" },
+    } } as unknown as AgavConfig;
+    let agent!: ReturnType<typeof useAgent>;
+    function App() { agent = useAgent(null, config); return null; }
+    const instance = render(createElement(App), { stdout, stdin, patchConsole: false, exitOnCtrlC: false });
+    try {
+      for (let i = 0; i < 100; i++) {
+        await instance.waitUntilRenderFlush();
+        if (agent.mcpStartupWarnings.length && agent.mcpAuthWarning) break;
+      }
+      expect(agent.getMCPServerStatuses()).toEqual([
+        { name: "github", state: "connected", toolCount: 2 },
+        { name: "linear", state: "authentication-required" },
+        { name: "broken", state: "failed", error: "spawn missing-binary ENOENT" },
+      ]);
+    } finally { instance.unmount(); }
+  });
+});

@@ -79,6 +79,8 @@ export interface CommandContext {
   /** The inspected subagent captured for this command invocation. */
   steerTargetId?: string
   getMCPAuthenticationRequired?: () => string[]
+  /** Every configured MCP server with its state, from what startup already found out. */
+  getMCPServerStatuses?: () => import("../mcp/manager.js").MCPServerStatus[]
   logoutMCPServer?: (name: string) => Promise<void>
   authenticateMCPServer?: (name: string) => Promise<void>
   /** Restart a configured MCP server from current configuration and return its tool count. */
