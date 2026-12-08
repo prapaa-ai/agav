@@ -145,6 +145,7 @@ interface UseAgentReturn {
   getMCPAuthenticationRequired: () => string[];
   logoutMCPServer: (name: string) => Promise<void>;
   authenticateMCPServer: (name: string) => Promise<void>;
+  reconnectMCPServer: (name: string) => Promise<number>;
   mcpPromptCommands: SlashCommand[];
   skillCommands: SlashCommand[];
   agentCommands: SlashCommand[];
@@ -1974,6 +1975,23 @@ export function useAgent(
       if (!server || typeof server !== "object" || !server.url) throw new Error(`MCP server "${name}" is not a configured remote server.`);
       await mcpManagerRef.current.authenticateServer(name, server);
       syncMcpState();
+    },
+    reconnectMCPServer: async (name: string) => {
+      const servers = configRef.current.mcpServers ?? {};
+      const configured = Object.entries(servers)
+        .filter(([, value]) => typeof value === "object" && value !== null && ("command" in value || "url" in value))
+        .map(([key]) => key);
+      if (!configured.includes(name)) {
+        throw new Error(`Unknown MCP server "${name}". Configured servers: ${configured.length ? configured.join(", ") : "none"}`);
+      }
+      try {
+        const tools = await mcpManagerRef.current.startServer(name, servers[name]!);
+        const prefix = `MCP server ${name} failed to start: `;
+        setMcpStartupWarnings(previous => previous.filter(warning => !warning.startsWith(prefix)));
+        return tools.length;
+      } finally {
+        syncMcpState();
+      }
     },
     mcpPromptCommands,
     skillCommands,

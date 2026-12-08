@@ -2,8 +2,8 @@ import type { SlashCommand } from "./types.js";
 
 export const mcpCommand: SlashCommand = {
   name: "mcp",
-  description: "View MCP connections and sign in or out of a server",
-  usage: "Usage: /mcp [auth <name> | logout <name>]\n\nBrowser sign-in only starts when you run /mcp auth <name>.",
+  description: "View MCP connections, reconnect a server, or sign in or out of a server",
+  usage: "Usage: /mcp [reconnect <name> | auth <name> | logout <name>]\n\nBrowser sign-in only starts when you run /mcp auth <name>.",
   async execute(args, context) {
     const input = args.trim();
     if (!input || input === "list") {
@@ -14,6 +14,18 @@ export const mcpCommand: SlashCommand = {
         `Authentication required: ${pending.length ? pending.join(", ") : "none"}`,
         "Run /mcp auth <name> to sign in. Only this explicit action opens your browser.",
       ].join("\n") };
+    }
+    const reconnect = /^reconnect\s+(.+)$/.exec(input);
+    if (reconnect && context.reconnectMCPServer) {
+      const name = reconnect[1]!;
+      if (context.isLoading) return { type: "message", text: "Cannot reconnect an MCP server while a turn is running. Try again when the turn finishes." };
+      context.showStatus(`Reconnecting MCP server "${name}"...`);
+      try {
+        const count = await context.reconnectMCPServer(name);
+        return { type: "message", text: `Reconnected MCP server "${name}" with ${count} tool${count === 1 ? "" : "s"}.` };
+      } catch (error) {
+        return { type: "message", text: `MCP reconnect failed for "${name}": ${error instanceof Error ? error.message : String(error)}` };
+      }
     }
     const logout = /^logout\s+(.+)$/.exec(input);
     if (logout && context.logoutMCPServer) {
@@ -27,7 +39,7 @@ export const mcpCommand: SlashCommand = {
       }
     }
     const match = /^auth\s+(.+)$/.exec(input);
-    if (!match || !context.authenticateMCPServer) return { type: "message", text: "Usage: /mcp [auth <name> | logout <name>]" };
+    if (!match || !context.authenticateMCPServer) return { type: "message", text: "Usage: /mcp [reconnect <name> | auth <name> | logout <name>]" };
     const name = match[1]!;
     context.showStatus(`Signing in to MCP server "${name}"...`);
     try {

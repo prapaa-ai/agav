@@ -81,6 +81,8 @@ export interface CommandContext {
   getMCPAuthenticationRequired?: () => string[]
   logoutMCPServer?: (name: string) => Promise<void>
   authenticateMCPServer?: (name: string) => Promise<void>
+  /** Restart a configured MCP server from current configuration and return its tool count. */
+  reconnectMCPServer?: (name: string) => Promise<number>
   getDebugState: () => DebugState
   submit: (text: string) => void
   handleSubmit: (text: string, invocationReason?: InvocationReason) => void

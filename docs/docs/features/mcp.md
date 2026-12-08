@@ -166,6 +166,8 @@ Restart running Agav sessions after standalone CLI logout. In an existing sessio
 
 Logout removes local credentials; it does not revoke grants at the provider. Servers with an explicit `Authorization` header or `oauth: false` cannot use in-session OAuth logout: remove their configured credentials instead. Stdio servers do not support OAuth logout.
 
+If a server failed at startup, crashed, or was fixed after Agav started (for example, a missing binary was installed or a local server was started), run `/mcp reconnect <name>`. It stops the server if it is running, starts it again from the current configuration, and reports how many tools it provides or the error. Later turns use the updated tool list. Unknown names are rejected with the list of configured servers, and the command is refused while a turn is running. Reconnecting never opens a browser: servers that need sign-in still require `/mcp auth <name>`.
+
 Optional remote-server configuration:
 
 | Field | Description |
