@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 
 vi.mock("../config/history.js", () => ({
   listSessions: vi.fn(),
@@ -32,6 +32,12 @@ describe("commands/search-history", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     listSessionsMock.mockResolvedValue([]);
+    vi.stubEnv("NO_COLOR", "1");
+    vi.stubEnv("FORCE_COLOR", undefined);
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
   });
 
   it("matches a session by its saved name even when no message text matches", async () => {
@@ -47,9 +53,11 @@ describe("commands/search-history", () => {
     const result = await run("oauth");
 
     expect(result.type).toBe("message");
+    expect((result as { plainText?: boolean }).plainText).toBe(true);
     const text = (result as { text: string }).text;
     expect(text).toContain('matched name "OAuth provider bug"');
     expect(text).toContain("1 session matches");
+    expect(text).toContain("/resume aaaaaaaa");
     // No message matched, so no excerpt may be fabricated.
     expect(text).not.toContain("nothing relevant here");
     // No message matches: the result must not claim any.
@@ -90,8 +98,8 @@ describe("commands/search-history", () => {
     // Both the message match count and the metadata match are shown.
     expect(text).toContain("1 match");
     expect(text).toContain('matched name/title "deploy the gateway"');
-    // The message excerpt is still present.
-    expect(text).toContain("we deploy the gateway on friday");
+    // The message excerpt is still present with highlighted match.
+    expect(text).toContain("we [deploy] the gateway on friday");
   });
 
   it("still matches sessions that have neither a name nor a title hit", async () => {
@@ -108,7 +116,7 @@ describe("commands/search-history", () => {
     expect(text).toContain("1 session matches");
     expect(text).toContain("1 match");
     expect(text).not.toContain("matched ");
-    expect(text).toContain("the cache eviction bug is back");
+    expect(text).toContain("the cache [eviction] bug is back");
   });
 
   it("reports no sessions when nothing matches", async () => {
@@ -156,7 +164,57 @@ describe("commands/search-history", () => {
     expect((titleResult as { text: string }).text).toContain('matched title "LINUX Build Notes"');
 
     const messageResult = await run("pipeline");
-    expect((messageResult as { text: string }).text).toContain("The PIPELINE failed");
+    expect((messageResult as { text: string }).text).toContain("The [PIPELINE] failed");
+  });
+
+  it("uses ANSI inverse highlighting when colors are enabled and brackets when disabled", async () => {
+    listSessionsMock.mockResolvedValue([
+      session({
+        id: "1a2b3c4d-1111-2222-3333-444444444444",
+        messages: [textMessage("Fix Auth and auth refresh")],
+      }),
+    ]);
+
+    vi.stubEnv("NO_COLOR", undefined);
+    vi.stubEnv("FORCE_COLOR", "1");
+    const colored = await run("auth");
+    const coloredText = (colored as { text: string }).text;
+    expect(coloredText).toContain("Fix \x1b[7mAuth\x1b[27m and \x1b[7mauth\x1b[27m refresh");
+
+    vi.stubEnv("NO_COLOR", "1");
+    const plain = await run("auth");
+    const plainText = (plain as { text: string }).text;
+    expect(plainText).toContain("Fix [Auth] and [auth] refresh");
+    expect(plainText).not.toContain("\x1b[");
+  });
+
+  it("prints an unambiguous /resume command for each result and preserves order", async () => {
+    listSessionsMock.mockResolvedValue([
+      session({
+        id: "1a2b3c4d-0001-0000-0000-000000000000",
+        title: "First match",
+        messages: [textMessage("token refresh flow")],
+      }),
+      session({
+        id: "1a2b3c4d-0002-0000-0000-000000000000",
+        title: "Unrelated colliding session",
+        messages: [textMessage("no hit here")],
+      }),
+      session({
+        id: "99887766-0000-0000-0000-000000000000",
+        title: "Second match",
+        messages: [textMessage("another token issue")],
+      }),
+    ]);
+
+    const result = await run("token");
+    const text = (result as { text: string }).text;
+
+    expect(text).toContain("2 sessions match");
+    expect(text).not.toContain("Tip: /resume");
+    expect(text).toContain("/resume 1a2b3c4d-0001");
+    expect(text).toContain("/resume 99887766");
+    expect(text.indexOf("/resume 1a2b3c4d-0001")).toBeLessThan(text.indexOf("/resume 99887766"));
   });
 
   it("keeps the ten-session limit, counting metadata matches toward it", async () => {
