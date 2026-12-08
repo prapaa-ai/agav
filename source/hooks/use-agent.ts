@@ -42,6 +42,7 @@ import { ConfirmationQueue } from "../agent/confirmation-queue.js";
 import type { SubagentProgress } from "../agent/subagent-types.js";
 import { expandFileMentions } from "../utils/file-mentions.js";
 import { outputTokensPerSecond } from "../utils/output-speed.js";
+import { TurnActivity, formatTurnSummary } from "../utils/turn-summary.js";
 import { loadSkills, getCachedSkills } from "../skills/loader.js";
 import { createSkillTool } from "../skills/tool.js";
 import { makeAgentProgressTracker } from "../agent/subagent-progress.js";
@@ -241,14 +242,16 @@ export function useAgent(
     turnStartTimeRef.current = ts;
     setTurnStartTime(ts);
   }, []);
-  /** Finalize the turn timer: compute duration from the ref, then clear both. */
-  const finalizeTurnTimer = useCallback(() => {
+  /** Finalize the turn timer: compute duration from the ref, then clear both. Returns the duration, if the timer was running. */
+  const finalizeTurnTimer = useCallback((): number | null => {
     const start = turnStartTimeRef.current;
-    if (start !== null) {
-      setLastTurnDurationMs(Date.now() - start);
+    const duration = start === null ? null : Date.now() - start;
+    if (duration !== null) {
+      setLastTurnDurationMs(duration);
     }
     turnStartTimeRef.current = null;
     setTurnStartTime(null);
+    return duration;
   }, []);
   const [toolCalls, setToolCalls] = useState<ToolCallInfo[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -1116,6 +1119,14 @@ export function useAgent(
         };
         resetSpeedWindow();
         let workerLaunch = false;
+        // What this turn did, for the dim summary line shown below the reply
+        // when it finishes. Display only: never sent to the model or exported.
+        const turnActivity = new TurnActivity();
+        const showTurnSummary = (durationMs: number | null, stopped: boolean) => {
+          if (durationMs === null || sessionRevision !== sessionRevisionRef.current) return;
+          const summary = formatTurnSummary(turnActivity, durationMs, stopped);
+          if (summary) setMessages((prev) => [...prev, { id: nextId(), role: "system", content: summary }]);
+        };
         const flushPartialText = (suffix = "") => {
           const partialText = currentText;
           currentText = "";
@@ -1505,6 +1516,7 @@ export function useAgent(
                 const resultOutput = event.output;
                 const resultDiffLines = event.diffLines;
                 const resolvedInput = resultToolCallId ? toolInputsRef.current.get(resultToolCallId) : undefined;
+                turnActivity.recordToolResult(resultToolName, resolvedInput, resultIsError);
                 setToolCalls((prev) => {
                   let matched = false;
                   return prev.map((tc) => {
@@ -1585,7 +1597,7 @@ export function useAgent(
                   ]);
                 }
                 setIsLoading(false);
-                finalizeTurnTimer();
+                showTurnSummary(finalizeTurnTimer(), false);
                 setSubagentStates([]);
                 setTokenUsage((currentUsage) => {
                   if (abortController.signal.aborted || requestEpoch !== requestEpochRef.current) return currentUsage;
@@ -1719,7 +1731,7 @@ export function useAgent(
                   },
                 ]);
                 setIsLoading(false);
-                finalizeTurnTimer();
+                showTurnSummary(finalizeTurnTimer(), true);
                 break;
               }
             }
@@ -1753,7 +1765,7 @@ export function useAgent(
             ]);
           }
           setIsLoading(false);
-          finalizeTurnTimer();
+          showTurnSummary(finalizeTurnTimer(), true);
         }
 
         // A cancelled explicit skill still spent tokens and produced a tool result.
