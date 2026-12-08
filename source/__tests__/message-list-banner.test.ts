@@ -1,5 +1,6 @@
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
+import { join, sep } from "node:path";
 import { createElement as h } from "react";
 import { transformSync } from "esbuild";
 import { Box, Text } from "../ink/index.js";
@@ -195,7 +196,7 @@ describe("compact startup banner", () => {
     for (const columns of [32, 80, 200]) {
       const rows = await renderMessages(columns, [withContext]);
       const taglineRow = rows.findIndex((row) => row.includes("Stay in the Shell."));
-      const contextRow = rows.findIndex((row) => row.includes("anthropic/claude-sonnet-4-5 · "));
+      const contextRow = rows.findIndex((row) => row.includes("anthropic/claude-sonnet-4-5"));
       expect(contextRow).toBe(taglineRow + 1);
       expect(rows).toHaveLength(columns >= 48 ? 5 : 8);
       for (const row of rows) expect(stringWidth(row)).toBeLessThanOrEqual(columns);
@@ -214,23 +215,45 @@ describe("compact startup banner", () => {
 });
 
 describe("formatBannerContext", () => {
-  const home = "/home/dev";
+  const home = join(sep, "home", "dev");
 
   it("abbreviates the home directory as ~", () => {
-    expect(formatBannerContext("anthropic/claude-sonnet-4-5", "/home/dev/Repos/agav", 80, home))
-      .toBe("anthropic/claude-sonnet-4-5 · ~/Repos/agav");
-    expect(formatBannerContext("openai/gpt-5", "/home/devops/agav", 80, home)).toBe("openai/gpt-5 · /home/devops/agav");
-    expect(formatBannerContext("openai/gpt-5", "/home/dev", 80, home)).toBe("openai/gpt-5 · ~");
+    expect(formatBannerContext("anthropic/claude-sonnet-4-5", join(home, "Repos", "agav"), 80, home))
+      .toBe(`anthropic/claude-sonnet-4-5 · ~${sep}Repos${sep}agav`);
+    const other = join(sep, "home", "devops", "agav");
+    expect(formatBannerContext("openai/gpt-5", other, 80, home)).toBe(`openai/gpt-5 · ${other}`);
+    expect(formatBannerContext("openai/gpt-5", home, 80, home)).toBe("openai/gpt-5 · ~");
   });
 
   it("shortens the path from the left to fit the width", () => {
-    const line = formatBannerContext("openai/gpt-5", "/home/dev/Repos/some/deeply/nested/project", 32, home);
-    expect(line).toBe("openai/gpt-5 · …y/nested/project");
+    const line = formatBannerContext("openai/gpt-5", join(home, "Repos", "some", "deeply", "nested", "project"), 32, home);
+    expect(line).toBe(`openai/gpt-5 · …y${sep}nested${sep}project`);
     expect(stringWidth(line)).toBe(32);
   });
 
+  it("falls back to the folder name when there is little room", () => {
+    const dir = join(home, "Repos", "agav");
+    expect(formatBannerContext("openai/gpt-5", dir, 21, home)).toBe("openai/gpt-5 · agav");
+    expect(formatBannerContext("openai/gpt-5", join(home, "a"), 17, home)).toBe("openai/gpt-5 · a");
+    expect(formatBannerContext("openai/gpt-5", join(home, "Repos", "project"), 20, home)).toBe("openai/gpt-5");
+  });
+
   it("drops the path when there is no room for it", () => {
-    expect(formatBannerContext("openai/gpt-5", "/srv/agav", 14, home)).toBe("openai/gpt-5");
+    expect(formatBannerContext("openai/gpt-5", join(sep, "srv", "agav"), 14, home)).toBe("openai/gpt-5");
     expect(formatBannerContext("openai/gpt-5", undefined, 80, home)).toBe("openai/gpt-5");
+  });
+
+  it("cuts a model wider than the width with an ellipsis", () => {
+    const model = "openrouter/meta-llama/llama-4-maverick:free";
+    const line = formatBannerContext(model, join(home, "Repos", "agav"), 32, home);
+    expect(line).toBe("openrouter/meta-llama/llama-4-m…");
+    expect(stringWidth(line)).toBe(32);
+  });
+
+  it("keeps a long model on one banner row", async () => {
+    const withContext: DisplayMessage = { ...banner, content: "openrouter/meta-llama/llama-4-maverick:free", projectDir: process.cwd() };
+    const rows = await renderMessages(32, [withContext]);
+    expect(rows).toHaveLength(8);
+    expect(rows.some((row) => row.includes("openrouter/meta-llama/llama-4-m…"))).toBe(true);
   });
 });

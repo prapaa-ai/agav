@@ -1,6 +1,6 @@
 import React from "react";
 import { homedir } from "node:os";
-import { sep } from "node:path";
+import { basename, sep } from "node:path";
 import type { Plan } from "../agent/planner.js";
 import { Box, Text } from "../ink/index.js";
 import { renderMarkdown } from "./markdown-text.js";
@@ -287,21 +287,35 @@ const ToolResultLine = React.memo(function ToolResultLine({ message }: { message
   );
 });
 
+/** Shortest shortened path worth showing: `…` plus a few characters. */
+const MIN_BANNER_PATH = 8;
+
 /**
  * Banner context line: `provider/model · ~/project`. The home directory is
  * shown as `~`, and the path is shortened from the left with `…` so the line
- * fits `width` columns; it is dropped when there is no room for it at all.
+ * fits `width` columns. With little room the path falls back to the folder
+ * name, or is dropped; a model wider than `width` is cut with `…`.
  */
 export function formatBannerContext(model: string, projectDir: string | undefined, width: number, home = homedir()): string {
+  if (visualLen(model) > width) {
+    let chars = Array.from(model);
+    while (chars.length && visualLen(chars.join("")) > width - 1) chars = chars.slice(0, -1);
+    return chars.join("") + "…";
+  }
   if (!projectDir) return model;
   let path = projectDir;
   if (home && (path === home || path.startsWith(home + sep))) path = "~" + path.slice(home.length);
   const room = width - visualLen(model) - 3;
   if (visualLen(path) > room) {
-    if (room < 2) return model;
-    let chars = Array.from(path);
-    while (chars.length && visualLen(chars.join("")) > room - 1) chars = chars.slice(1);
-    path = "…" + chars.join("");
+    if (room < MIN_BANNER_PATH) {
+      const folder = basename(projectDir);
+      if (!folder || visualLen(folder) > room) return model;
+      path = folder;
+    } else {
+      let chars = Array.from(path);
+      while (chars.length && visualLen(chars.join("")) > room - 1) chars = chars.slice(1);
+      path = "…" + chars.join("");
+    }
   }
   return `${model} · ${path}`;
 }

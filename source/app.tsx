@@ -66,6 +66,7 @@ import { loadScheduledTasks, cronMatches, markTaskRun } from "./config/scheduler
 import { getSharedCoordinator, reconcileWorkflowRunsOnStartup, startScheduleTicker, stopScheduleTicker } from "./background-jobs-integration.js";
 import { getSandboxName, isSandboxRequired, runInSandbox } from "./utils/sandbox.js";
 import { getCurrentBranchLabel } from "./utils/git.js";
+import { resolvedCwd } from "./utils/fs.js";
 import { formatWorkspaceSegment } from "./utils/workspace-label.js";
 import { basename } from "node:path";
 import { expandFileMentions } from "./utils/file-mentions.js";
@@ -166,7 +167,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     id: "banner",
     role: "banner",
     content: `${initialConfig.provider}/${initialConfig.model}`,
-    projectDir: process.cwd(),
+    projectDir: resolvedCwd(),
   }));
   const modelSelectionVersion = useRef(0);
   const activeProvider = useMemo<LLMProvider | null>(() => {
