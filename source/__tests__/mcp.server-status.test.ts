@@ -96,7 +96,7 @@ describe("describeStartupFailure", () => {
       // A connection string with a URL-encoded password, in both the encoded and decoded form.
       { args: ["-y", "@modelcontextprotocol/server-postgres", "postgresql://admin:s3cr%40t@db.internal/app"], secrets: ["s3cr%40t", "s3cr@t"] },
       { args: ["--api-key", "sk-live-abc!def123"], secrets: ["sk-live-abc!def123"] },
-      { args: ["--access-token=tok_live_12345"], secrets: ["tok_live_12345"] },
+      { args: ["--access-token=sk-abcdefgh12345"], secrets: ["sk-abcdefgh12345"] },
       { args: ["run", "-e", "GITHUB_TOKEN=ghp_examplevalue", "image"], secrets: ["ghp_examplevalue"] },
       { args: ["serve", "https://mcp.example/sse?apikey=querysecret9"], secrets: ["querysecret9"] },
     ];
