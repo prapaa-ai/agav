@@ -48,7 +48,7 @@ async function nodeFind(searchPath: string, pattern: RegExp, limit: number): Pro
 }
 
 /** Run native find and return output. Rejects if find is not found or not Unix find. */
-function nativeFind(pattern: string, searchPath: string, ignoreCase = false): Promise<{ stdout: string; stderr: string; maxBufferExceeded?: boolean }> {
+function nativeFind(pattern: string, searchPath: string): Promise<{ stdout: string; stderr: string; maxBufferExceeded?: boolean }> {
   // -path uses glob matching on both BSD and GNU find. Exempt only the
   // literal starting root, even when it is itself an excluded directory.
   const rootPattern = searchPath.replace(/[\[\]*?\\]/g, (char) => "\\" + char);
@@ -58,7 +58,7 @@ function nativeFind(pattern: string, searchPath: string, ignoreCase = false): Pr
     searchPath,
     "(", "-type", "d", "!", "-path", rootPattern,
     "(", ...excludedNames, ")", "-prune", ")",
-    "-o", "(", "-type", "f", ignoreCase ? "-iname" : "-name", pattern, "-print", ")",
+    "-o", "(", "-type", "f", "-name", pattern, "-print", ")",
   ];
 
   return new Promise((resolve, reject) => {
@@ -139,12 +139,14 @@ export const findFilesTool: ToolDefinition = {
 
     // On Windows, always use the Node.js fallback since Unix find is not available.
     // On Unix, try native find first for speed, fall back to Node.js if not found.
-    // Native `find -iname` uses locale-dependent case folding (failing on non-ASCII under LC_ALL=C),
-    // so route explicit ignore_case=true with non-ASCII patterns through the JS regex path for parity.
-    const skipNativeForUnicodeCase = ignoreCase === true && /[^\x00-\x7f]/.test(pattern);
-    if (platform() !== "win32" && !skipNativeForUnicodeCase) {
+    // An explicit ignore_case promises the same matching on every platform, but native
+    // `find -name/-iname` matches by locale: `-iname` folds some non-ASCII file names
+    // (K.js with a Kelvin sign matches "k.js" under UTF-8) and none under LC_ALL=C. So an
+    // explicit ignore_case always uses the shared JS matcher below; omitting it keeps the
+    // native default.
+    if (platform() !== "win32" && ignoreCase === undefined) {
       try {
-        const result = await nativeFind(pattern, searchPath, ignoreCase === true);
+        const result = await nativeFind(pattern, searchPath);
         if (result.stdout) {
           const lines = result.stdout.split("\n").filter(Boolean);
           if (requestedLimit !== undefined && result.stderr) {

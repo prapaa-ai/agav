@@ -334,5 +334,36 @@ for (const backend of ["native", "fallback"] as const) {
         else process.env.LC_ALL = prevLcAll;
       }
     });
+
+    it("gives an ASCII pattern the same result on both backends for a non-ASCII filename, including a direct file root", async () => {
+      // U+212A KELVIN SIGN: native `find -iname` folds it to "k" under a UTF-8 locale, the
+      // shared matcher does not. (Only this file is created: case-insensitive volumes such
+      // as default APFS treat "K.js" as the same name.)
+      const kelvin = await file("src/\u212A.js");
+      const prevLcAll = process.env.LC_ALL;
+      process.env.LC_ALL = "en_US.UTF-8";
+      try {
+        for (const ignore_case of [true, false]) {
+          expect(await findFilesTool.execute({ pattern: "k.js", path: directory, ignore_case }))
+            .toEqual({ output: "No files found.", isError: false });
+          expect(await findFilesTool.execute({ pattern: "k.js", path: kelvin, ignore_case }))
+            .toEqual({ output: "No files found.", isError: false });
+        }
+        // The file is still found by its own name, so the misses above are about case folding.
+        expect(await findFilesTool.execute({ pattern: "\u212A.js", path: directory, ignore_case: true }))
+          .toEqual({ output: kelvin, isError: false });
+      } finally {
+        if (prevLcAll === undefined) delete process.env.LC_ALL;
+        else process.env.LC_ALL = prevLcAll;
+      }
+    });
+
+    it("uses the shared matcher instead of native find whenever ignore_case is given", async () => {
+      await file("src/a.ts");
+      for (const ignore_case of [true, false]) {
+        await findFilesTool.execute({ pattern: "*.ts", path: directory, ignore_case });
+      }
+      expect(execFile).not.toHaveBeenCalled();
+    });
   });
 }
