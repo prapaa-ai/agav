@@ -210,4 +210,67 @@ describe("DeepSeekProvider streaming chat completions", () => {
       { type: "message_end", stopReason: "tool_calls" },
     ]);
   });
+
+  it("emits thinking_delta for nonempty reasoning_content and preserves text, tools, usage, and request args", async () => {
+    mockChatStream([
+      {
+        usage: { prompt_tokens: 40, completion_tokens: 15, prompt_tokens_details: { cached_tokens: 5 } },
+        choices: [],
+      },
+      { choices: [{ delta: { reasoning_content: "Step 1: " } }] },
+      { choices: [{ delta: { reasoning_content: "" } }] },
+      { choices: [{ delta: { reasoning_content: null } }] },
+      { choices: [{ delta: { reasoning_content: "analyze" } }] },
+      { choices: [{ delta: { content: "Answer" } }] },
+      {
+        choices: [
+          {
+            delta: {
+              tool_calls: [
+                { index: 0, id: "call_1", function: { name: "read_file", arguments: '{"path":"a.ts"}' } },
+              ],
+            },
+            finish_reason: "tool_calls",
+          },
+        ],
+      },
+    ]);
+
+    const provider = new DeepSeekProvider("test-key");
+    const events = await collectEvents(provider, { maxTokens: 4096 });
+
+    expect(createChatCompletion.mock.calls[0]?.[0]).toMatchObject({
+      model: "deepseek-v4-pro",
+      max_tokens: 4096,
+      stream: true,
+    });
+    expect(events).toEqual([
+      { type: "message_start" },
+      { type: "usage", inputTokens: 40, outputTokens: 15, cacheReadTokens: 5 },
+      { type: "thinking_delta", text: "Step 1: " },
+      { type: "thinking_delta", text: "analyze" },
+      { type: "text_delta", text: "Answer" },
+      { type: "tool_call_start", toolCallId: "call_1", toolName: "read_file" },
+      { type: "tool_call_delta", toolCallId: "call_1", argsJson: '{"path":"a.ts"}' },
+      { type: "tool_call_end", toolCallId: "call_1" },
+      { type: "message_end", stopReason: "tool_calls" },
+    ]);
+  });
+
+  it("avoids duplicate thinking_delta when both reasoning and reasoning_content are present", async () => {
+    mockChatStream([
+      { choices: [{ delta: { reasoning: "Primary thought", reasoning_content: "Primary thought" } }] },
+      { choices: [{ delta: { reasoning: "", reasoning_content: "Fallback thought" } }] },
+      { choices: [{ delta: { content: "Done" }, finish_reason: "stop" }] },
+    ]);
+
+    const provider = new DeepSeekProvider("test-key");
+    const events = await collectEvents(provider);
+
+    expect(events.filter((e) => e.type === "thinking_delta")).toEqual([
+      { type: "thinking_delta", text: "Primary thought" },
+      { type: "thinking_delta", text: "Fallback thought" },
+    ]);
+    expect(events).toContainEqual({ type: "text_delta", text: "Done" });
+  });
 });

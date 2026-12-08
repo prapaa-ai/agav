@@ -55,6 +55,12 @@ describe("commands/compact", () => {
     vi.clearAllMocks();
   });
 
+  // Accepts instructions, so Tab/Enter on the dropdown must complete to
+  // `/compact ` rather than run bare `/compact`.
+  it("does not auto-submit, so typed instructions are not skipped", () => {
+    expect(compactCommand.autoSubmit).toBeFalsy();
+  });
+
   it("forces compaction without a summarizer and shows progress first", async () => {
     const conversation = createConversation(1200, 1200, { compacted: false, droppedCount: 0 });
     const context = createContext(conversation);
@@ -89,5 +95,30 @@ describe("commands/compact", () => {
     expect(context.refreshDisplay).toHaveBeenCalledTimes(1);
     expect(result.type).toBe("message");
     expect((result as any).text).toContain("Compacted: 12 messages summarized, ~5000 → ~1800 tokens");
+  });
+
+  it("passes the typed instructions to the summary request as extra guidance", async () => {
+    const systemPrompts: string[] = [];
+    const conversation = {
+      tokenCount: 5000,
+      compactIfNeeded: vi.fn(async (_force: boolean, summarize?: (msgs: unknown[]) => Promise<string>) => {
+        await summarize?.([]);
+        return { compacted: true, droppedCount: 3 };
+      }),
+    };
+    const context = createContext(conversation as any);
+    const provider = {
+      stream: vi.fn(async function* (req: { systemPrompt: string }) {
+        systemPrompts.push(req.systemPrompt);
+        yield { type: "text_delta", text: "summary" };
+      }),
+    };
+    (context as any).provider = provider;
+    (context as any).config = { model: "m", effort: undefined };
+
+    await compactCommand.execute("keep the API design decisions", context);
+
+    expect(systemPrompts).toHaveLength(1);
+    expect(systemPrompts[0]).toContain("keep the API design decisions");
   });
 });

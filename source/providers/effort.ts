@@ -57,14 +57,14 @@ export function supportsNativeEffort(provider: string, model: string): boolean {
   }
 
   if (provider === "openai") {
-    return /^(?:o[134](?:-|$)|gpt-5(?:[.-]|$))/.test(normalized)
+    return /^(?:o[134](?:-|$)|gpt-[5-9](?:[.-]|$))/.test(normalized)
       || normalized.includes("codex");
   }
 
   if (provider === "anthropic") {
     // Anthropic added effort controls to the newer 4.5+ model generation.
     return /^claude-(?:opus|sonnet)-4-[5-9](?:[-@]|$)/.test(normalized)
-      || /^claude-(?:fable|mythos)-5(?:[-@]|$)/.test(normalized);
+      || isClaudeAlwaysThinkingModel(normalized);
   }
 
   if (provider === "gemini" || provider === "vertex-ai") {
@@ -72,6 +72,40 @@ export function supportsNativeEffort(provider: string, model: string): boolean {
   }
 
   return false;
+}
+
+/**
+ * Claude 5+ models and Mythos Preview think adaptively without a `thinking`
+ * field, but default `display` to "omitted" (signature-only thinking blocks).
+ */
+export function isClaudeAlwaysThinkingModel(model: string): boolean {
+  return /^claude-(?:(?:opus|sonnet|haiku|fable|mythos)-[5-9]|mythos-preview)(?:[-@]|$)/.test(model.toLowerCase());
+}
+
+/** Gemini 3+ select reasoning depth with thinking_level; thinking_budget is for 2.5. */
+export function usesGeminiThinkingLevel(model: string): boolean {
+  return /(?:^|\/)gemini-[3-9](?:[.-]|$)/.test(model.toLowerCase());
+}
+
+export type GeminiThinkingLevel = "MINIMAL" | "LOW" | "MEDIUM" | "HIGH" | "XHIGH";
+
+/** Model-specific levels: https://ai.google.dev/gemini-api/docs/thinking#thinking-levels */
+export function mapGeminiThinkingLevel(model: string, effort: EffortLevel): GeminiThinkingLevel {
+  const id = model.slice(model.lastIndexOf("/") + 1).toLowerCase();
+  const lowEffort = effort === "minimal" || effort === "low";
+  if (/^gemini-3-pro-image(?:[-@]|$)/.test(id)) return "HIGH";
+  if (/^gemini-3-pro-preview(?:[-@]|$)/.test(id)) return lowEffort ? "LOW" : "HIGH";
+  if (/^gemini-3\.1-flash-(?:lite-)?image(?:[-@]|$)/.test(id)) return lowEffort ? "MINIMAL" : "HIGH";
+
+  if (effort === "minimal") {
+    // Flash 3.7 and 3.8 reject MINIMAL; opt in only the supporting Flash variants and their snapshots.
+    const supportsMinimal = /^gemini-(?:3-flash-preview|3\.1-flash-lite|3\.5-flash(?:-lite)?|3\.6-flash)(?:$|@|-(?:preview|latest|\d))/.test(id);
+    return supportsMinimal ? "MINIMAL" : "LOW";
+  }
+  if (effort === "low") return "LOW";
+  if (effort === "medium") return "MEDIUM";
+  if (effort === "max" && /^gemini-4-(?:neon|hydrogen)(?:[-@]|$)/.test(id)) return "XHIGH";
+  return "HIGH";
 }
 
 /** Whether Chat Completions accepts reasoning_effort alongside function tools. */

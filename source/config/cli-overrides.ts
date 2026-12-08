@@ -6,10 +6,10 @@
  * files, the flag is explicit user intent and may set any key, including fields on
  * PROJECT_CONFIG_DENY. Values are never written back to disk.
  */
-import { PROJECT_CONFIG_TEMPLATE, type AgavConfig } from "./config.js";
+import { PROJECT_CONFIG_TEMPLATE, validateProviderIdleTimeout, type AgavConfig } from "./config.js";
 import { PROVIDERS } from "./startup.js";
 import { findClosest } from "../utils/suggestions.js";
-import { parseMaxTurns } from "../utils/cli-args.js";
+import { parseMaxTurns, parseOllamaPort } from "../utils/cli-args.js";
 
 export interface ConfigOverride {
   /** Key path; length 1 for `effort=high`, longer for `theme.promptColor=blue`. */
@@ -65,7 +65,7 @@ type AssertNever<T extends never> = T;
 export type ConfigOverrideCoverage = AssertNever<Exclude<keyof AgavConfig, CoveredConfigKey>>;
 
 /** Non-negative-safe-integer keys. maxIterations is absent: it shares parseMaxTurns (>= 1) with --max-turns. */
-const INTEGER_KEYS = new Set(["maxTokens", "errorRetries", "ollamaPort"]);
+const INTEGER_KEYS = new Set(["maxTokens", "errorRetries"]);
 
 /** Canonical array index — the only segment a supported indexed edit may address. */
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
@@ -87,15 +87,30 @@ function coerceValue(key: string, spec: KeySpec, raw: string): unknown {
   let value: unknown;
   switch (spec.type) {
     case "number": {
+      if (key === "providerIdleTimeout") {
+        try {
+          value = validateProviderIdleTimeout(raw);
+        } catch (error) {
+          fail(`-c ${error instanceof Error ? error.message : String(error)}`);
+        }
+        break;
+      }
       // Shares the --max-turns check so the two flags never disagree.
       if (key === "maxIterations") {
         value = parseMaxTurns(raw, "-c maxIterations", "Use -c maxIterations=<n>.");
+        break;
+      }
+      if (key === "ollamaPort") {
+        value = parseOllamaPort(raw, "-c ollamaPort", "Use -c ollamaPort=<port>.");
         break;
       }
       if (!NUMBER_RE.test(raw)) {
         fail(`-c ${key} expects a number, got ${JSON.stringify(raw)} (e.g. -c ${key}=42).`);
       }
       value = Number(raw);
+      if (key === "maxConcurrentWorkflowRuns" && (!Number.isSafeInteger(value) || (value as number) < 1)) {
+        fail(`-c ${key} expects a positive safe integer, got ${JSON.stringify(raw)}.`);
+      }
       if (INTEGER_KEYS.has(key) && (!Number.isSafeInteger(value) || (value as number) < 0)) {
         fail(`-c ${key} expects a non-negative integer, got ${JSON.stringify(raw)}.`);
       }

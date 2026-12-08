@@ -14,6 +14,8 @@ import type {
   JSONRPCMessage,
 } from "./types.js";
 
+const MAX_TOOL_LIST_PAGES = 100;
+
 // Lightweight JSON-RPC client for a single MCP server subprocess.
 export class MCPClient {
   private process: ChildProcess | null = null;
@@ -423,11 +425,41 @@ export class MCPClient {
   }
 
   private async fetchTools(): Promise<MCPTool[]> {
-    const result = (await this.request("tools/list", {})) as {
-      tools?: Array<{ name: string; description?: string; inputSchema?: Record<string, unknown> }>;
-    };
+    const discovered: Array<{ name: string; description?: string; inputSchema?: Record<string, unknown> }> = [];
+    const seenCursors = new Set<string>();
+    let cursor: string | undefined;
 
-    const discovered = result.tools ?? [];
+    for (let page = 0; ; page++) {
+      if (page === MAX_TOOL_LIST_PAGES) {
+        throw new Error(`MCP tool discovery for ${this.serverName} exceeded ${MAX_TOOL_LIST_PAGES} pages`);
+      }
+
+      let result: {
+        tools?: Array<{ name: string; description?: string; inputSchema?: Record<string, unknown> }>;
+        nextCursor?: string;
+      };
+      try {
+        result = (await this.request("tools/list", page === 0 ? {} : { cursor })) as typeof result;
+      } catch (error) {
+        if (page === 0) throw error;
+        throw new Error(
+          `MCP tool discovery for ${this.serverName} incomplete after ${page} page(s): ${error instanceof Error ? error.message : String(error)}`,
+          { cause: error },
+        );
+      }
+
+      discovered.push(...(result.tools ?? []));
+      if (result.nextCursor === undefined) break;
+      if (typeof result.nextCursor !== "string" || result.nextCursor.length === 0) {
+        throw new Error(`MCP tool discovery for ${this.serverName} returned an invalid nextCursor`);
+      }
+      if (seenCursors.has(result.nextCursor)) {
+        throw new Error(`MCP tool discovery for ${this.serverName} repeated cursor ${JSON.stringify(result.nextCursor)}`);
+      }
+      seenCursors.add(result.nextCursor);
+      cursor = result.nextCursor;
+    }
+
     const selected = this.selectTools(discovered);
     return selected.map((t) => ({
       name: `${this.serverName}__${t.name}`,
@@ -521,8 +553,13 @@ export class MCPClient {
         } else if (method === "notifications/prompts/list_changed") {
           this.prompts = await this.fetchPrompts();
         }
-      } catch {
+      } catch (error) {
         // Refresh failed — keep the previous cache
+        if (method === "notifications/tools/list_changed") {
+          process.stderr.write(
+            `[mcp:${this.serverName}] tool catalog refresh failed; keeping previous catalog: ${error instanceof Error ? error.message : String(error)}\n`,
+          );
+        }
       }
       this.notificationHandler?.(method, params);
     })();
@@ -708,9 +745,11 @@ export function validateMCPCommand(command: string, args: string[]): void {
   if (SHELL_METACHAR.test(command)) {
     throw new Error(`MCP server command contains unsafe characters: ${command}`);
   }
-  for (const arg of args) {
+  args.forEach((arg, index) => {
     if (SHELL_METACHAR.test(arg)) {
-      throw new Error(`MCP server argument contains unsafe characters: ${arg}`);
+      // Name the position and the characters, never the value: arguments can hold credentials.
+      const found = [...new Set([...arg].filter(char => SHELL_METACHAR.test(char)))].map(char => JSON.stringify(char)).join(" ");
+      throw new Error(`MCP server argument ${index + 1} contains unsafe characters: ${found}`);
     }
-  }
+  });
 }

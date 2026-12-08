@@ -46,7 +46,6 @@ describe("CLI argument parsing", () => {
     { option: "--provider", field: "provider", value: "ollama=extra" },
     { option: "--model", field: "model", value: "=model=variant" },
     { option: "--ollama-host", field: "ollamaHost", value: "ollama=example" },
-    { option: "--ollama-port", field: "ollamaPort", value: "11434=extra" },
     { option: "--ollama-endpoint", field: "ollamaEndpoint", value: "/api/chat?tag=a=b" },
   ])("preserves equals signs in $option values", ({ option, field, value }) => {
     expect(parseArgs([option, value])[field]).toBe(value);
@@ -102,6 +101,14 @@ describe("CLI argument parsing", () => {
   });
 
   it.each([
+    { argv: ["--effort"], expected: "--effort" },
+    { argv: ["--effort", "   "], expected: "--effort" },
+    { argv: ["--effort", "--version"], expected: "--effort" },
+    { argv: ["--effort="], expected: "--effort" },
+    { argv: ["--effort=   "], expected: "--effort" },
+    { argv: ["--effort=-h"], expected: "--effort" },
+    { argv: ["--effort", " --help", "--version"], expected: "--effort" },
+    { argv: ["--effort= -h", "--version"], expected: "--effort" },
     { argv: ["--model"], expected: "--model" },
     { argv: ["-m"], expected: "-m" },
     { argv: ["--model", "--version"], expected: "--model" },

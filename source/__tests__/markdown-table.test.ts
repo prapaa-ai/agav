@@ -340,4 +340,31 @@ describe("renderMarkdown tables", () => {
     expect(stripAnsi(out)).not.toContain("`code`");
     expect(stripAnsi(out)).not.toContain("**bold**");
   });
+
+  it("shows link destinations in boxed tables like prose", () => {
+    const linkTable = [
+      "| Doc | Home |",
+      "|-----|------|",
+      "| [Guide](https://example.com/guide) | <https://example.com> |",
+    ].join("\n");
+    const out = atWidth(linkTable, 80);
+    expect(out).toContain("┌");
+    expect(out).toContain("Guide (https://example.com/guide)");
+    expect(out).toContain(atWidth("[Guide](https://example.com/guide)", 80).trim());
+    // A link whose label is already the URL is not repeated.
+    expect(out.match(/https:\/\/example\.com(?!\/)/g)).toHaveLength(1);
+  });
+
+  it("shows link destinations in stacked tables", () => {
+    const wide = [
+      "| Name | Team | Status | Region | Link |",
+      "|------|------|--------|--------|------|",
+      "| Ada | Platform | Ready | West | [Guide](https://example.com/a/long/guide/path) |",
+    ].join("\n");
+    const output = atWidth(wide, 24);
+    expect(output).not.toContain("┌");
+    const joined = output.split("\n").map((line) => line.replace(/^│ /, "")).join("");
+    expect(joined).toContain("Link: Guide (https://example.com/a/long/guide/path)");
+    for (const line of output.split("\n")) expect(stringWidth(line)).toBeLessThanOrEqual(20);
+  });
 });
