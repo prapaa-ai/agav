@@ -24,6 +24,20 @@ function collectHints(nextHint: () => string): Set<string> {
   }
 }
 
+describe("getRandomHint unbound shortcuts", () => {
+  it("does not advertise a shortcut that has been unbound", () => {
+    const keybindings = { ...DEFAULT_KEYBINDINGS, detachSession: [], newline: [], historyUp: [], togglePlanDetail: [], toggleThinking: [] };
+    const hints = collectHints(() => getRandomHint(keybindings, false, true));
+
+    for (const hint of hints) {
+      expect(hint).not.toMatch(/detaches a running turn|for multiline input|recall previous messages|shows the full plan|toggles thinking text/);
+      expect(hint).toBe(hint.trim());
+    }
+    expect(hints).toContain("Ctrl+K Ctrl+E expands tool output details");
+    expect(hints).toContain("Esc cancels a streaming response");
+  });
+});
+
 describe("getRandomHint detach hint", () => {
   const detachHint = "Ctrl+D detaches a running turn — the worker continues; resume with /resume";
 

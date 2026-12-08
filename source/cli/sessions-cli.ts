@@ -219,6 +219,7 @@ export async function runSessionsCommand(
             provider: session.provider,
             model: session.model,
             createdAt: session.createdAt ?? session.updatedAt ?? null,
+            updatedAt: session.updatedAt ?? null,
             messageCount: session.messages.length,
           };
           // JSON.stringify escapes C0 controls; also escape DEL and C1 controls so
@@ -226,7 +227,7 @@ export async function runSessionsCommand(
           console.log(JSON.stringify(metadata, null, 2).replace(/[\x7f-\x9f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`));
           return 0;
         }
-        console.log(`ID: ${safe(session.id)}\nTitle: ${safe(session.title)}\nProvider: ${safe(session.provider)}\nModel: ${safe(session.model)}\nCreated: ${safe(session.createdAt ?? session.updatedAt ?? "Unknown")}\nMessages: ${session.messages.length}`);
+        console.log(`ID: ${safe(session.id)}\nTitle: ${safe(session.title)}\nProvider: ${safe(session.provider)}\nModel: ${safe(session.model)}\nCreated: ${safe(session.createdAt ?? session.updatedAt ?? "Unknown")}\nLast activity: ${safe(session.updatedAt ?? "Unknown")}\nMessages: ${session.messages.length}`);
         return 0;
       }
       const ok = await deleteSession(targetId);

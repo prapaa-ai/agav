@@ -165,6 +165,7 @@ Local paths and GitHub repository URLs are both supported for `install`. For Git
 agav skills                            # Alias for agav skills list
 agav skills list                       # List all skills grouped by origin, with state
 agav skills list --origin project      # Only one origin: bundled, global or project
+agav skills list --json                # Machine-readable: [{ slug, origin, enabled }]
 agav skills add <url|path>             # Install from a URL or local path
 agav skills remove <name>             # Uninstall a global skill
 agav skills disable <name>            # Disable a skill (bundled skills included)

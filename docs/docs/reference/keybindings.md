@@ -56,6 +56,8 @@ Press **Esc** to cancel the active turn and stay in Agav. For a worker-owned tur
 
 Press **Ctrl+C** with no text selected in Agav to exit, whether idle or busy. Like `/exit`, this requests cancellation of a selected live worker, unlike `/detach` or the detach chord. Switching sessions or unmounting the presentation does not cancel it. If an Agav output selection is active, Ctrl+C copies it and keeps Agav open; clear the selection before pressing Ctrl+C to exit. **Cmd+C** on macOS and **Ctrl+Shift+C** where supported are copy shortcuts, not exit shortcuts. Terminal-native copy behavior takes precedence when your terminal intercepts a shortcut.
 
+When the composer holds an unsent draft and no turn is running, the first Ctrl+C keeps the draft and shows `Press Ctrl+C again to exit`. A second Ctrl+C within three seconds exits; any other key dismisses the notice. Unsent drafts are not saved to prompt history. An empty composer exits on the first press.
+
 The `cancel` action is configurable. Ctrl+C is also handled by the terminal UI before configurable actions, so rebinding `interrupt` does not turn Ctrl+C into a stay-in-session cancel shortcut. Use Esc for that.
 
 ## Voice recording controls
@@ -85,6 +87,17 @@ Values can be a string or an array. Chords separate strokes with spaces:
 ```
 
 Names are case-insensitive. `esc`, `return`, and `cmd` normalize to `escape`, `enter`, and `meta`.
+
+An empty array unbinds an action, including one bound in `~/.agav/keybindings.json` or by default, which frees its keys for other actions or for the terminal. Agav stops advertising the shortcut, and the keybinding list shows it as `unbound`:
+
+```json
+{
+  "scrollTop": [],
+  "scrollBottom": []
+}
+```
+
+`submit`, `cancel`, `interrupt`, and `exit` are required: they can be rebound, but an empty array is ignored for them and the inherited binding stays. An array with invalid entries is ignored as a whole rather than treated as empty.
 
 ## Pause and intervene mid-turn
 
