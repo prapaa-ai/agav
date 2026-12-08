@@ -6,7 +6,6 @@ import { attributeRequest } from "../utils/usage-attribution.js";
 export const compactCommand: SlashCommand = {
   name: "compact",
   description: "Compact conversation history to free up context",
-  autoSubmit: true,
   argumentHint: "[instructions]",
   usage: "Usage: /compact [instructions]\n\nSummarizes and drops older messages to free up context window space.\nHappens automatically when context gets full, but you can trigger it manually.\n\nOptional instructions say what the summary must keep, e.g.\n  /compact keep the API design decisions and the failing test names\nThey only shape the summary; which messages are dropped does not change.",
   async execute(args: string, context: CommandContext): Promise<CommandResult> {

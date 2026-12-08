@@ -55,6 +55,12 @@ describe("commands/compact", () => {
     vi.clearAllMocks();
   });
 
+  // Accepts instructions, so Tab/Enter on the dropdown must complete to
+  // `/compact ` rather than run bare `/compact`.
+  it("does not auto-submit, so typed instructions are not skipped", () => {
+    expect(compactCommand.autoSubmit).toBeFalsy();
+  });
+
   it("forces compaction without a summarizer and shows progress first", async () => {
     const conversation = createConversation(1200, 1200, { compacted: false, droppedCount: 0 });
     const context = createContext(conversation);
