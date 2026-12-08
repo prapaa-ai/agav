@@ -150,6 +150,7 @@ describe("/mcp listing", () => {
       "  broken: failed to start: spawn missing-binary ENOENT",
       "  slow: starting",
       "  later: not started",
+      "Run /mcp reconnect <name> to retry.",
       hint,
     ].join("\n") });
     expect(await registry.execute("/mcp list", context)).toEqual(await registry.execute("/mcp", context));

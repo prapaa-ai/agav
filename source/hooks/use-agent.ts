@@ -31,7 +31,7 @@ import {
 } from "../agent/planner.js";
 import { MCPAuthenticationRequiredError } from "../mcp/oauth.js";
 import { formatMCPAuthenticationWarning } from "../mcp/auth-status.js";
-import { MCPManager, isMCPServerConfig, redactMCPConfigSecrets } from "../mcp/manager.js";
+import { MCPManager, describeStartupFailure, isMCPServerConfig, redactMCPConfigSecrets } from "../mcp/manager.js";
 import type { MCPServerStatus } from "../mcp/manager.js";
 import { createPromptCommand } from "../mcp/prompt-command.js";
 import type { SlashCommand } from "../commands/types.js";
@@ -152,6 +152,7 @@ interface UseAgentReturn {
   getMCPServerStatuses: () => MCPServerStatus[];
   logoutMCPServer: (name: string) => Promise<void>;
   authenticateMCPServer: (name: string) => Promise<void>;
+  reconnectMCPServer: (name: string) => Promise<number>;
   mcpPromptCommands: SlashCommand[];
   skillCommands: SlashCommand[];
   agentCommands: SlashCommand[];
@@ -2011,6 +2012,27 @@ export function useAgent(
       if (!server || typeof server !== "object" || !server.url) throw new Error(`MCP server "${name}" is not a configured remote server.`);
       await mcpManagerRef.current.authenticateServer(name, server);
       syncMcpState();
+    },
+    reconnectMCPServer: async (name: string) => {
+      const servers = configRef.current.mcpServers ?? {};
+      const configured = Object.entries(servers)
+        .filter(([, value]) => isMCPServerConfig(value))
+        .map(([key]) => key);
+      const server = servers[name];
+      if (!configured.includes(name) || !isMCPServerConfig(server)) {
+        throw new Error(`Unknown MCP server "${name}". Configured servers: ${configured.length ? configured.join(", ") : "none"}`);
+      }
+      try {
+        const tools = await mcpManagerRef.current.startServer(name, server);
+        const prefix = `MCP server ${name} failed to start: `;
+        setMcpStartupWarnings(previous => previous.filter(warning => !warning.startsWith(prefix)));
+        return tools.length;
+      } catch (error) {
+        if (error instanceof MCPAuthenticationRequiredError) throw error;
+        throw new Error(describeStartupFailure(error, server));
+      } finally {
+        syncMcpState();
+      }
     },
     mcpPromptCommands,
     skillCommands,

@@ -1,4 +1,5 @@
 import type { MCPServerStatus } from "../mcp/manager.js";
+import { MCPAuthenticationRequiredError } from "../mcp/oauth.js";
 import type { SlashCommand } from "./types.js";
 
 function describeStatus(status: MCPServerStatus): string {
@@ -18,8 +19,16 @@ function describeStatus(status: MCPServerStatus): string {
 
 export const mcpCommand: SlashCommand = {
   name: "mcp",
-  description: "View MCP connections and sign in or out of a server",
-  usage: "Usage: /mcp [auth <name> | logout <name>]\n\nBrowser sign-in only starts when you run /mcp auth <name>.",
+  description: "View MCP connections, reconnect a server, or sign in or out of a server",
+  argumentHint: "[list|reconnect|auth|logout] [name]",
+  argumentChoices: ["list", "reconnect", "auth", "logout"],
+  usage: "Usage: /mcp [action]\n\n"
+    + "  /mcp                   List configured MCP servers and their state\n"
+    + "  /mcp list              Same as /mcp\n"
+    + "  /mcp reconnect <name>  Restart a server from the configuration Agav started with\n"
+    + "  /mcp auth <name>       Sign in to a remote server in your browser\n"
+    + "  /mcp logout <name>     Sign out of a remote server\n\n"
+    + "Browser sign-in only starts when you run /mcp auth <name>.",
   async execute(args, context) {
     const input = args.trim();
     if (!input || input === "list") {
@@ -30,6 +39,7 @@ export const mcpCommand: SlashCommand = {
         return { type: "message", text: [
           `MCP servers (${statuses.length}):`,
           ...statuses.map(describeStatus),
+          ...(statuses.some(status => status.state === "failed") ? ["Run /mcp reconnect <name> to retry."] : []),
           hint,
         ].join("\n") };
       }
@@ -40,6 +50,20 @@ export const mcpCommand: SlashCommand = {
         `Authentication required: ${pending.length ? pending.join(", ") : "none"}`,
         hint,
       ].join("\n") };
+    }
+    const reconnect = /^reconnect\s+(.+)$/.exec(input);
+    if (reconnect && context.reconnectMCPServer) {
+      const name = reconnect[1]!;
+      if (context.isLoading) return { type: "message", text: "Cannot reconnect an MCP server while a turn is running. Try again when the turn finishes." };
+      if (context.isWorkerAttached?.()) return { type: "message", text: "Cannot reconnect an MCP server while attached to a background session: its MCP servers run in the background worker." };
+      context.showStatus(`Reconnecting MCP server "${name}"...`);
+      try {
+        const count = await context.reconnectMCPServer(name);
+        return { type: "message", text: `Reconnected MCP server "${name}" with ${count} tool${count === 1 ? "" : "s"}.` };
+      } catch (error) {
+        if (error instanceof MCPAuthenticationRequiredError) return { type: "message", text: `MCP server "${name}" requires sign-in. Run /mcp auth ${name} to sign in.` };
+        return { type: "message", text: `MCP reconnect failed for "${name}": ${error instanceof Error ? error.message : String(error)}` };
+      }
     }
     const logout = /^logout\s+(.+)$/.exec(input);
     if (logout && context.logoutMCPServer) {
@@ -53,7 +77,7 @@ export const mcpCommand: SlashCommand = {
       }
     }
     const match = /^auth\s+(.+)$/.exec(input);
-    if (!match || !context.authenticateMCPServer) return { type: "message", text: "Usage: /mcp [auth <name> | logout <name>]" };
+    if (!match || !context.authenticateMCPServer) return { type: "message", text: "Usage: /mcp [list | reconnect <name> | auth <name> | logout <name>]" };
     const name = match[1]!;
     context.showStatus(`Signing in to MCP server "${name}"...`);
     try {
