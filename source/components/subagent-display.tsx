@@ -29,7 +29,7 @@ interface Props {
 
 /** Displays subagent progress in compact or detailed form. */
 export default function SubagentDisplay({ progress, mode = "compact", index, active }: Props) {
-  const elapsed = formatSubagentElapsed(Date.now() - progress.startedAt);
+  const elapsed = formatSubagentElapsed((progress.endedAt ?? Date.now()) - progress.startedAt);
   const totalTools = progress.totalToolCalls;
   const prefix = index != null ? `[${index + 1}] ` : "";
 

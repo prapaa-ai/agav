@@ -92,4 +92,12 @@ describe("SubagentDisplay elapsed time", () => {
     expect(detail).toContain("Explore (12m 34s)");
     expect(detail).not.toContain("754s");
   });
+
+  it("stops counting once a subagent has finished or failed", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: NOW + 10 * 60_000 });
+    const done = await renderText(h(SubagentDisplay, { progress: progress({ status: "done", endedAt: NOW }) }));
+    expect(done).toContain("(3 tools, 12m 34s)");
+    const failed = await renderText(h(SubagentDisplay, { progress: progress({ status: "error", error: "boom", endedAt: NOW }) }));
+    expect(failed).toContain("Explore (12m 34s · 3 tools) — boom");
+  });
 });
