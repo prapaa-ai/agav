@@ -2332,6 +2332,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
             onRegisterInsert={(fn) => { insertLabelRef.current = fn; }}
             onRegisterExpand={(fn) => { expandTileRef.current = fn; }}
             onOpenAttachment={handleOpenAttachment}
+            onNotice={(text) => reportNotice(text, "warning")}
             disabled={pickerActive || queueActive}
             readOnly={voice.phase === "preparing" || voice.phase === "model-consent" || voice.phase === "downloading" || voice.phase === "cancelling"}
             ownsVoiceControls={voice.isActive}
