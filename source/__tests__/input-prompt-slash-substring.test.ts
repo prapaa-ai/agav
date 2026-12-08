@@ -63,11 +63,12 @@ const settle = async (instance: { waitUntilRenderFlush: () => Promise<void> }) =
   }
 };
 
-const COMMANDS = [
+const COMMANDS: Array<{ name: string; description: string; argumentHint?: string; autoSubmit?: boolean }> = [
   { name: "search-history", description: "Search prompt history" },
   { name: "history", description: "Show prompt history" },
   { name: "agent-lock", description: "Lock the agent", argumentHint: "<agent>" },
   { name: "help", description: "Show help" },
+  { name: "exit", description: "Exit", autoSubmit: true },
 ];
 
 let currentValue = "";
@@ -169,6 +170,32 @@ describe("InputPrompt slash-command substring matches", () => {
     const painted = frame(stdout);
     expect(painted).not.toContain("/history");
     expect(painted).not.toContain("/help");
+    instance.unmount();
+  });
+
+  it("completes, rather than runs, a run-on-completion command that only contains the typed text", async () => {
+    const { instance, stdin } = await mount();
+    await type(instance, stdin, "/xit");
+    await press(instance, stdin, Buffer.from("\r"));
+    expect(submitted).toEqual([]);
+    expect(currentValue).toBe("/exit ");
+    instance.unmount();
+  });
+
+  it("completes, rather than runs, a substring-only run-on-completion match on Tab", async () => {
+    const { instance, stdin } = await mount();
+    await type(instance, stdin, "/xit");
+    await press(instance, stdin, Buffer.from("\t"));
+    expect(submitted).toEqual([]);
+    expect(currentValue).toBe("/exit ");
+    instance.unmount();
+  });
+
+  it("still runs a run-on-completion prefix match on Enter", async () => {
+    const { instance, stdin } = await mount();
+    await type(instance, stdin, "/exi");
+    await press(instance, stdin, Buffer.from("\r"));
+    expect(submitted).toEqual(["/exit"]);
     instance.unmount();
   });
 });

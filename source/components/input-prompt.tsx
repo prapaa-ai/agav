@@ -833,8 +833,10 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
           const selected = matchingCommands[selectedSuggestion];
           if (selected) {
             // Argument-less commands run on selection; the rest complete to
-            // `/name ` so the user can type arguments.
-            if (selected.autoSubmit) {
+            // `/name ` so the user can type arguments. A substring-only match is
+            // offered, not assumed: complete it so the user confirms with a
+            // second Enter instead of running it right away.
+            if (selected.autoSubmit && selected.name.startsWith(partial)) {
               setSelectedSuggestion(0);
               onSubmit(`/${selected.name}`);
             } else {
@@ -845,7 +847,7 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
         }
         if (match.action === "submit") {
           const selected = matchingCommands[selectedSuggestion];
-          if (selected && selected.autoSubmit) {
+          if (selected && selected.autoSubmit && selected.name.startsWith(partial)) {
             setSelectedSuggestion(0);
             onSubmit(`/${selected.name}`);
             return;
