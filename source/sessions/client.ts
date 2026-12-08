@@ -1,3 +1,5 @@
+import { readTranscriptPrefix } from "../config/session-transcript.js";
+import type { Message } from "../providers/types.js";
 import { randomUUID } from "node:crypto";
 import type { ConfirmResult, SteerDrainOptions } from "../agent/loop.js";
 import { isTerminalLifecycle, type CoordinatorClient, type JobSummary, type SessionPolicySnapshot } from "../background-jobs/types.js";
@@ -7,6 +9,8 @@ import { SessionRuntimeStore, type SessionRuntimeRecord } from "./store.js";
 
 export interface SessionSnapshot {
   record: SessionRuntimeRecord;
+  /** Loaded by the attachment subscription, cached while its checkpoint is unchanged. */
+  transcriptPrefix?: Message[];
   approvals: PendingSessionApproval[];
 }
 
@@ -93,11 +97,20 @@ export function subscribeSession(id: string, callbacks: {
 }, options: { store?: SessionRuntimeStore; intervalMs?: number } = {}): () => void {
   const store = options.store ?? new SessionRuntimeStore();
   const intervalMs = Math.max(1, options.intervalMs ?? 250);
+  let prefix: Message[] | undefined;
+  let previousHead: string | undefined;
   let disposed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const poll = async (): Promise<void> => {
     try {
       const snapshot = await readSessionSnapshot(id, store);
+      if (snapshot.record.transcriptTailStart !== undefined) {
+        if (!prefix || previousHead !== snapshot.record.transcriptHead) {
+          prefix = await readTranscriptPrefix(id, snapshot.record.transcriptHead, store.root);
+          previousHead = snapshot.record.transcriptHead;
+        }
+        snapshot.transcriptPrefix = prefix;
+      }
       if (!disposed) callbacks.onSnapshot(snapshot);
     } catch (error) {
       if (!disposed) callbacks.onError(error instanceof Error ? error : new Error(String(error)));

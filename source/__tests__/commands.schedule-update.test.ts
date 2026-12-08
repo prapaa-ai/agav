@@ -1,11 +1,11 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { CommandRegistry } from "../commands/registry.js";
 import { scheduleCommand } from "../commands/schedule.js";
-import { addScheduledTask, updateScheduledTask } from "../config/scheduler.js";
+import { addScheduledTask, removeScheduledTask, setTaskEnabled, updateScheduledTask } from "../config/scheduler.js";
 import type { CommandContext } from "../commands/types.js";
 
 vi.mock("../commands/resource-manager.js", () => ({ openResourceManager: vi.fn() }));
-vi.mock("../config/scheduler.js", () => ({ updateScheduledTask: vi.fn(), addScheduledTask: vi.fn() }));
+vi.mock("../config/scheduler.js", async (importOriginal) => ({ ...await importOriginal<typeof import("../config/scheduler.js")>(), updateScheduledTask: vi.fn(), addScheduledTask: vi.fn(), removeScheduledTask: vi.fn(), setTaskEnabled: vi.fn() }));
 
 const update = vi.mocked(updateScheduledTask);
 const context = {} as CommandContext;
@@ -47,4 +47,12 @@ it("reports invalid cron when adding a task", async () => {
   vi.mocked(addScheduledTask).mockRejectedValueOnce(new Error("Invalid cron expression"));
   expect(await scheduleCommand.execute('add "99 10 * * *" run checks', context))
     .toMatchObject({ text: "Invalid cron expression" });
+});
+
+it.each(["remove", "rm", "delete", "enable", "disable"])("reports an ambiguous ID prefix for %s", async (action) => {
+  const ambiguous = new Error('Ambiguous task ID prefix "task". Use the full task ID.');
+  vi.mocked(removeScheduledTask).mockReset().mockRejectedValue(ambiguous);
+  vi.mocked(setTaskEnabled).mockReset().mockRejectedValue(ambiguous);
+  expect(await scheduleCommand.execute(`${action} task`, context))
+    .toEqual({ type: "message", text: 'Ambiguous task ID prefix "task". Use the full task ID.' });
 });

@@ -164,10 +164,13 @@ Local paths and GitHub repository URLs are both supported for `install`. For Git
 ```bash
 agav skills                            # Alias for agav skills list
 agav skills list                       # List all skills grouped by origin, with state
+agav skills list --origin project      # Only one origin: bundled, global or project
+agav skills list --json                # Machine-readable: [{ slug, origin, enabled }]
 agav skills add <url|path>             # Install from a URL or local path
 agav skills remove <name>             # Uninstall a global skill
 agav skills disable <name>            # Disable a skill (bundled skills included)
 agav skills enable <name>             # Re-enable a disabled skill
+agav skills info <name>               # Show a skill's details, disabled skills included
 agav skills clear                     # Remove all user-installed skills
 ```
 
@@ -176,11 +179,13 @@ Bundled skills are compiled into the binary and cannot be removed, but `disable`
 ## Session subcommands
 
 ```bash
+agav sessions show <id-or-prefix>      # Show saved session metadata
+agav sessions show <id-or-prefix> --json  # Print the metadata as a JSON object
 agav sessions delete <id>              # Delete a saved session by ID or unique prefix
 agav sessions rm <id>                  # Alias for delete
 ```
 
-`delete` (and its `rm` alias) accept an exact session ID or a unique ID prefix. An unknown ID returns an error; an ambiguous prefix that matches more than one session is rejected rather than guessing. List session IDs with `--resume` or the `/resume` slash command.
+`show` displays the ID, title, provider, model, creation time, and message count without resuming the session or printing its transcript. With `--json`, it writes a single JSON object (`id`, `title`, `provider`, `model`, `createdAt`, and a numeric `messageCount`) to stdout instead. It accepts an exact ID (which takes precedence) or a unique ID prefix. `delete` (and its `rm` alias) also accept an ID or unique prefix. An unknown ID returns an error; an ambiguous prefix that matches more than one session is rejected rather than guessing. List session IDs with `--resume` or the `/resume` slash command.
 
 ## Enterprise login subcommands
 

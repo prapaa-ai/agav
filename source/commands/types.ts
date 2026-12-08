@@ -20,6 +20,8 @@ export interface DebugState {
   mcpServers: string[]
   mcpResources: number
   mcpPrompts: number
+  /** `/usage` estimates; absent when no request has been attributed. */
+  usageAttribution?: import("../utils/usage-attribution.js").UsageAttribution
 }
 
 /** Provides command handlers with access to app state and control hooks. */
@@ -77,6 +79,8 @@ export interface CommandContext {
   /** The inspected subagent captured for this command invocation. */
   steerTargetId?: string
   getMCPAuthenticationRequired?: () => string[]
+  /** Every configured MCP server with its state, from what startup already found out. */
+  getMCPServerStatuses?: () => import("../mcp/manager.js").MCPServerStatus[]
   logoutMCPServer?: (name: string) => Promise<void>
   authenticateMCPServer?: (name: string) => Promise<void>
   getDebugState: () => DebugState
@@ -84,6 +88,8 @@ export interface CommandContext {
   handleSubmit: (text: string, invocationReason?: InvocationReason) => void
   toolRegistry: ToolRegistry
   addTokenUsage: (usage: TokenUsage) => void
+  /** Record a `/usage` estimate for a request sent outside the agent loop. */
+  addUsageAttribution?: (components: import("../utils/usage-attribution.js").UsageComponents) => void
   setRunningSkill: (name: string | null) => void
   createSkillProgressTracker?: (title: string, task: string) => (event: import("../agent/loop.js").AgentEvent) => void
   setPickerActive: (active: boolean) => void
@@ -164,5 +170,11 @@ export interface SlashCommand {
    * must leave this unset so the user can still type them.
    */
   autoSubmit?: boolean
+  /**
+   * Fixed values the first argument accepts (levels, modes, subcommand names).
+   * The composer offers them for completion after `/name `; choosing one fills
+   * it in without running the command. Other text is left as typed.
+   */
+  argumentChoices?: readonly string[]
   execute(args: string, context: CommandContext): Promise<CommandResult>
 }

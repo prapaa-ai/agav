@@ -1,5 +1,5 @@
 import { loadMemories, saveMemory, deleteMemory, type MemoryType } from "../config/memory.js";
-import { loadScheduledTasks, addScheduledTask, removeScheduledTask, setTaskEnabled } from "../config/scheduler.js";
+import { loadScheduledTasks, addScheduledTask, removeScheduledTask, setTaskEnabled, scheduledTaskName } from "../config/scheduler.js";
 import { listSessions, renameSession, deleteSession } from "../config/history.js";
 import { loadAllSkills } from "../skills/loader.js";
 import { removeSkill, installFromPath, installFromUrl, fetchMarketplaceIndex } from "../skills/marketplace.js";
@@ -58,7 +58,7 @@ export function createResourceAdapter(kind: ResourceKind): ResourceAdapter {
     fields: [{ name: "cron", label: "Cron (five fields)", required: true }, { name: "prompt", label: "Prompt", required: true }],
     create: async (v) => {
       if (v.cron?.trim().split(/\s+/).length !== 5) throw new Error("Cron must have five fields.");
-      await addScheduledTask(v.prompt!.slice(0, 40), v.cron!, v.prompt!);
+      await addScheduledTask(scheduledTaskName(v.prompt!), v.cron!, v.prompt!);
     },
     remove: async (id) => requireSuccess(await removeScheduledTask(id)),
     setEnabled: async (id, enabled) => requireSuccess(await setTaskEnabled(id, enabled)),

@@ -22,7 +22,11 @@ describe("execution transcript", () => {
     expect(result.compacted).toBe(false);
     expect(conversation.getMessages()[2]!.content[0]!.toolResult).toContain("...(trimmed)");
     expect(conversation.getTranscript()).toEqual(before);
-    expect(conversation.getTranscript()[2]!.content[0]!.toolResultContent).toEqual([{ type: "text", text: output }]);
+    const restored = new ConversationState(true);
+    restored.setMessages(conversation.getMessages(), conversation.wasCompacted, conversation.getExportContext());
+    expect(restored.isTranscriptComplete).toBe(true);
+    expect(restored.getTranscript()).toEqual(before);
+    expect(restored.getTranscript()[2]!.content[0]!.toolResultContent).toEqual([{ type: "text", text: output }]);
   });
 
   it("records internal turns, appended context and injected turns in protocol-safe order", () => {
@@ -50,4 +54,31 @@ describe("execution transcript", () => {
     conversation.appendToLastUserMessage("context");
     expect(conversation.getTranscript()).toEqual(conversation.getMessages());
   });
+});
+
+it("remembers loss on legacy compacted resume even after more compaction and restore", async () => {
+  const legacy = new ConversationState(true);
+  legacy.setMessages([{ role: "user", content: [{ type: "text", text: "old summary" }] }], true);
+  for (let i = 0; i < 12; i++) legacy.addUserMessage(`later ${i}`);
+  const before = legacy.getTranscript();
+  await legacy.compactIfNeeded(true);
+  const restored = new ConversationState(true);
+  restored.setMessages(legacy.getMessages(), true, legacy.getExportContext());
+  expect(restored.getTranscript()).toEqual(before);
+  expect(restored.isTranscriptComplete).toBe(false);
+  restored.clear();
+  expect(restored.isTranscriptComplete).toBe(true);
+});
+
+it("restores a recorded reasoning-only response without feeding an empty block to the provider", () => {
+  const original = new ConversationState(true);
+  original.addUserMessage("think");
+  original.addAssistantMessage([], "partial reasoning");
+  const restored = new ConversationState(true);
+  restored.setMessages(original.getMessages(), false, original.getExportContext());
+  expect(restored.getMessages()).toHaveLength(1);
+  expect(restored.getTranscript()).toEqual(original.getTranscript());
+  const next = new ConversationState(true);
+  next.setMessages(restored.getMessages(), false, restored.getExportContext());
+  expect(next.getTranscript()).toEqual(original.getTranscript());
 });

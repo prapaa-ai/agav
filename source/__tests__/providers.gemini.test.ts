@@ -5,7 +5,11 @@ import { runAgentLoop } from "../agent/loop.js";
 import { ConversationState } from "../agent/conversation.js";
 import { ToolRegistry } from "../tools/registry.js";
 
-/** Serialise objects as an SSE body of the shape streamGenerateContent returns. */
+/**
+ * Serialise objects as an SSE body of the shape streamGenerateContent returns.
+ * Gemini 3+ models use the Interactions API (providers.gemini-interactions.test.ts);
+ * these tests pin models that stay on streamGenerateContent.
+ */
 function sseBody(chunks: unknown[]): ReadableStream<Uint8Array> {
   const encoder = new TextEncoder();
   return new ReadableStream({
@@ -28,7 +32,7 @@ function mockFetch(chunks: unknown[]): void {
 async function collect(): Promise<StreamEvent[]> {
   const events: StreamEvent[] = [];
   for await (const event of new GeminiProvider("test-key").stream({
-    model: "gemini-3.5-flash-lite",
+    model: "gemini-2.5-flash-lite",
     messages: [{ role: "user", content: [{ type: "text", text: "hey" }] }],
     systemPrompt: "sys",
   })) {
@@ -41,6 +45,7 @@ const usageOf = (events: StreamEvent[]) => events.filter((e) => e.type === "usag
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
 describe("GeminiProvider usage accounting", () => {
@@ -460,7 +465,7 @@ describe("GeminiProvider synthetic calls", () => {
     });
     const events = [];
     for await (const event of runAgentLoop({
-      provider: new GeminiProvider("test-key"), conversation, toolRegistry, model: "gemini-3.5-flash",
+      provider: new GeminiProvider("test-key"), conversation, toolRegistry, model: "gemini-2.5-flash",
       initialToolCall: { name: "activate_skill", input: { name: "Demo", arguments: "exact args" } },
       iterationsBudget: { remaining: 5, total: 5 },
     })) events.push(event);
@@ -565,6 +570,60 @@ describe("GeminiProvider effort mapping", () => {
     }
 
     expect(capturedBody.generationConfig.thinkingConfig).toEqual({ thinkingBudget: 0 });
+  });
+
+  it("sets includeThoughts: true when thinkingBudget > 0 so full thought traces stream", async () => {
+    let capturedBody: any;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, opts: any) => {
+        capturedBody = JSON.parse(opts.body);
+        return { ok: true, body: sseBody([]) };
+      }),
+    );
+
+    const provider = new GeminiProvider("test-key");
+    for await (const _ of provider.stream({
+      model: "gemini-2.5-pro",
+      effort: "high",
+      messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+    })) {
+      /* drain */
+    }
+
+    expect(capturedBody.generationConfig.thinkingConfig).toEqual({ thinkingBudget: 8192, includeThoughts: true });
+  });
+
+  it.each([
+    ["gemini-4-carbon", "high", { includeThoughts: true, thinkingLevel: "HIGH" }],
+    ["gemini-4-carbon", "minimal", { includeThoughts: true, thinkingLevel: "LOW" }],
+    ["gemini-4-carbon", undefined, { includeThoughts: true }],
+    ["gemini-3-pro-preview", "medium", { includeThoughts: true, thinkingLevel: "HIGH" }],
+    ["gemini-3.1-flash-lite-image", "low", { includeThoughts: true, thinkingLevel: "MINIMAL" }],
+    ["gemini-3.6-flash", "minimal", { includeThoughts: true, thinkingLevel: "MINIMAL" }],
+  ] as const)("sends a supported thinkingConfig on %s with effort %s via generateContent", async (model, effort, expected) => {
+    vi.stubEnv("AGAV_GEMINI_API", "generate-content");
+    let capturedBody: any;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, opts: any) => {
+        capturedBody = JSON.parse(opts.body);
+        return { ok: true, body: sseBody([]) };
+      }),
+    );
+
+    for await (const _ of new GeminiProvider("test-key").stream({
+      model,
+      effort,
+      systemPrompt: "My system prompt",
+      messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+    })) {
+      /* drain */
+    }
+
+    expect(capturedBody.generationConfig.thinkingConfig).toEqual(expected);
+    // Native thinking control replaces the prompt-steering fallback.
+    expect(capturedBody.systemInstruction.parts[0].text).toBe("My system prompt");
   });
 
   it("steers with concise prompt when Gemini model lacks native effort", async () => {

@@ -139,6 +139,34 @@ describe("AnthropicProvider effort mapping", () => {
 
     const req = lastRequest();
     expect(req.output_config).toEqual({ effort: "high" });
+    // Claude 4.x thinks only when asked; display must not silently enable it.
+    expect(req.thinking).toBeUndefined();
+  });
+
+  it.each(["claude-opus-5-5", "claude-sonnet-5-5-20261001", "claude-haiku-5-5", "claude-mythos-preview"])(
+    "requests summarized thinking and native effort for always-thinking model %s",
+    async (model) => {
+      await drain(new AnthropicProvider("key"), {
+        model,
+        effort: "high",
+        messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+      });
+
+      const req = lastRequest();
+      expect(req.thinking).toEqual({ type: "adaptive", display: "summarized" });
+      expect(req.output_config).toEqual({ effort: "high" });
+      expect(req.system[0].text).toBe("system");
+    },
+  );
+
+  it("leaves Claude Haiku 4.5 without a thinking field (adaptive is a 400 there)", async () => {
+    await drain(new AnthropicProvider("key"), {
+      model: "claude-haiku-4-5-20251001",
+      effort: "high",
+      messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+    });
+
+    expect(lastRequest().thinking).toBeUndefined();
   });
 
   it("steers with concise prompt when model does not support native effort", async () => {
