@@ -35,7 +35,10 @@ describe("iterations budget behavior", () => {
     const conversation = new ConversationState();
     conversation.addUserMessage("inspect");
     for (const remaining of [1, 0]) {
-      expect((await run(provider, budget, undefined, conversation)).at(-1)).toEqual({ type: "turn_complete" });
+      // The second run starts with one shared step left, so its first step is its last:
+      // it stopped at the limit and reports it.
+      expect((await run(provider, budget, undefined, conversation)).at(-1))
+        .toEqual(remaining === 0 ? { type: "turn_complete", stepLimit: 2 } : { type: "turn_complete" });
       expect(budget.remaining).toBe(remaining);
       expect(provider.stream).toHaveBeenCalledTimes(2 - remaining);
       conversation.addInternalUserMessage("continue");

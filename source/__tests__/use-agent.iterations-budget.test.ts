@@ -164,11 +164,15 @@ describe("useAgent per-submission iteration budget", () => {
     try {
       expect(await ui.agent().submit("inspect")).toBe(true);
       await vi.waitFor(() => expect(ui.stream).toHaveBeenCalledTimes(2));
-      await vi.waitFor(() => expect(ui.agent().messages.some(message => message.isError && message.content.includes("maximum iterations"))).toBe(true));
+      // The continuation reuses the budget and ends on its last step, so it gets the notice
+      // and no further continuation is started on the exhausted budget.
+      await vi.waitFor(() => expect(ui.agent().messages.some(message => message.content.startsWith("Stopped at the 2-step limit."))).toBe(true));
+      await new Promise(resolve => setTimeout(resolve, 150));
       expect(ui.agent().iterationsBudget).toEqual({ remaining: 0, total: 2 });
       expect(ui.stream).toHaveBeenCalledTimes(2);
       expect(ui.agent().messages.filter(message => message.role === "user").length).toBeGreaterThan(1);
-      expect(boundary.allowances).toEqual([2, 1, 0]);
+      expect(ui.agent().messages.some(message => message.content.includes("maximum iterations"))).toBe(false);
+      expect(boundary.allowances).toEqual([2, 1]);
       expect(boundary.budgets.every(budget => budget === boundary.budgets[0])).toBe(true);
     } finally { ui.instance.unmount(); }
   });
@@ -179,7 +183,7 @@ describe("useAgent per-submission iteration budget", () => {
     try {
       const prompt = "Do Step 1 carefully, please";
       expect(await ui.agent().submit(prompt)).toBe(true);
-      await vi.waitFor(() => expect(ui.agent().messages.some(message => message.isError && message.content.includes("maximum iterations"))).toBe(true));
+      await vi.waitFor(() => expect(ui.agent().messages.some(message => message.content.startsWith("Stopped at the 2-step limit."))).toBe(true));
       const recorded = JSON.parse(JSON.stringify(ui.agent().conversation.getMessages()));
       const continuation = recorded.find((message: any) => message.sourceText?.startsWith("Do Step 1 only:"));
       expect(continuation.autoContinuation).toBe(true);
@@ -192,6 +196,30 @@ describe("useAgent per-submission iteration budget", () => {
       await copyCommand.execute("prompt", context);
       expect(writeClipboard).toHaveBeenCalledWith(process.stdout, prompt);
       expect((await copyCommand.execute("prompt 2", context) as any).text).toContain("only 1 user prompt");
+    } finally { ui.instance.unmount(); }
+  });
+
+  it("shows the step-limit notice once and does not continue the plan on an exhausted budget", async () => {
+    boundary.plan = { goal: "work", createdAt: new Date().toISOString(), currentStep: 0, steps: [{ id: 1, title: "Work", description: "work", status: "pending" }] };
+    const ui = await mount(false, 2);
+    let call = 0;
+    ui.stream.mockImplementation(async function* () {
+      call++;
+      if (call === 1) {
+        yield { type: "tool_call_start" as const, toolCallId: "c1", toolName: "noop" };
+        yield { type: "tool_call_delta" as const, toolCallId: "c1", argsJson: "{}" };
+      } else yield { type: "text_delta" as const, text: "summary" };
+    });
+    try {
+      expect(await ui.agent().submit("start")).toBe(true);
+      await vi.waitFor(() => expect(ui.agent().messages.some(message => message.content.startsWith("Stopped at the 2-step limit."))).toBe(true));
+      await new Promise(resolve => setTimeout(resolve, 150));
+      const contents = ui.agent().messages.map(message => message.content);
+      expect(contents.filter(content => content.includes("Stopped at the 2-step limit."))).toHaveLength(1);
+      expect(contents.some(content => content.startsWith("▸ Plan step"))).toBe(false);
+      expect(contents.some(content => content.includes("maximum iterations"))).toBe(false);
+      expect(ui.stream).toHaveBeenCalledTimes(2);
+      expect(boundary.allowances).toEqual([2]);
     } finally { ui.instance.unmount(); }
   });
 

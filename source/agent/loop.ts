@@ -915,8 +915,11 @@ export async function* runAgentLoop(
         return;
       }
       if (lateSteers.length > 0) continue;
-      // A first response can finish naturally even when it uses the only step.
-      const stoppedAtLimit = isLastStep && !canContinue && (iteration > 0 || initialToolCall !== undefined);
+      // A first response can finish naturally even when it uses the only step. That
+      // ambiguity exists only for a one-step budget: with a larger budget, a turn whose
+      // first step is its last (an automatic plan continuation, say) ran out of shared steps.
+      const stoppedAtLimit = isLastStep && !canContinue
+        && (iteration > 0 || initialToolCall !== undefined || iterationsBudget.total > 1);
       yield { type: "turn_complete", ...(stoppedAtLimit ? { stepLimit: iterationsBudget.total } : {}) };
       return;
     }

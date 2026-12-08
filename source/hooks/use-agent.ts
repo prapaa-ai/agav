@@ -1635,6 +1635,14 @@ export function useAgent(
                     return;
                   }
 
+                  // The turn stopped at the step limit. A continuation would reuse the spent
+                  // budget and fail at once, repeating the notice; replying "continue" starts
+                  // a fresh budget instead.
+                  if (stepLimit !== undefined) {
+                    setActivePlan(latestPlan);
+                    return;
+                  }
+
                   const next = pendingSteps[0]!;
                   // A step only leaves the pending list once the model marks it
                   // done or failed. If it never can — the user declined the tool
