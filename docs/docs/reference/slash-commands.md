@@ -6,7 +6,7 @@ order: 3
 
 # Slash Commands
 
-Type `/` in an interactive session to autocomplete commands. Run `/help` to see the commands loaded in the current session, or `/help <command>` for detailed usage. Skills and MCP servers can add commands at runtime, so they are not listed individually here.
+Type `/` in an interactive session to autocomplete commands. Commands with a fixed set of values or subcommands, such as `/effort`, `/permission` and `/plan`, list them once the name is followed by a space: Tab completes the highlighted one without running the command, and so does Enter after you type part of it or move the highlight. Run `/help` to see the commands loaded in the current session, or `/help <command>` for detailed usage. Skills and MCP servers can add commands at runtime, so they are not listed individually here.
 
 ## Dispatch while busy
 

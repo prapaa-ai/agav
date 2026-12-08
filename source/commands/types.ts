@@ -170,5 +170,11 @@ export interface SlashCommand {
    * must leave this unset so the user can still type them.
    */
   autoSubmit?: boolean
+  /**
+   * Fixed values the first argument accepts (levels, modes, subcommand names).
+   * The composer offers them for completion after `/name `; choosing one fills
+   * it in without running the command. Other text is left as typed.
+   */
+  argumentChoices?: readonly string[]
   execute(args: string, context: CommandContext): Promise<CommandResult>
 }
