@@ -187,7 +187,8 @@ export function sortJobsNewestFirst(summaries: JobSummary[]): JobSummary[] {
 
 const LOG_VIEW_BYTES = 64 * 1024;
 
-function logSection(label: string, tail: { text: string; truncated: boolean }): string {
+function logSection(label: string, tail: { text: string; truncated: boolean } | null): string {
+  if (!tail) return `── ${label} ──\n(log unavailable)`;
   const body = tail.text.trimEnd() || "(no output captured)";
   return `── ${label}${tail.truncated ? ` (last ${LOG_VIEW_BYTES / 1024} KB)` : ""} ──\n${body}`;
 }
@@ -210,8 +211,8 @@ export function createJobsAdapter(includeAbandoned = false): ResourceAdapter {
       const coordinator = await getSharedCoordinator();
       const [summary, stdout, stderr, origins] = await Promise.all([
         coordinator.poll(id),
-        coordinator.log(id, { maxBytes: LOG_VIEW_BYTES, stream: "stdout" }),
-        coordinator.log(id, { maxBytes: LOG_VIEW_BYTES, stream: "stderr" }),
+        coordinator.log(id, { maxBytes: LOG_VIEW_BYTES, stream: "stdout" }).catch(() => null),
+        coordinator.log(id, { maxBytes: LOG_VIEW_BYTES, stream: "stderr" }).catch(() => null),
         loadJobOrigins(),
       ]);
       const item = jobItem(summary, origins);
