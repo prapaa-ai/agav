@@ -10,6 +10,8 @@ const boundary = vi.hoisted(() => ({
   submit: vi.fn(),
   largePaste: undefined as ((text: string) => void) | undefined,
   busy: false,
+  contextWindow: undefined as number | undefined,
+  tokenCount: 0,
 }));
 
 vi.mock("../providers/registry.js", () => ({ createProvider: () => null }));
@@ -61,7 +63,11 @@ vi.mock("../hooks/use-agent.js", () => ({
     agentCommands: [],
     tokenUsage: { inputTokens: 0, outputTokens: 0 },
     pendingConfirmation: null,
-    conversation: { getMessages: () => [] },
+    conversation: {
+      getMessages: () => [],
+      getContextWindow: () => boundary.contextWindow,
+      get tokenCount() { return boundary.tokenCount; },
+    },
     submit: boundary.submit,
     cancel: vi.fn(),
   }),
@@ -106,7 +112,7 @@ async function mount() {
     await instance.waitUntilRenderFlush();
   };
   await settle();
-  return { instance, stdin, settle };
+  return { instance, stdin, chunks, settle };
 }
 
 describe("App attachment removal submission", () => {
@@ -114,6 +120,8 @@ describe("App attachment removal submission", () => {
     boundary.submit.mockReset().mockResolvedValue(true);
     boundary.largePaste = undefined;
     boundary.busy = false;
+    boundary.contextWindow = undefined;
+    boundary.tokenCount = 0;
   });
 
   it("excludes a removed attachment when Delete and Enter arrive in the same read", async () => {
@@ -127,7 +135,7 @@ describe("App attachment removal submission", () => {
       await ui.settle();
 
       // Move caret to position 0 (before tile #1).
-      for (let i = 0; i < 80; i++) {
+      for (let i = 0; i < 120; i++) {
         ui.stdin.emit("data", Buffer.from("\x1b[D"));
       }
       await ui.settle();
@@ -140,6 +148,24 @@ describe("App attachment removal submission", () => {
       expect(submittedText).toContain("#2");
       expect(submittedText).not.toContain("#1");
       expect(submittedBlocks).toEqual([{ type: "text", text: payload2 }]);
+    } finally {
+      ui.instance.unmount();
+    }
+  });
+
+  it("shows a short warning before send when a paste exceeds most of the remaining context", async () => {
+    boundary.contextWindow = 1000;
+    boundary.tokenCount = 200;
+    const ui = await mount();
+    try {
+      const largePayload = "word ".repeat(600);
+      boundary.largePaste!(largePayload);
+      await ui.settle();
+
+      const rendered = ui.chunks.join("");
+      expect(rendered).toContain("exceeds remaining context");
+      expect(rendered).toContain("~800 left");
+      expect(boundary.submit).not.toHaveBeenCalled();
     } finally {
       ui.instance.unmount();
     }

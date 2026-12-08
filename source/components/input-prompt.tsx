@@ -30,6 +30,8 @@ interface Props {
   onPaste?: (text: string, insertLabel: (label: string) => void) => void;
   /** Whether App is tracking a compact paste eligible for immediate-repeat expansion. */
   canExpandPaste?: boolean;
+  /** Short pre-send warning shown when an attachment uses most of the remaining context window. */
+  attachmentWarning?: string | null;
   onRemoveAttachment?: (id?: number) => void;
   onClearAttachments?: () => void;
   /** Replace externally owned text without reporting it as a user edit. */
@@ -307,7 +309,7 @@ function matchingHistoryEntries(history: string[], prefix: string): string[] {
 }
 
 /** Renders the interactive prompt with history, completion, and paste handling. */
-export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPaste, canExpandPaste = false, onRemoveAttachment, onClearAttachments, onRegisterInsert, onRegisterReplace, onRegisterRead, onRegisterExpand, onOpenAttachment, disabled, readOnly = false, ownsVoiceControls, suppressHistory = false, commands = [], keybindings, enhancedKeyboard = false, resumeUserMessages, agentLock, agentNames = [] }: Props) {
+export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPaste, canExpandPaste = false, attachmentWarning, onRemoveAttachment, onClearAttachments, onRegisterInsert, onRegisterReplace, onRegisterRead, onRegisterExpand, onOpenAttachment, disabled, readOnly = false, ownsVoiceControls, suppressHistory = false, commands = [], keybindings, enhancedKeyboard = false, resumeUserMessages, agentLock, agentNames = [] }: Props) {
   const { isRawModeSupported } = useStdin();
   const { stdout } = useStdout();
   const [, bumpCursor] = useState(0);
@@ -1355,6 +1357,9 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
       )}
       {canExpandPaste && (
         <Text dimColor>  paste again to expand</Text>
+      )}
+      {attachmentWarning && (
+        <Text color="yellow">  ⚠ {attachmentWarning}</Text>
       )}
       {isMultiline && (
         <Box marginTop={1}>
