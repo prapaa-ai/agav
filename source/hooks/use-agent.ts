@@ -7,6 +7,7 @@ import type { AgavConfig } from "../config/config.js";
 import { ConversationState, type SessionExportContext } from "../agent/conversation.js";
 import { runAgentLoop } from "../agent/loop.js";
 import { clampPermissionMode } from "../config/org-config.js";
+import { isAuthFailure, rejectedKeyHint } from "../config/startup.js";
 import { isInternalUserMessage } from "../agent/internal-prompts.js";
 import { createToolRegistry } from "../tools/registry-factory.js";
 import type { ToolRegistry } from "../tools/registry.js";
@@ -30,7 +31,7 @@ import {
 } from "../agent/planner.js";
 import { MCPAuthenticationRequiredError } from "../mcp/oauth.js";
 import { formatMCPAuthenticationWarning } from "../mcp/auth-status.js";
-import { MCPManager, isMCPServerConfig, redactMCPConfigSecrets } from "../mcp/manager.js";
+import { MCPManager, describeStartupFailure, isMCPServerConfig, redactMCPConfigSecrets } from "../mcp/manager.js";
 import type { MCPServerStatus } from "../mcp/manager.js";
 import { createPromptCommand } from "../mcp/prompt-command.js";
 import type { SlashCommand } from "../commands/types.js";
@@ -48,6 +49,10 @@ import { maybeRunBackgroundImprovement } from "../skills/improvement.js";
 import { drainSteers, queueSteer, queueSubagentSteer } from "../commands/steer.js";
 import { useSessionAttachment } from "./use-session-attachment.js";
 import type { PendingSessionApproval } from "../sessions/approvals.js";
+
+function stepLimitNotice(limit: number): string {
+  return `Stopped at the ${limit}-step limit. Reply "continue" to keep going, or raise maxIterations.`;
+}
 
 let messageId = 0;
 /** Generate incremental display ids so transient UI rows have stable React keys. */
@@ -147,6 +152,7 @@ interface UseAgentReturn {
   getMCPServerStatuses: () => MCPServerStatus[];
   logoutMCPServer: (name: string) => Promise<void>;
   authenticateMCPServer: (name: string) => Promise<void>;
+  reconnectMCPServer: (name: string) => Promise<number>;
   mcpPromptCommands: SlashCommand[];
   skillCommands: SlashCommand[];
   agentCommands: SlashCommand[];
@@ -347,11 +353,15 @@ export function useAgent(
       setThinkingText(record.thinkingText ?? "");
       currentIterationsBudgetRef.current = record.iterationsBudget ?? null;
       const transcript = JSON.stringify([record.generation, record.messages, record.transcriptHead, record.transcriptTailStart,
-        record.transcriptComplete, record.compacted, record.systemPrompt, record.tools]);
+        record.transcriptComplete, record.compacted, record.systemPrompt, record.tools, record.stepLimit]);
       if (attachedTranscriptRef.current !== transcript) {
         attachedTranscriptRef.current = transcript;
         conversationRef.current.setMessages(record.messages, record.compacted, { ...record, transcriptPrefix });
-        setMessages(messagesToDisplay(record.messages));
+        const display = messagesToDisplay(record.messages);
+        if (record.stepLimit !== undefined) {
+          display.push({ id: `step-limit-${record.generation}`, role: "system", content: stepLimitNotice(record.stepLimit) });
+        }
+        setMessages(display);
         setTranscriptRevision(revision => revision + 1);
       }
       if (record.tokenUsage) {
@@ -1564,8 +1574,15 @@ export function useAgent(
                 }));
                 break;
 
-              case "turn_complete":
+              case "turn_complete": {
                 abortController.signal.throwIfAborted();
+                const stepLimit = event.stepLimit;
+                if (stepLimit !== undefined) {
+                  setMessages((prev) => [
+                    ...prev,
+                    { id: nextId(), role: "system", content: stepLimitNotice(stepLimit) },
+                  ]);
+                }
                 setIsLoading(false);
                 finalizeTurnTimer();
                 setSubagentStates([]);
@@ -1619,6 +1636,14 @@ export function useAgent(
                     return;
                   }
 
+                  // The turn stopped at the step limit. A continuation would reuse the spent
+                  // budget and fail at once, repeating the notice; replying "continue" starts
+                  // a fresh budget instead.
+                  if (stepLimit !== undefined) {
+                    setActivePlan(latestPlan);
+                    return;
+                  }
+
                   const next = pendingSteps[0]!;
                   // A step only leaves the pending list once the model marks it
                   // done or failed. If it never can — the user declined the tool
@@ -1652,6 +1677,7 @@ export function useAgent(
                   setPlanContinueMsg({ text: `Do Step ${next.id} only: ${next.title}. Mark it in_progress, do the work, mark it done, then end your response silently — no commentary about stopping or pausing.`, epoch: requestEpoch });
                 }).catch(() => { });
                 break;
+              }
 
               case "steer_applied": {
                 const count = event.directives.length;
@@ -1679,12 +1705,15 @@ export function useAgent(
                 flushPartialText();
                 const errorMsg = event.error.message || "Unknown error";
                 setError(errorMsg);
+                // A rejected key: point at the setting to fix, never at the key itself.
+                const authHint = isAuthFailure(event.error) ? `\n${rejectedKeyHint(configRef.current)}` : "";
                 setMessages((prev) => [
                   ...prev,
                   {
                     id: nextId(),
                     role: "system",
-                    content: `Error: ${errorMsg}`,
+                    content: `Error: ${errorMsg}${authHint}`
+                      + (event.reason === "iterations_exhausted" ? `\n${stepLimitNotice(iterationsBudget.total)}` : ""),
                     isError: true,
                   },
                 ]);
@@ -1983,6 +2012,27 @@ export function useAgent(
       if (!server || typeof server !== "object" || !server.url) throw new Error(`MCP server "${name}" is not a configured remote server.`);
       await mcpManagerRef.current.authenticateServer(name, server);
       syncMcpState();
+    },
+    reconnectMCPServer: async (name: string) => {
+      const servers = configRef.current.mcpServers ?? {};
+      const configured = Object.entries(servers)
+        .filter(([, value]) => isMCPServerConfig(value))
+        .map(([key]) => key);
+      const server = servers[name];
+      if (!configured.includes(name) || !isMCPServerConfig(server)) {
+        throw new Error(`Unknown MCP server "${name}". Configured servers: ${configured.length ? configured.join(", ") : "none"}`);
+      }
+      try {
+        const tools = await mcpManagerRef.current.startServer(name, server);
+        const prefix = `MCP server ${name} failed to start: `;
+        setMcpStartupWarnings(previous => previous.filter(warning => !warning.startsWith(prefix)));
+        return tools.length;
+      } catch (error) {
+        if (error instanceof MCPAuthenticationRequiredError) throw error;
+        throw new Error(describeStartupFailure(error, server));
+      } finally {
+        syncMcpState();
+      }
     },
     mcpPromptCommands,
     skillCommands,
