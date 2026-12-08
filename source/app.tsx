@@ -24,6 +24,7 @@ import SubagentDisplay from "./components/subagent-display.js";
 import { makeAgentProgressTracker } from "./agent/subagent-progress.js";
 import type { SubagentProgress } from "./agent/subagent-types.js";
 import type { AgavConfig } from "./config/config.js";
+import { saveSessionDraft } from "./config/history.js";
 import { orgPolicyError, resolveResumePermissionMode } from "./config/startup.js";
 import type { LLMProvider } from "./providers/types.js";
 import { createProvider } from "./providers/registry.js";
@@ -89,6 +90,7 @@ interface Props {
   resumeSessionName?: string;
   resumeRuntime?: import("./config/history.js").SessionRecord["runtime"];
   resumePermissionMode?: AgavConfig["permissionMode"];
+  resumeDraft?: string;
   repoBranch?: string;
   /** Whether the terminal negotiated an enhanced keyboard protocol (Shift+Enter is legible). */
   enhancedKeyboard?: boolean;
@@ -128,9 +130,15 @@ function confirmationKey(confirmation: object): number {
 }
 
 /** Render the interactive terminal UI and coordinate command, tool, and subagent views. */
-export default function App({ config: initialConfig, keybindings, resumeMessages, resumeSessionId, resumeTokenUsage, resumeUsageAttribution, resumeCompacted, resumeExportContext, resumeSessionName, resumePermissionMode, resumeRuntime, repoBranch, enhancedKeyboard = false, showChangelogOnLaunch = false, startupWarning, shutdownRef, detachedSessionRef }: Props) {
+export default function App({ config: initialConfig, keybindings, resumeMessages, resumeSessionId, resumeTokenUsage, resumeUsageAttribution, resumeCompacted, resumeExportContext, resumeSessionName, resumePermissionMode, resumeDraft, resumeRuntime, repoBranch, enhancedKeyboard = false, showChangelogOnLaunch = false, startupWarning, shutdownRef, detachedSessionRef }: Props) {
 
   const [input, setInput] = useState("");
+  // Hand a restored draft to the composer after mount: a value the prompt did not
+  // emit is adopted with the caret at its end.
+  useEffect(() => { if (resumeDraft) setInput(resumeDraft); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const inputRef = useRef(input);
+  inputRef.current = input;
+  const hasSavedDraftRef = useRef(Boolean(resumeDraft?.trim()));
   const readPromptRef = useRef<(() => string) | null>(null);
   const insertLabelRef = useRef<((label: string) => void) | null>(null);
 
@@ -346,6 +354,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     conversation,
     toolRegistry,
     saveNow,
+    saveDraft,
     refreshDisplay,
     addTokenUsage,
     getUsageAttribution,
@@ -516,6 +525,12 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
   }, [voice.cancel]);
   // A session switch invalidates pending dictation; cleanup also runs on unmount.
   useEffect(() => () => { voicePendingSend.current = null; voice.cancel(); }, [sessionId, voice.cancel]);
+  useEffect(() => {
+    if (!input.trim() && hasSavedDraftRef.current) {
+      hasSavedDraftRef.current = false;
+      void saveDraft(null);
+    }
+  }, [input, saveDraft]);
   /**
    * Exit cleanly. Aborts any in-flight agent turn (streaming/tool call) and
    * stops the repeating prompt loop before tearing down Ink, so `/exit` works
@@ -525,23 +540,34 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     voice.cancel();
     updateQueue([]);
     shellAbortRef.current?.abort();
+    const draftToSave = readPromptRef.current?.() ?? inputRef.current;
+    if (draftToSave.trim()) hasSavedDraftRef.current = true;
+    const draftSave = saveDraft(draftToSave);
     // Explicit detach leaves the worker alone. Ordinary exit/interrupt requests a
     // generation-bound cancellation and waits for its durable publication before exit.
     const cancellation = detachedSessionRef?.current ? undefined : cancel();
     stopActiveLoop();
-    void Promise.resolve(cancellation).then(settleWorkflow).then(() => exitInk());
-  }, [cancel, exitInk, updateQueue, voice.cancel, settleWorkflow]);
+    void Promise.all([Promise.resolve(cancellation), draftSave]).then(settleWorkflow).then(() => exitInk());
+  }, [cancel, exitInk, updateQueue, voice.cancel, settleWorkflow, saveDraft]);
 
   React.useLayoutEffect(() => {
     if (shutdownRef) shutdownRef.current = async () => {
+      const draftToSave = readPromptRef.current?.() ?? inputRef.current;
+      if (draftToSave.trim()) hasSavedDraftRef.current = true;
+      await saveDraft(draftToSave);
       if (!detachedSessionRef?.current) await cancel();
       await settleWorkflow();
     };
-  }, [shutdownRef, detachedSessionRef, cancel, settleWorkflow]);
+  }, [shutdownRef, detachedSessionRef, cancel, settleWorkflow, saveDraft]);
 
   const detachCurrentSession = useCallback(async () => {
     const id = await detachSession();
     if (detachedSessionRef) detachedSessionRef.current = id;
+    const draftToSave = readPromptRef.current?.() ?? inputRef.current;
+    if (id) {
+      if (draftToSave.trim()) hasSavedDraftRef.current = true;
+      await saveSessionDraft(id, draftToSave).catch(() => {});
+    }
     return id;
   }, [detachSession, detachedSessionRef]);
 
@@ -1547,6 +1573,8 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
               refreshDisplay();
             },
             loadSession: (session) => {
+              const outgoingDraft = readPromptRef.current?.() ?? inputRef.current;
+              void saveDraft(outgoingDraft);
               updateQueue([]);
               setQueueBlocked(false);
               const permissionMode = resolveResumePermissionMode(
@@ -1559,8 +1587,16 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
               setPreview(null);
               loadSession({ ...session, permissionMode });
               setConfig((prev) => ({ ...prev, permissionMode }));
+              const restoredDraft = session.draft ?? "";
+              hasSavedDraftRef.current = Boolean(restoredDraft.trim());
+              updateAttachments([]);
+              lastPasteRef.current = null;
+              setInput(restoredDraft);
+              replaceVoicePromptRef.current?.(restoredDraft);
             },
             activateSession: (...args) => {
+              const outgoingDraft = readPromptRef.current?.() ?? inputRef.current;
+              void saveDraft(outgoingDraft);
               updateQueue([]);
               setQueueBlocked(false);
               setFeedback([]);
