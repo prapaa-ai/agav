@@ -79,6 +79,8 @@ export interface CommandContext {
   /** The inspected subagent captured for this command invocation. */
   steerTargetId?: string
   getMCPAuthenticationRequired?: () => string[]
+  /** Every configured MCP server with its state, from what startup already found out. */
+  getMCPServerStatuses?: () => import("../mcp/manager.js").MCPServerStatus[]
   logoutMCPServer?: (name: string) => Promise<void>
   authenticateMCPServer?: (name: string) => Promise<void>
   getDebugState: () => DebugState
@@ -168,5 +170,11 @@ export interface SlashCommand {
    * must leave this unset so the user can still type them.
    */
   autoSubmit?: boolean
+  /**
+   * Fixed values the first argument accepts (levels, modes, subcommand names).
+   * The composer offers them for completion after `/name `; choosing one fills
+   * it in without running the command. Other text is left as typed.
+   */
+  argumentChoices?: readonly string[]
   execute(args: string, context: CommandContext): Promise<CommandResult>
 }

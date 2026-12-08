@@ -5,7 +5,59 @@ vi.mock("node:child_process", () => ({
 }));
 
 import { execFile } from "node:child_process";
-import { formatGitPrompt, getGitContext } from "../utils/git.js";
+import { formatGitPrompt, getCurrentBranchLabel, getGitContext } from "../utils/git.js";
+
+/** Route each git invocation (keyed by its args) to a canned result. */
+function mockGit(replies: Record<string, { err?: boolean; out?: string }>) {
+  vi.mocked(execFile).mockImplementation((...args: any[]) => {
+    const cb = args[args.length - 1];
+    const reply = replies[(args[1] as string[]).join(" ")] ?? { err: true };
+    cb(reply.err ? new Error("git failed") : null, reply.out ?? "", "");
+    return undefined as any;
+  });
+}
+
+describe("getCurrentBranchLabel", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("returns the branch name on a normal checkout", async () => {
+    mockGit({ "rev-parse --abbrev-ref HEAD": { out: "feat/footer\n" } });
+    await expect(getCurrentBranchLabel()).resolves.toBe("feat/footer");
+  });
+
+  it("returns the short commit hash when HEAD is detached", async () => {
+    mockGit({
+      "rev-parse --abbrev-ref HEAD": { out: "HEAD\n" },
+      "rev-parse --short HEAD": { out: "a1b2c3d\n" },
+    });
+    await expect(getCurrentBranchLabel()).resolves.toBe("a1b2c3d");
+  });
+
+  it("returns null when detached and the short hash cannot be read", async () => {
+    mockGit({
+      "rev-parse --abbrev-ref HEAD": { out: "HEAD" },
+      "rev-parse --short HEAD": { err: true },
+    });
+    await expect(getCurrentBranchLabel()).resolves.toBeNull();
+  });
+
+  it("returns the branch of a repository with no commits yet", async () => {
+    mockGit({ "symbolic-ref --short -q HEAD": { out: "main\n" } });
+    await expect(getCurrentBranchLabel()).resolves.toBe("main");
+  });
+
+  it("returns null outside a git repository", async () => {
+    mockGit({});
+    await expect(getCurrentBranchLabel()).resolves.toBeNull();
+  });
+
+  it("returns null when git reports an empty branch name", async () => {
+    mockGit({ "rev-parse --abbrev-ref HEAD": { out: "\n" } });
+    await expect(getCurrentBranchLabel()).resolves.toBeNull();
+  });
+});
 
 describe("utils/git", () => {
   beforeEach(() => {

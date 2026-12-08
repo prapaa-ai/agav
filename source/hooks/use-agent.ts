@@ -10,7 +10,7 @@ import { clampPermissionMode } from "../config/org-config.js";
 import { isInternalUserMessage } from "../agent/internal-prompts.js";
 import { createToolRegistry } from "../tools/registry-factory.js";
 import type { ToolRegistry } from "../tools/registry.js";
-import { saveSession, type SessionRecord } from "../config/history.js";
+import { saveSession, saveSessionDraft, type SessionRecord } from "../config/history.js";
 import { saveSessionState } from "../config/session-state.js";
 import { reserveAttachmentIds } from "../utils/attachments.js";
 import { clearAttachmentRegistry } from "../utils/attachment-registry.js";
@@ -30,7 +30,8 @@ import {
 } from "../agent/planner.js";
 import { MCPAuthenticationRequiredError } from "../mcp/oauth.js";
 import { formatMCPAuthenticationWarning } from "../mcp/auth-status.js";
-import { MCPManager } from "../mcp/manager.js";
+import { MCPManager, isMCPServerConfig, redactMCPConfigSecrets } from "../mcp/manager.js";
+import type { MCPServerStatus } from "../mcp/manager.js";
 import { createPromptCommand } from "../mcp/prompt-command.js";
 import type { SlashCommand } from "../commands/types.js";
 import { loadPlugins } from "../plugins/loader.js";
@@ -38,6 +39,7 @@ import { createSubagentTool } from "../tools/subagent.js";
 import { ConfirmationQueue } from "../agent/confirmation-queue.js";
 import type { SubagentProgress } from "../agent/subagent-types.js";
 import { expandFileMentions } from "../utils/file-mentions.js";
+import { outputTokensPerSecond } from "../utils/output-speed.js";
 import { loadSkills, getCachedSkills } from "../skills/loader.js";
 import { createSkillTool } from "../skills/tool.js";
 import { makeAgentProgressTracker } from "../agent/subagent-progress.js";
@@ -142,6 +144,7 @@ interface UseAgentReturn {
   loadedPlugins: string[];
   mcpServers: string[];
   getMCPAuthenticationRequired: () => string[];
+  getMCPServerStatuses: () => MCPServerStatus[];
   logoutMCPServer: (name: string) => Promise<void>;
   authenticateMCPServer: (name: string) => Promise<void>;
   mcpPromptCommands: SlashCommand[];
@@ -181,6 +184,7 @@ interface UseAgentReturn {
   conversation: ConversationState;
   toolRegistry: ToolRegistry;
   saveNow: (extraUsage?: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number }) => void;
+  saveDraft: (draft: string | null) => Promise<void>;
   refreshDisplay: () => void;
   addTokenUsage: (usage: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number }) => void;
   /** `/usage`: estimated cumulative input by component for this session, if any request was attributed. */
@@ -198,6 +202,7 @@ interface UseAgentReturn {
   transcriptRevision: number;
   turnStartTime: number | null;
   lastTurnDurationMs: number | null;
+  outputTokensPerSecond: number | null;
   iterationsBudget?: { remaining: number; total: number };
 }
 
@@ -223,6 +228,7 @@ export function useAgent(
   const [turnStartTime, setTurnStartTime] = useState<number | null>(null);
   const turnStartTimeRef = useRef<number | null>(null);
   const [lastTurnDurationMs, setLastTurnDurationMs] = useState<number | null>(null);
+  const [outputSpeed, setOutputSpeed] = useState<number | null>(null);
   /** Set turn start time in both state (for UI) and ref (for synchronous reads). */
   const updateTurnStart = useCallback((ts: number | null) => {
     turnStartTimeRef.current = ts;
@@ -402,6 +408,7 @@ export function useAgent(
   const abortRef = useRef<AbortController | null>(null);
 
   const isPausedRef = useRef(false);
+  const pausedDuringResponseRef = useRef(false);
   const pausePromiseRef = useRef<{ promise: Promise<void>; resolve: () => void } | null>(null);
   const [isGenerationPaused, setIsGenerationPaused] = useState(false);
 
@@ -414,6 +421,7 @@ export function useAgent(
       pausePromiseRef.current = null;
     } else {
       isPausedRef.current = true;
+      pausedDuringResponseRef.current = true;
       setIsGenerationPaused(true);
       let r!: () => void;
       const p = new Promise<void>((resolve) => { r = resolve; });
@@ -576,18 +584,15 @@ export function useAgent(
       if (config.mcpServers) {
         await Promise.all(Object.entries(config.mcpServers).map(async ([name, serverConfig]) => {
           // Skip non-server entries: schema metadata keys (description, eg, etc.)
-          // and malformed values. A valid server config must have either `command`
-          // (stdio) or `url` (remote) — anything else is not a real server entry.
-          if (typeof serverConfig !== "object" || serverConfig === null
-            || !("command" in serverConfig || "url" in serverConfig)) {
-            return;
-          }
+          // and malformed values.
+          if (!isMCPServerConfig(serverConfig)) return;
           try {
             await mcpManagerRef.current.startServer(name, serverConfig);
             syncMcpState();
           } catch (err) {
             if (err instanceof MCPAuthenticationRequiredError) return;
-            const warning = `MCP server ${name} failed to start: ${err instanceof Error ? err.message : String(err)}`;
+            // Same redaction as `/mcp`, so no configured secret reaches the startup notice.
+            const warning = `MCP server ${name} failed to start: ${redactMCPConfigSecrets(err instanceof Error ? err.message : String(err), serverConfig)}`;
             setMcpStartupWarnings(previous => previous.includes(warning) ? previous : [...previous, warning]);
           }
         }));
@@ -876,6 +881,12 @@ export function useAgent(
   }, [config.model, config.provider, attachment.attached]);
   saveNowRef.current = saveNow;
 
+  const saveDraft = useCallback(async (draft: string | null) => {
+    const id = sessionIdRef.current;
+    if (!id) return;
+    await saveSessionDraft(id, draft).catch(() => {});
+  }, []);
+
   // A choice made while the worker was live becomes durable only after it
   // releases policy ownership. Persist metadata, never this UI's transcript.
   useEffect(() => {
@@ -1061,6 +1072,7 @@ export function useAgent(
       setIsLoading(true);
       updateTurnStart(Date.now());
       setLastTurnDurationMs(null);
+      setOutputSpeed(null);
       setStreamingText("");
       setToolCalls([]);
 
@@ -1081,11 +1093,24 @@ export function useAgent(
       (async () => {
         let currentText = "";
         let currentThinking = "";
+        // Output speed of a single model response: it opens on the first
+        // streamed token and closes when that response completes, so tool
+        // execution and approval waits never count toward the rate.
+        let responseFirstTokenAt: number | null = null;
+        let responseOutputTokens = 0;
+        const resetSpeedWindow = () => {
+          responseFirstTokenAt = null;
+          responseOutputTokens = 0;
+          pausedDuringResponseRef.current = false;
+        };
+        resetSpeedWindow();
         let workerLaunch = false;
         const flushPartialText = (suffix = "") => {
           const partialText = currentText;
           currentText = "";
           currentThinking = "";
+          // A partial response has no end to measure to.
+          resetSpeedWindow();
           setStreamingText("");
           setThinkingText("");
           setToolCalls([]);
@@ -1396,11 +1421,13 @@ export function useAgent(
             if (requestEpoch !== requestEpochRef.current) throw new Error("Stale request");
             switch (event.type) {
               case "thinking":
+                responseFirstTokenAt ??= Date.now();
                 currentThinking += event.text;
                 setThinkingText(currentThinking);
                 break;
 
               case "streaming_text":
+                responseFirstTokenAt ??= Date.now();
                 currentText += event.text;
                 setStreamingText(currentText);
                 break;
@@ -1417,6 +1444,7 @@ export function useAgent(
                 break;
 
               case "tool_call_start":
+                responseFirstTokenAt ??= Date.now();
                 setToolCalls((prev) => [
                   ...prev,
                   {
@@ -1425,6 +1453,7 @@ export function useAgent(
                     input: {},
                     argsJson: "",
                     status: "running",
+                    startedAt: Date.now(),
                   },
                 ]);
                 break;
@@ -1499,6 +1528,12 @@ export function useAgent(
 
               case "assistant_message_complete": {
                 const completedText = event.text;
+                // The response this rate describes has ended. Measuring here,
+                // not at turn end, keeps the speed a property of the model.
+                if (responseFirstTokenAt !== null && !pausedDuringResponseRef.current) {
+                  setOutputSpeed(outputTokensPerSecond(responseOutputTokens, Date.now() - responseFirstTokenAt));
+                }
+                resetSpeedWindow();
                 if (completedText) {
                   setMessages((prev) => [
                     ...prev,
@@ -1518,6 +1553,9 @@ export function useAgent(
               }
 
               case "usage":
+                // Only usage reported while a response was streaming belongs to
+                // its rate; summarize/compaction usage has no streamed window.
+                if (responseFirstTokenAt !== null) responseOutputTokens += event.outputTokens;
                 setTokenUsage((prev) => ({
                   inputTokens: prev.inputTokens + event.inputTokens,
                   outputTokens: prev.outputTokens + event.outputTokens,
@@ -1629,6 +1667,7 @@ export function useAgent(
               }
 
               case "retry":
+                resetSpeedWindow();
                 setMessages((prev) => [...prev, {
                   id: nextId(), role: "system", content: event.message,
                 }]);
@@ -1930,6 +1969,9 @@ export function useAgent(
     loadedPlugins,
     mcpServers,
     getMCPAuthenticationRequired: () => mcpManagerRef.current.getAuthenticationRequired(),
+    getMCPServerStatuses: () => Object.entries(configRef.current.mcpServers ?? {})
+      .filter(([, serverConfig]) => isMCPServerConfig(serverConfig))
+      .map(([name]) => mcpManagerRef.current.getServerStatus(name)),
     logoutMCPServer: async (name: string) => {
       const server = Object.hasOwn(configRef.current.mcpServers ?? {}, name) ? configRef.current.mcpServers![name] : undefined;
       if (!server || typeof server !== "object" || !server.url) throw new Error(`MCP server "${name}" is not a configured remote server.`);
@@ -1986,6 +2028,7 @@ export function useAgent(
     conversation: conversationRef.current,
     toolRegistry: toolRegistryRef.current,
     saveNow,
+    saveDraft,
     refreshDisplay,
     addTokenUsage,
     getUsageAttribution,
@@ -1998,6 +2041,7 @@ export function useAgent(
     transcriptRevision,
     turnStartTime,
     lastTurnDurationMs,
+    outputTokensPerSecond: outputSpeed,
     iterationsBudget: currentIterationsBudgetRef.current ?? undefined,
   };
 }

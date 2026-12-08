@@ -96,6 +96,8 @@ export function ResourceManager({ adapter, onExit, actions = [], onBusyChange, h
   /** Rows a footer line wraps to at the terminal width (the layout budgets one). */
   const wrappedRows = (text: string) => Math.max(1, wrapText(text, columns, "wrap").split("\n").length);
   const listHintExtraRows = wrappedRows(listHints(undefined, true).join(" | ")) - 1;
+  /** Leading part of `text` that fits `width` terminal cells, cut between graphemes. */
+  const firstRow = (text: string, width: number) => wrapText(text, width, "hard").split("\n", 1)[0]!;
   const pageSize = Math.max(1, Math.floor((availableRows - 8 - listHintExtraRows) / 2));
   const { selected, page, pages } = resourcePage(index, filtered.length, pageSize);
   const item = filtered[selected];
@@ -315,6 +317,8 @@ export function ResourceManager({ adapter, onExit, actions = [], onBusyChange, h
     else if (key.downArrow) setIndex(Math.min(Math.max(0, filtered.length - 1), selected + 1));
     else if (key.leftArrow) setIndex(Math.max(0, (page - 1) * pageSize));
     else if (key.rightArrow) setIndex(Math.min(Math.max(0, filtered.length - 1), (page + 1) * pageSize));
+    else if (key.home) setIndex(0);
+    else if (key.end) setIndex(Math.max(0, filtered.length - 1));
     else if (key.return || input === "i") inspect();
     else if (input === "r") void run(reload);
     else if (input === "t" && canToggle) void run(async () => {
@@ -362,7 +366,7 @@ export function ResourceManager({ adapter, onExit, actions = [], onBusyChange, h
         {view === "list" && (filtered.length ? filtered.slice(page * pageSize, (page + 1) * pageSize).map((entry, i) => <Box key={entry.id} flexDirection="column" alignItems="flex-start"
           onMouseMove={busy || searching ? undefined : pointerSelect(() => { if (!busyRef.current) setIndex(page * pageSize + i); })}>
           <Text onClick={busy || searching ? undefined : () => { if (!busyRef.current) setIndex(page * pageSize + i); }} color={page * pageSize + i === selected ? "cyan" : undefined} inverse={page * pageSize + i === selected}>{page * pageSize + i === selected ? "→ " : "  "}{entry.title}{entry.enabled === undefined ? "" : entry.enabled ? " [enabled]" : " [disabled]"}</Text>
-          <Text dimColor>  {entry.description.replace(/\s+/g, " ").slice(0, Math.max(20, columns - 6))}</Text>
+          <Text dimColor>  {firstRow(entry.description.replace(/\s+/g, " "), Math.max(20, columns - 6))}</Text>
         </Box>) : <Text dimColor>{emptyText}</Text>)}
         {view === "detail" && <Text>{detail?.detail}</Text>}
         {view === "delete" && <Text color="yellow">{pendingConfirm?.label}{detail ? ` "${detail.title}"` : ""}? {pendingConfirm?.text} y: Confirm · n/ESC: Cancel</Text>}

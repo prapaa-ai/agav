@@ -1,4 +1,6 @@
 import React from "react";
+import { homedir } from "node:os";
+import { basename, sep } from "node:path";
 import type { Plan } from "../agent/planner.js";
 import { Box, Text } from "../ink/index.js";
 import { renderMarkdown } from "./markdown-text.js";
@@ -34,6 +36,8 @@ export interface DisplayMessage {
    * directory, which terminalRelativePaths() would otherwise rewrite to ".".
    */
   skipPathFormatting?: boolean;
+  /** Banner only: project directory captured at launch. */
+  projectDir?: string;
 }
 
 interface Props {
@@ -144,8 +148,8 @@ const UserMessage = React.memo(function UserMessage({ message, columns, onOpenRe
 /** How many of the most recent tool results the tool detail panel shows. */
 export const TOOL_DETAIL_RECENT_COUNT = 5;
 
-/** Renders a diff. The transcript caps it to a preview; the detail panel passes no cap. */
-export const DiffView = React.memo(function DiffView({ diffLines, maxLines = 40, expandKey }: { diffLines: DiffLine[]; maxLines?: number; expandKey?: string }) {
+/** Renders a diff with a capped preview in the transcript and a full view in the detail panel. */
+export const DiffView = React.memo(function DiffView({ diffLines, maxLines = 40, expandKey, moreLabel = "more lines" }: { diffLines: DiffLine[]; maxLines?: number; expandKey?: string; moreLabel?: string }) {
   const theme = getTheme();
   const truncated = diffLines.length > maxLines;
   const visible = truncated ? diffLines.slice(0, maxLines) : diffLines;
@@ -190,7 +194,7 @@ export const DiffView = React.memo(function DiffView({ diffLines, maxLines = 40,
         );
       })}
       {truncated && (
-        <Text dimColor>{"     ... "}{diffLines.length - maxLines} more lines{expandKey ? ` · ${expandKey} to view all` : ""}</Text>
+        <Text dimColor>{"     ... "}{diffLines.length - maxLines} {moreLabel}{expandKey ? ` · ${expandKey} to view all` : ""}</Text>
       )}
     </Box>
   );
@@ -235,12 +239,18 @@ const ToolResultLine = React.memo(function ToolResultLine({ message, diffExpandK
   }
 
   if (message.diffLines && message.diffLines.length > 0) {
+    const theme = getTheme();
+    // Counted over the whole diff; DiffView only previews the first lines.
+    const added = message.diffLines.filter((line) => line.type === "add").length;
+    const removed = message.diffLines.filter((line) => line.type === "remove").length;
     return (
       <Box flexDirection="column">
         <Text>
           <Text dimColor>{"  └─ "}</Text>
           <Text bold color="yellow">{label}</Text>
           {mcpServer ? <Text dimColor>{` (MCP: ${mcpServer})`}</Text> : null}
+          {added > 0 ? <>{" "}<Text backgroundColor={theme.diffAddBg} color={theme.diffAddFg}>+{added}</Text></> : null}
+          {removed > 0 ? <>{" "}<Text backgroundColor={theme.diffRemoveBg} color={theme.diffRemoveFg}>−{removed}</Text></> : null}
           {summary ? <Text dimColor> {summary}</Text> : null}
           <Text dimColor> {displayContent}</Text>
         </Text>
@@ -279,6 +289,39 @@ const ToolResultLine = React.memo(function ToolResultLine({ message, diffExpandK
   );
 });
 
+/** Shortest shortened path worth showing: `…` plus a few characters. */
+const MIN_BANNER_PATH = 8;
+
+/**
+ * Banner context line: `provider/model · ~/project`. The home directory is
+ * shown as `~`, and the path is shortened from the left with `…` so the line
+ * fits `width` columns. With little room the path falls back to the folder
+ * name, or is dropped; a model wider than `width` is cut with `…`.
+ */
+export function formatBannerContext(model: string, projectDir: string | undefined, width: number, home = homedir()): string {
+  if (visualLen(model) > width) {
+    let chars = Array.from(model);
+    while (chars.length && visualLen(chars.join("")) > width - 1) chars = chars.slice(0, -1);
+    return chars.join("") + "…";
+  }
+  if (!projectDir) return model;
+  let path = projectDir;
+  if (home && (path === home || path.startsWith(home + sep))) path = "~" + path.slice(home.length);
+  const room = width - visualLen(model) - 3;
+  if (visualLen(path) > room) {
+    if (room < MIN_BANNER_PATH) {
+      const folder = basename(projectDir);
+      if (!folder || visualLen(folder) > room) return model;
+      path = folder;
+    } else {
+      let chars = Array.from(path);
+      while (chars.length && visualLen(chars.join("")) > room - 1) chars = chars.slice(1);
+      path = "…" + chars.join("");
+    }
+  }
+  return `${model} · ${path}`;
+}
+
 /** Renders the appropriate terminal bubble for a message role. */
 const MessageBubble = React.memo(function MessageBubble({ message, prevMessage, toolDetailKey, diffExpandKey, columns, onOpenRef }: { message: DisplayMessage; prevMessage?: DisplayMessage; toolDetailKey: string; diffExpandKey?: string; columns: number; onOpenRef?: (ref: OpenRef) => void }) {
   if (message.role === "banner") {
@@ -302,6 +345,8 @@ const MessageBubble = React.memo(function MessageBubble({ message, prevMessage, 
     ];
     // Keep layout coupled to the artwork, including when previewing another logo.
     const logoWidth = Math.max(...logo.map(visualLen));
+    // Row layout: 3 padding + logo + 2 gap; column layout uses the full width.
+    const textWidth = columns >= 48 ? columns - 5 - logoWidth : columns;
     return (
       <Box flexDirection={columns >= 48 ? "row" : "column"} marginTop={1} marginBottom={1} paddingLeft={columns >= 48 ? 3 : 0}>
         <Box flexDirection="column" flexShrink={0} width={logoWidth}>
@@ -310,6 +355,7 @@ const MessageBubble = React.memo(function MessageBubble({ message, prevMessage, 
         <Box flexDirection="column" justifyContent="center" marginLeft={columns >= 48 ? 2 : 0}>
           <Text><Text bold>Agav</Text><Text dimColor>{` v${VERSION}`}</Text></Text>
           <Text color="#0891B2">Stay in the Shell.</Text>
+          {message.content ? <Text dimColor>{formatBannerContext(message.content, message.projectDir, textWidth)}</Text> : null}
         </Box>
       </Box>
     );
@@ -342,7 +388,7 @@ const MessageBubble = React.memo(function MessageBubble({ message, prevMessage, 
     const displayContent = terminalRelativePaths(message.content);
     return (
       <Box flexDirection="column" marginBottom={1}>
-        {hadTools ? <Text dimColor>  ({toolDetailKey} to expand tools)</Text> : null}
+        {hadTools && toolDetailKey ? <Text dimColor>  ({toolDetailKey} to expand tools)</Text> : null}
         <ClickableMarkdown
           rawText={displayContent}
           styledText={renderMarkdown(displayContent)}
