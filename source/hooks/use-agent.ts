@@ -1682,7 +1682,7 @@ export function useAgent(
                 const errorMsg = event.error.message || "Unknown error";
                 setError(errorMsg);
                 // A rejected key: point at the setting to fix, never at the key itself.
-                const authHint = isAuthFailure(event.error) ? `\n${rejectedKeyHint(configRef.current.provider)}` : "";
+                const authHint = isAuthFailure(event.error) ? `\n${rejectedKeyHint(configRef.current)}` : "";
                 setMessages((prev) => [
                   ...prev,
                   {

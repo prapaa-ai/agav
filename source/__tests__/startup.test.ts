@@ -792,9 +792,22 @@ describe("rejected API key hint", () => {
     expect(isAuthFailure(new Error("context has 401 tokens"))).toBe(false);
   });
 
+  it("treats Google's 400 bad-key errors as auth failures but not other 400s", () => {
+    expect(isAuthFailure(new Error('Gemini API error 400: {"error":{"status":"INVALID_ARGUMENT","details":[{"reason":"API_KEY_INVALID"}]}}'))).toBe(true);
+    expect(isAuthFailure(new Error('Vertex AI authentication failed (400): {"error":"invalid_grant"}'))).toBe(true);
+    expect(isAuthFailure(new Error("Gemini API error 400: Request contains an invalid argument."))).toBe(false);
+  });
+
   it("names the active provider's env var and config key", () => {
-    expect(rejectedKeyHint("anthropic")).toBe("Check ANTHROPIC_API_KEY or anthropicApiKey in config, or run /model to switch provider");
-    expect(rejectedKeyHint("openai")).toBe("Check OPENAI_API_KEY or openaiApiKey in config, or run /model to switch provider");
-    expect(rejectedKeyHint("vertex-ai")).toBe("Check VERTEX_AI_CREDENTIALS_PATH or vertexAICredentialsPath in config, or run /model to switch provider");
+    expect(rejectedKeyHint({ provider: "anthropic" })).toBe("Check ANTHROPIC_API_KEY or anthropicApiKey in config, or run /model to switch provider");
+    expect(rejectedKeyHint({ provider: "openai" })).toBe("Check OPENAI_API_KEY or openaiApiKey in config, or run /model to switch provider");
+    expect(rejectedKeyHint({ provider: "vertex-ai" })).toBe("Check VERTEX_AI_CREDENTIALS_PATH or vertexAICredentialsPath in config, or run /model to switch provider");
+  });
+
+  it("suggests re-enrolling instead of a personal key when the org gateway authenticates", () => {
+    const hint = rejectedKeyHint({ provider: "openai", openaiGatewayAuth: true });
+    expect(hint).toContain("/login");
+    expect(hint).not.toContain("OPENAI_API_KEY");
+    expect(hint).not.toContain("/model");
   });
 });
