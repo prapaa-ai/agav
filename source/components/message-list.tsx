@@ -237,12 +237,18 @@ const ToolResultLine = React.memo(function ToolResultLine({ message }: { message
   }
 
   if (message.diffLines && message.diffLines.length > 0) {
+    const theme = getTheme();
+    // Counted over the whole diff; DiffView only previews the first lines.
+    const added = message.diffLines.filter((line) => line.type === "add").length;
+    const removed = message.diffLines.filter((line) => line.type === "remove").length;
     return (
       <Box flexDirection="column">
         <Text>
           <Text dimColor>{"  └─ "}</Text>
           <Text bold color="yellow">{label}</Text>
           {mcpServer ? <Text dimColor>{` (MCP: ${mcpServer})`}</Text> : null}
+          {added > 0 ? <>{" "}<Text backgroundColor={theme.diffAddBg} color={theme.diffAddFg}>+{added}</Text></> : null}
+          {removed > 0 ? <>{" "}<Text backgroundColor={theme.diffRemoveBg} color={theme.diffRemoveFg}>−{removed}</Text></> : null}
           {summary ? <Text dimColor> {summary}</Text> : null}
           <Text dimColor> {displayContent}</Text>
         </Text>
