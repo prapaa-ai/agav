@@ -7,6 +7,7 @@ import type { AgavConfig } from "../config/config.js";
 import { ConversationState, type SessionExportContext } from "../agent/conversation.js";
 import { runAgentLoop } from "../agent/loop.js";
 import { clampPermissionMode } from "../config/org-config.js";
+import { isAuthFailure, rejectedKeyHint } from "../config/startup.js";
 import { isInternalUserMessage } from "../agent/internal-prompts.js";
 import { createToolRegistry } from "../tools/registry-factory.js";
 import type { ToolRegistry } from "../tools/registry.js";
@@ -30,7 +31,7 @@ import {
 } from "../agent/planner.js";
 import { MCPAuthenticationRequiredError } from "../mcp/oauth.js";
 import { formatMCPAuthenticationWarning } from "../mcp/auth-status.js";
-import { MCPManager, isMCPServerConfig } from "../mcp/manager.js";
+import { MCPManager, isMCPServerConfig, redactMCPConfigSecrets } from "../mcp/manager.js";
 import type { MCPServerStatus } from "../mcp/manager.js";
 import { createPromptCommand } from "../mcp/prompt-command.js";
 import type { SlashCommand } from "../commands/types.js";
@@ -592,7 +593,8 @@ export function useAgent(
             syncMcpState();
           } catch (err) {
             if (err instanceof MCPAuthenticationRequiredError) return;
-            const warning = `MCP server ${name} failed to start: ${err instanceof Error ? err.message : String(err)}`;
+            // Same redaction as `/mcp`, so no configured secret reaches the startup notice.
+            const warning = `MCP server ${name} failed to start: ${redactMCPConfigSecrets(err instanceof Error ? err.message : String(err), serverConfig)}`;
             setMcpStartupWarnings(previous => previous.includes(warning) ? previous : [...previous, warning]);
           }
         }));
@@ -1067,7 +1069,7 @@ export function useAgent(
         ...(followUpMessages ?? []),
       ]);
 
-      turnConversation.addUserMessage(submittedText, submittedBlocks, visibleText, trimmed, invocationReason);
+      turnConversation.addUserMessage(submittedText, submittedBlocks, visibleText, trimmed, invocationReason, isAutoContinuation);
 
       setIsLoading(true);
       updateTurnStart(Date.now());
@@ -1679,12 +1681,14 @@ export function useAgent(
                 flushPartialText();
                 const errorMsg = event.error.message || "Unknown error";
                 setError(errorMsg);
+                // A rejected key: point at the setting to fix, never at the key itself.
+                const authHint = isAuthFailure(event.error) ? `\n${rejectedKeyHint(configRef.current)}` : "";
                 setMessages((prev) => [
                   ...prev,
                   {
                     id: nextId(),
                     role: "system",
-                    content: `Error: ${errorMsg}`,
+                    content: `Error: ${errorMsg}${authHint}`,
                     isError: true,
                   },
                 ]);

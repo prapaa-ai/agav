@@ -71,7 +71,11 @@ describe("MCP server status", () => {
     manager.stopAll();
     release();
     await starting.catch(() => {});
-    expect(manager.getServerStatus("pending")).toEqual({ name: "pending", state: "failed", error: "not connected" });
+    expect(manager.getServerStatus("pending")).toEqual({ name: "pending", state: "not-started" });
+  });
+
+  it("reports a configured server that startup has not reached as not started, not failed", () => {
+    expect(new MCPManager().getServerStatus("later")).toEqual({ name: "later", state: "not-started" });
   });
 });
 
@@ -85,6 +89,28 @@ describe("describeStartupFailure", () => {
     });
     for (const secret of ["hunter22", "abc12345", "sk-live-9999", "envsecret1"]) expect(text).not.toContain(secret);
     expect(text).toContain("failed: 401");
+  });
+
+  it("never shows a credential passed in args", () => {
+    const cases: Array<{ args: string[]; secrets: string[] }> = [
+      // A connection string with a URL-encoded password, in both the encoded and decoded form.
+      { args: ["-y", "@modelcontextprotocol/server-postgres", "postgresql://admin:s3cr%40t@db.internal/app"], secrets: ["s3cr%40t", "s3cr@t"] },
+      { args: ["--api-key", "sk-live-abc!def123"], secrets: ["sk-live-abc!def123"] },
+      { args: ["--access-token=sk-abcdefgh12345"], secrets: ["sk-abcdefgh12345"] },
+      { args: ["run", "-e", "GITHUB_TOKEN=ghp_examplevalue", "image"], secrets: ["ghp_examplevalue"] },
+      { args: ["serve", "https://mcp.example/sse?apikey=querysecret9"], secrets: ["querysecret9"] },
+    ];
+    for (const { args, secrets } of cases) {
+      const text = describeStartupFailure(new Error(`MCP server argument contains unsafe characters: ${args.join(" ")} (${secrets.join(", ")})`), { command: "server", args });
+      for (const secret of secrets) expect(text, args.join(" ")).not.toContain(secret);
+      expect(text).toContain("***");
+    }
+  });
+
+  it("leaves ordinary arguments alone", () => {
+    const args = ["-y", "@modelcontextprotocol/server-filesystem", "/home/dev/project"];
+    expect(describeStartupFailure(new Error("server-filesystem cannot read /home/dev/project"), { command: "npx", args }))
+      .toBe("server-filesystem cannot read /home/dev/project");
   });
 
   it("keeps a multi-line, long error to one short line", () => {
@@ -113,15 +139,17 @@ describe("/mcp listing", () => {
         { name: "linear", state: "authentication-required" },
         { name: "broken", state: "failed", error: "spawn missing-binary ENOENT" },
         { name: "slow", state: "starting" },
+        { name: "later", state: "not-started" },
       ],
     } as unknown as CommandContext;
     expect(await registry.execute("/mcp", context)).toEqual({ type: "message", text: [
-      "MCP servers (5):",
+      "MCP servers (6):",
       "  github: connected, 12 tools",
       "  one: connected, 1 tool",
       "  linear: needs sign-in (/mcp auth linear)",
       "  broken: failed to start: spawn missing-binary ENOENT",
       "  slow: starting",
+      "  later: not started",
       hint,
     ].join("\n") });
     expect(await registry.execute("/mcp list", context)).toEqual(await registry.execute("/mcp", context));
@@ -138,6 +166,7 @@ describe("MCP status in the live hook", () => {
     vi.spyOn(MCPClient.prototype, "start").mockImplementation(async function (this: MCPClient) {
       if (this.serverName === "linear") throw new MCPAuthenticationRequiredError("requires login");
       if (this.serverName === "broken") throw new Error("spawn missing-binary ENOENT");
+      if (this.serverName === "leaky") throw new Error("rejected API_KEY=envsecret1 and --token tok_secret_42");
     });
     vi.spyOn(MCPClient.prototype, "getTools").mockReturnValue(tools(2));
     vi.spyOn(MCPClient.prototype, "stop").mockImplementation(() => {});
@@ -150,6 +179,7 @@ describe("MCP status in the live hook", () => {
       github: { command: "fixture" },
       linear: { url: "https://mcp.example/mcp" },
       broken: { command: "missing-binary" },
+      leaky: { command: "fixture", args: ["--token", "tok_secret_42"], env: { API_KEY: "envsecret1" } },
     } } as unknown as AgavConfig;
     let agent!: ReturnType<typeof useAgent>;
     function App() { agent = useAgent(null, config); return null; }
@@ -157,13 +187,20 @@ describe("MCP status in the live hook", () => {
     try {
       for (let i = 0; i < 100; i++) {
         await instance.waitUntilRenderFlush();
-        if (agent.mcpStartupWarnings.length && agent.mcpAuthWarning) break;
+        if (agent.mcpStartupWarnings.length === 2 && agent.mcpAuthWarning) break;
       }
       expect(agent.getMCPServerStatuses()).toEqual([
         { name: "github", state: "connected", toolCount: 2 },
         { name: "linear", state: "authentication-required" },
         { name: "broken", state: "failed", error: "spawn missing-binary ENOENT" },
+        { name: "leaky", state: "failed", error: "rejected API_KEY=*** and --token ***" },
       ]);
+      // The startup warning hides the same configured secrets as /mcp.
+      expect(agent.mcpStartupWarnings).toEqual(expect.arrayContaining([
+        "MCP server broken failed to start: spawn missing-binary ENOENT",
+        "MCP server leaky failed to start: rejected API_KEY=*** and --token ***",
+      ]));
+      expect(agent.mcpStartupWarnings.join("\n")).not.toMatch(/envsecret1|tok_secret_42/);
     } finally { instance.unmount(); }
   });
 });

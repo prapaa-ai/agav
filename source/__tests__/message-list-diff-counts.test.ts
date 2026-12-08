@@ -70,7 +70,7 @@ describe("edit result line counts", () => {
     const frame = rows(raw);
     expect(frame).toContain("  └─ Edit File +55 −30 notes.txt notes.txt");
     // The preview itself is unchanged: 40 lines, then the remainder.
-    expect(frame).toContain("     ... 45 more lines");
+    expect(frame).toContain("     ... 45 more lines · ctrl+o to view all");
     expect(frame.filter((row) => /^\s*\d+ [+-] /.test(row))).toHaveLength(40);
   });
 

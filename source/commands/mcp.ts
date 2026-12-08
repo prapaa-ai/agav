@@ -11,6 +11,8 @@ function describeStatus(status: MCPServerStatus): string {
       return `  ${status.name}: needs sign-in (/mcp auth ${status.name})`;
     case "failed":
       return `  ${status.name}: failed to start: ${status.error}`;
+    case "not-started":
+      return `  ${status.name}: not started`;
   }
 }
 

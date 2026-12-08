@@ -144,6 +144,12 @@ export type CommandResult =
        * working directory, which would otherwise be rewritten to ".".
        */
       preservePaths?: boolean;
+      /**
+       * Never render the text as Markdown, however long it is. Set by listings of
+       * user data, such as /history list, whose IDs and titles must appear exactly
+       * as stored (an ID like `notes*draft*2024` would otherwise lose its `*`s).
+       */
+      plainText?: boolean;
     }
   | { type: "clear" }
   | { type: "exit" }
