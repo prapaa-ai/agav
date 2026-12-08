@@ -212,7 +212,7 @@ A practical pattern is to branch before a risky refactor, compare the result wit
 
 | Command | Intent |
 | --- | --- |
-| `/compact` | Summarize older conversation context now to make room for continued work. |
+| `/compact [instructions]` | Summarize older conversation context now to make room for continued work. Optional instructions say what the summary must keep, e.g. `/compact keep the API design decisions`. |
 | `/context` | Show the estimated current context-window occupancy: system prompt, tools, skills, MCP, and messages. |
 | `/usage` | Show the session's recorded token totals and estimated cumulative input by component across its requests. |
 
