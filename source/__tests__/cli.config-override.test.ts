@@ -22,7 +22,7 @@ vi.mock("../sessions/history.js", () => ({
   listResumableSessions: (...args: Parameters<typeof listSessions>) => listSessions(...args),
   loadResumableSession: (...args: Parameters<typeof loadSession>) => loadSession(...args),
 }));
-vi.mock("../config/keybindings.js", () => ({ loadKeybindings: vi.fn(async () => ({})) }));
+vi.mock("../config/keybindings.js", () => ({ setKeyHintCapabilities: () => {}, loadKeybindings: vi.fn(async () => ({})) }));
 vi.mock("../config/theme.js", () => ({ loadTheme: vi.fn() }));
 vi.mock("../config/history.js", () => ({ listSessions: vi.fn(async () => []), loadSession: vi.fn() }));
 vi.mock("../providers/registry.js", () => ({ createProvider: vi.fn() }));
