@@ -10,7 +10,7 @@ import { clampPermissionMode } from "../config/org-config.js";
 import { isInternalUserMessage } from "../agent/internal-prompts.js";
 import { createToolRegistry } from "../tools/registry-factory.js";
 import type { ToolRegistry } from "../tools/registry.js";
-import { saveSession, type SessionRecord } from "../config/history.js";
+import { saveSession, saveSessionDraft, type SessionRecord } from "../config/history.js";
 import { saveSessionState } from "../config/session-state.js";
 import { reserveAttachmentIds } from "../utils/attachments.js";
 import { clearAttachmentRegistry } from "../utils/attachment-registry.js";
@@ -186,6 +186,7 @@ interface UseAgentReturn {
   conversation: ConversationState;
   toolRegistry: ToolRegistry;
   saveNow: (extraUsage?: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number }) => void;
+  saveDraft: (draft: string | null) => Promise<void>;
   refreshDisplay: () => void;
   addTokenUsage: (usage: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number }) => void;
   /** `/usage`: estimated cumulative input by component for this session, if any request was attributed. */
@@ -888,6 +889,12 @@ export function useAgent(
     });
   }, [config.model, config.provider, attachment.attached]);
   saveNowRef.current = saveNow;
+
+  const saveDraft = useCallback(async (draft: string | null) => {
+    const id = sessionIdRef.current;
+    if (!id) return;
+    await saveSessionDraft(id, draft).catch(() => {});
+  }, []);
 
   // A choice made while the worker was live becomes durable only after it
   // releases policy ownership. Persist metadata, never this UI's transcript.
@@ -2038,6 +2045,7 @@ ${stepLimitNotice(iterationsBudget.total)}`
     conversation: conversationRef.current,
     toolRegistry: toolRegistryRef.current,
     saveNow,
+    saveDraft,
     refreshDisplay,
     addTokenUsage,
     getUsageAttribution,
