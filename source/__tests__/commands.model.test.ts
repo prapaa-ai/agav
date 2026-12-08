@@ -144,6 +144,53 @@ describe("commands/model", () => {
     }
   });
 
+  it.each(["jamba", "kimi"])("filters by %s delivered in one read", async (query) => {
+    const { context, stdout, result, send } = await openPicker(["claude-demo", "jamba-demo", "kimi-demo"]);
+    try {
+      send(query);
+      expect(stdout.write.mock.lastCall?.[0]).toContain(`Filter: ${query}\x1b[0m`);
+      expect(stdout.write.mock.lastCall?.[0]).toContain(`❯ ${query}-demo`);
+      send("\r");
+      expect(messageText(await result)).toContain(`Model changed to: ${query}-demo`);
+      expect(context.setModel).toHaveBeenCalledWith(`${query}-demo`);
+    } finally {
+      send("\x1b");
+      await result;
+    }
+  });
+
+  it("handles keys that share a read with filter text", async () => {
+    const { result, stdout, send } = await openPicker(["jk-a", "jk-b", "claude-demo"]);
+    try {
+      send("jkx\x7f\x1b[B");
+      expect(stdout.write.mock.lastCall?.[0]).toContain("Filter: jk\x1b[0m");
+      expect(stdout.write.mock.lastCall?.[0]).toContain("❯ jk-b");
+      send("\x7f\x7fjk-a\r");
+      expect(messageText(await result)).toContain("Model changed to: jk-a");
+    } finally {
+      send("\x1b");
+      await result;
+    }
+  });
+
+  it("keeps control sequences and non-ASCII bytes out of a batched filter", async () => {
+    const { result, stdout, send } = await openPicker(["claude-demo", "kimi-demo"]);
+    try {
+      send("\x1b[200~kimi\x1b[201~");
+      expect(stdout.write.mock.lastCall?.[0]).toContain("Filter: kimi\x1b[0m");
+      send("\x1b[1;5C");
+      send("\x1bOP");
+      send("\t");
+      expect(stdout.write.mock.lastCall?.[0]).toContain("Filter: kimi\x1b[0m");
+      send("-dé");
+      expect(stdout.write.mock.lastCall?.[0]).toContain("Filter: kimi-d\x1b[0m");
+      expect(stdout.write.mock.lastCall?.[0]).toContain("❯ kimi-demo");
+    } finally {
+      send("\x1b");
+      await result;
+    }
+  });
+
   it("keeps Up and Down as navigation after typing j or k", async () => {
     const { result, stdout, send } = await openPicker(["jk-a", "jk-b"]);
     try {
