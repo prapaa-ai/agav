@@ -938,6 +938,40 @@ describe("commands/model", () => {
     await pending;
   });
 
+  it("measures the Ollama size fit in terminal columns for wide-character model IDs", async () => {
+    globalThis.fetch = vi.fn(async (input: any) => {
+      const url = String(input);
+      if (url.includes("/api/tags")) {
+        return { ok: true, json: async () => ({ models: [{ name: "界界界界界界界", size: 5046586573 }] }) } as any;
+      }
+      if (url.includes("api.anthropic.com")) {
+        return { ok: true, json: async () => ({ data: [{ id: "claude-demo" }] }) } as any;
+      }
+      throw new Error("unreachable");
+    }) as any;
+
+    const context = createContext({ provider: "anthropic", model: "claude-demo", anthropicApiKey: "test-anthropic" });
+    const stdin = Object.assign(new EventEmitter(), {
+      isRaw: false, setRawMode: vi.fn(), resume: vi.fn(), pause: vi.fn(),
+    });
+    const writes: string[] = [];
+    // width = columns - 1 = 30. "    界界界界界界界 (4.7 GiB) [ollama]" is 30 UTF-16 code units but 37
+    // columns, so the size would clip [ollama]; "    界界界界界界界 [ollama]" is 27 columns and fits.
+    const stdout = { rows: 24, columns: 31, write: vi.fn((chunk: string) => { writes.push(chunk); }) };
+    vi.spyOn(process, "stdin", "get").mockReturnValue(stdin as unknown as typeof process.stdin);
+    vi.spyOn(process, "stdout", "get").mockReturnValue(stdout as unknown as typeof process.stdout);
+
+    const pending = modelCommand.execute("", context);
+    await vi.waitFor(() => expect(stdin.listenerCount("data")).toBe(1));
+
+    const rendered = writes.join("");
+    expect(rendered).toContain("界界界界界界界 [ollama]");
+    expect(rendered).not.toContain("(4.7 GiB)");
+
+    stdin.emit("data", Buffer.from("\x1b"));
+    await pending;
+  });
+
   describe("Anthropic model pagination", () => {
     type Page = { data: { id: string; max_input_tokens?: number }[]; has_more?: boolean; last_id?: string | null };
 

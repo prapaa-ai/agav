@@ -1,5 +1,6 @@
 import { stripVTControlCharacters } from "node:util";
 import sliceAnsi from "slice-ansi";
+import { visualLen } from "../utils/wrap-text.js";
 import type { SlashCommand, CommandResult, CommandContext } from "./types.js"
 import { type AgavConfig } from "../config/config.js";
 import { providerSetupHints, orgPolicyError } from "../config/startup.js";
@@ -377,8 +378,9 @@ function pickModel(
       const sizeTag = m.sizeBytes ? ` (${formatModelSize(m.sizeBytes)})` : "";
       const prefix = isSel ? "  ❯ " : "    ";
       const suffix = isSel ? " " : "";
+      // Measure in terminal columns, as the row is clipped below: wide characters take two.
       const showSize = Boolean(sizeTag)
-        && `${prefix}${m.id}${contextTag}${sizeTag}${providerTag}${active}${suffix}`.length <= width;
+        && visualLen(`${prefix}${m.id}${contextTag}${sizeTag}${providerTag}${active}${suffix}`) <= width;
       const rowText = `${prefix}${m.id}${contextTag}${showSize ? sizeTag : ""}${providerTag}${active}${suffix}`;
 
       lines.push(isSel ? `\x1b[46;30m${rowText}\x1b[0m` : `\x1b[2m${rowText}\x1b[0m`);
