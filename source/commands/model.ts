@@ -559,11 +559,12 @@ function pickModel(
         return;
       }
 
-      if (key.length === 1 && key >= " " && key <= "~") {
-        filter += key;
+      // One read can carry several printable characters; escape sequences are never text.
+      const text = key.startsWith("\x1b") ? "" : key.replace(/[^ -~]/g, "");
+      if (text) {
+        filter += text;
         selected = 0;
         render();
-        return;
       }
     }
 
