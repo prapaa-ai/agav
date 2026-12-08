@@ -117,10 +117,16 @@ export const watchCommand: SlashCommand = {
         pendingRun = setTimeout(() => {
           pendingRun = null
           _context.showStatus(`AUTOMATION  /watch · ${filename} changed → ${command}`)
-          execFile("/bin/sh", ["-c", command], { timeout: 30_000, cwd: process.cwd() }, (_err, stdout, stderr) => {
+          execFile("/bin/sh", ["-c", command], { timeout: 30_000, cwd: process.cwd() }, (err, stdout, stderr) => {
             const output = (stdout + stderr).trim()
-            if (output) {
-              process.stderr.write(`\n[AUTOMATION /watch] ${filename} changed → ${command}\n${output}\n`)
+            let failure = ""
+            if (err) {
+              failure = err.killed
+                ? `${filename} changed → ${command} timed out`
+                : `${filename} changed → ${command} failed with exit code ${err.code ?? err.signal ?? "unknown"}`
+            }
+            if (failure || output) {
+              process.stderr.write(`\n[AUTOMATION /watch] ${failure || `${filename} changed → ${command}`}\n${output ? `${output}\n` : ""}`)
             }
           })
         }, 300)

@@ -1,15 +1,16 @@
 import type { SlashCommand, CommandResult, CommandContext } from "./types.js";
-import { SUMMARY_SYSTEM_PROMPT } from "../agent/loop.js";
+import { buildSummarySystemPrompt } from "../agent/loop.js";
 import { attributeRequest } from "../utils/usage-attribution.js";
 
 /** Handles the /compact command. */
 export const compactCommand: SlashCommand = {
   name: "compact",
   description: "Compact conversation history to free up context",
-  autoSubmit: true,
-  usage: "Usage: /compact\n\nSummarizes and drops older messages to free up context window space.\nHappens automatically when context gets full, but you can trigger it manually.",
-  async execute(_args: string, context: CommandContext): Promise<CommandResult> {
+  argumentHint: "[instructions]",
+  usage: "Usage: /compact [instructions]\n\nSummarizes and drops older messages to free up context window space.\nHappens automatically when context gets full, but you can trigger it manually.\n\nOptional instructions say what the summary must keep, e.g.\n  /compact keep the API design decisions and the failing test names\nThey only shape the summary; which messages are dropped does not change.",
+  async execute(args: string, context: CommandContext): Promise<CommandResult> {
     const before = context.conversation.tokenCount;
+    const systemPrompt = buildSummarySystemPrompt(args);
 
     context.showStatus("Compacting conversation...");
 
@@ -25,12 +26,12 @@ export const compactCommand: SlashCommand = {
       summarize = async (msgs) => {
         let result = "";
         // As in automatic compaction: the instruction is Agav's, the messages the session's.
-        context.addUsageAttribution?.(attributeRequest({ systemPrompt: SUMMARY_SYSTEM_PROMPT, systemPromptFallback: "other", messages: msgs }));
+        context.addUsageAttribution?.(attributeRequest({ systemPrompt, systemPromptFallback: "other", messages: msgs }));
         try {
           for await (const event of provider.stream({
             model,
             messages: msgs,
-            systemPrompt: SUMMARY_SYSTEM_PROMPT,
+            systemPrompt,
             maxTokens: 2048,
             effort: context.config.effort,
           })) {

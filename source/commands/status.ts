@@ -1,9 +1,8 @@
-import { isAbsolute, resolve } from "node:path";
-import { realpathSync } from "node:fs";
 import type { SlashCommand, CommandResult, CommandContext } from "./types.js";
 import { loadSession } from "../config/history.js";
 import { getContextLimits } from "../utils/tokens.js";
 import { getSandboxName } from "../utils/sandbox.js";
+import { resolvedCwd } from "../utils/fs.js";
 import { computeContextOccupancy, resolveContextWindow } from "./context-usage.js";
 import { formatSessionTitle } from "./history.js";
 import type { StoredAccount } from "../account/types.js";
@@ -15,20 +14,6 @@ async function loadConsumerAccount(): Promise<StoredAccount | undefined> {
     return await loadStoredAccount();
   } catch {
     return undefined;
-  }
-}
-
-// Bun's process.cwd() can return an unresolved value (e.g. the literal "." when
-// PWD is relative in the launch environment), which would surface verbatim in the
-// status panel. Resolve against the kernel's real working directory so the
-// displayed path is always absolute, with layered fallbacks that never throw.
-function resolvedCwd(): string {
-  const raw = process.cwd();
-  if (isAbsolute(raw)) return raw;
-  try {
-    return realpathSync(".");
-  } catch {
-    return resolve(raw);
   }
 }
 

@@ -144,11 +144,19 @@ describe("sessions-cli", () => {
       const before = JSON.stringify(sessions);
       expect(await runSessionsCommand("show", ["abc"])).toBe(0);
       const output = consoleLogMock.mock.calls.flat().join("\n");
-      expect(output).toBe("ID: abc\nTitle: Example\nProvider: test-provider\nModel: test-model\nCreated: 2026-01-02T03:04:05Z\nMessages: 1");
+      expect(output).toBe("ID: abc\nTitle: Example\nProvider: test-provider\nModel: test-model\nCreated: 2026-01-02T03:04:05Z\nLast activity: Unknown\nMessages: 1");
       expect(output).not.toContain("SECRET_TRANSCRIPT");
       expect(output).not.toContain("abc-longer");
       expect(JSON.stringify(sessions)).toBe(before);
       expect(history.deleteSession).not.toHaveBeenCalled();
+    });
+
+    it("shows the last activity separately from the creation time", async () => {
+      vi.mocked(history.listSessions).mockResolvedValue([{ ...sessions[0]!, updatedAt: "2026-04-05T06:07:08Z" }]);
+      expect(await runSessionsCommand("show", ["abc"])).toBe(0);
+      const output = consoleLogMock.mock.calls.flat().join("\n");
+      expect(output).toContain("Created: 2026-01-02T03:04:05Z\nLast activity: 2026-04-05T06:07:08Z\n");
+      expect(output).not.toContain("SECRET_TRANSCRIPT");
     });
 
     it("shows a unique prefix", async () => {
@@ -166,6 +174,7 @@ describe("sessions-cli", () => {
       expect(await runSessionsCommand("show", ["abc"])).toBe(0);
       const output = consoleLogMock.mock.calls.flat().join("\n");
       expect(output).toContain(`Created: ${expected}`);
+      expect(output).toContain(`Last activity: ${expected}`);
       expect(output).not.toContain("SECRET_TRANSCRIPT");
       expect(JSON.stringify(legacy)).toBe(before);
       expect(history.deleteSession).not.toHaveBeenCalled();
@@ -213,10 +222,17 @@ describe("sessions-cli", () => {
           provider: "test-provider",
           model: "test-model",
           createdAt: "2026-01-02T03:04:05Z",
+          updatedAt: null,
           messageCount: 1,
         });
         expect(consoleErrorMock).not.toHaveBeenCalled();
         expect(history.deleteSession).not.toHaveBeenCalled();
+      });
+
+      it("includes the last activity separately from the creation time", async () => {
+        vi.mocked(history.listSessions).mockResolvedValue([{ ...sessions[0]!, updatedAt: "2026-04-05T06:07:08Z" }]);
+        expect(await runSessionsCommand("show", ["abc", "--json"])).toBe(0);
+        expect(parseOutput()).toMatchObject({ createdAt: "2026-01-02T03:04:05Z", updatedAt: "2026-04-05T06:07:08Z" });
       });
 
       it("accepts the flag before the ID and resolves a unique prefix", async () => {
@@ -231,7 +247,9 @@ describe("sessions-cli", () => {
         const legacy = { ...sessions[0]!, createdAt: undefined, updatedAt };
         vi.mocked(history.listSessions).mockResolvedValue([legacy as unknown as typeof sessions[number]]);
         expect(await runSessionsCommand("show", ["abc", "--json"])).toBe(0);
-        expect(parseOutput().createdAt).toBe(expected);
+        const metadata = parseOutput();
+        expect(metadata.createdAt).toBe(expected);
+        expect(metadata.updatedAt).toBe(expected);
       });
 
       it("keeps exact metadata while escaping terminal controls", async () => {

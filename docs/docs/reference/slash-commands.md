@@ -6,7 +6,7 @@ order: 3
 
 # Slash Commands
 
-Type `/` in an interactive session to autocomplete commands. Run `/help` to see the commands loaded in the current session, or `/help <command>` for detailed usage. Skills and MCP servers can add commands at runtime, so they are not listed individually here.
+Type `/` in an interactive session to autocomplete commands. Commands with a fixed set of values or subcommands, such as `/effort`, `/permission` and `/plan`, list them once the name is followed by a space: Tab completes the highlighted one without running the command, and so does Enter after you type part of it or move the highlight. Run `/help` to see the commands loaded in the current session, or `/help <command>` for detailed usage. Skills and MCP servers can add commands at runtime, so they are not listed individually here.
 
 ## Dispatch while busy
 
@@ -33,16 +33,17 @@ Ordinary immediate slash dispatch requires **no pending attachments**. With atta
 | `/help --search <query>` | Find loaded commands by a literal phrase in their name or description, ignoring case. |
 | `/help --category <name>` | List loaded commands in a built-in category, ignoring case. Omit the name to see available categories. |
 | `/clear`, `/new` | Start a clean chat without deleting saved sessions. |
-| `/model [name]` | Open the model picker or switch to a specific model. In the picker, press Ctrl+Y to copy the highlighted model ID or drag to copy selected text. Enter selects the model and switches provider when needed. |
+| `/model [name]` | Open the model picker or switch to a specific model. In the picker, press Ctrl+Y to copy the highlighted model ID or drag to copy selected text. Enter selects the model and switches provider when needed. If the conversation already fills 80% or more of the new model's known context window, the confirmation includes a warning to run `/compact`. |
 | `/effort [minimal\|low\|medium\|high\|max]` | Show or set reasoning effort. |
-| `/fast`, `/deep` | Switch to the current provider's fast or most capable model shortcut. Vertex AI `/deep` requires location `global`, `us`, or `eu`; regional locations are rejected without changing the model or location. |
-| `/compact` | Summarize older conversation content to free context-window space. |
+| `/fast`, `/deep` | Switch to the current provider's fast or most capable model shortcut. Vertex AI `/deep` requires location `global`, `us`, or `eu`; regional locations are rejected without changing the model or location. Like `/model`, warns when the conversation nearly fills or exceeds the new model's context window. |
+| `/compact [instructions]` | Summarize older conversation content to free context-window space. Optional instructions say what the summary must keep, e.g. `/compact keep the API design decisions`. They only shape the summary; which messages are dropped does not change. |
 | `/context` | Show the estimated current context-window occupancy: a breakdown for the system prompt, tools, MCP tools, skills, and messages, with Used and Free totals. While a turn is running, it excludes in-flight output. Session totals are cumulative across requests and can exceed the context window. |
 | `/usage [--json]` | Show where this session's tokens went. Recorded provider totals for input, output, cache reads, and cache writes are listed separately, followed by an estimate of cumulative input by component: base system prompt and project instructions, skill catalog, loaded skill instructions, injected memory, built-in and MCP tool schemas, conversation text, tool results, and other. Estimates count the content Agav sent with each request, including content resent on later requests; they are not billing or cache figures. Subagents and background jobs are not included. |
 | `/status` | Show session, model, permissions, working directory, and token usage at a glance. |
 | `/permission [ask\|auto-accept\|deny-writes]` | Show the current permission mode, or change it for this session. Run bare `/permission` to open an interactive picker. The chosen mode persists for the session and is restored when you resume it. Organization policy may enforce a stricter minimum that cannot be loosened. Interactive sessions only. See [Security → Permission modes](/reference/security#permission-modes). |
 | `/export [json\|--full] [sanitize\|--sanitize] [--branch-only]` | Write the retained conversation to a timestamped Markdown or JSON file. Add `--branch-only` to export messages added to the active conversation branch, `--full` for complete retained tool text in Markdown, or `sanitize` for best-effort redaction. See [export details](/workflows/sessions-and-memory#export-a-conversation). |
 | `/copy [N]` | Copy an assistant response to the clipboard. With no argument, it copies the most recent response that contains text; `/copy 2` copies the second-most-recent. `N` must be a positive integer, and it counts only responses with text, so turns that only call tools or contain blank text are skipped. |
+| `/copy prompt [N]` | Copy the Nth-most-recent user prompt (default: latest), preserving the original typed text when available. Internal and blank prompts are skipped. |
 | `/copy code [N] [--response M]` | Copy a fenced code block from the latest assistant response. Defaults to its first block. `--response M` takes the block from the Mth-most-recent response instead, numbered as in `/copy M`, so `/copy code 2 --response 3` copies the second block of the third-most-recent response. |
 | `/voice` | Dictate an editable prompt with offline Agav-managed native transcription; offers verified setup downloads and an idle prompt without attachments. See [Voice Input](/features/voice-input). |
 | `/ps <question>` | Run a brief independent side query with read-only conversation context, without interrupting the active main task. It cannot use tools or plugins. |

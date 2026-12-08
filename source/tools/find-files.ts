@@ -8,12 +8,12 @@ const SKIP_DIRS = new Set(["node_modules", ".git", "build", "dist", ".next", ".v
 const DEFAULT_MAX_RESULTS = 200;
 
 /** Convert a simple glob pattern like "*.tsx" or "config*" to a RegExp. */
-function globToRegex(glob: string): RegExp {
+function globToRegex(glob: string, ignoreCase = true): RegExp {
   const escaped = glob
     .replace(/[.+^${}()|[\]\\]/g, "\\$&")
     .replace(/\*/g, ".*")
     .replace(/\?/g, ".");
-  return new RegExp(`^${escaped}$`, "i");
+  return new RegExp(`^${escaped}$`, ignoreCase ? "i" : "");
 }
 
 /** Pure Node.js recursive find implementation for platforms without find. */
@@ -101,6 +101,10 @@ export const findFilesTool: ToolDefinition = {
           type: "boolean",
           description: "Show paths relative to the search directory; a matching file used as the root is shown by its name",
         },
+        ignore_case: {
+          type: "boolean",
+          description: "Ignore case when matching file names (default: false on Unix native find, true on fallback)",
+        },
         max_results: {
           type: "integer",
           minimum: 1,
@@ -115,6 +119,10 @@ export const findFilesTool: ToolDefinition = {
     const relativePaths = input.relative_paths;
     if (relativePaths !== undefined && typeof relativePaths !== "boolean") {
       return { output: "relative_paths must be a boolean", isError: true };
+    }
+    const ignoreCase = input.ignore_case;
+    if (ignoreCase !== undefined && typeof ignoreCase !== "boolean") {
+      return { output: "ignore_case must be a boolean", isError: true };
     }
     const requestedLimit = input.max_results;
     if (requestedLimit !== undefined && (
@@ -131,7 +139,12 @@ export const findFilesTool: ToolDefinition = {
 
     // On Windows, always use the Node.js fallback since Unix find is not available.
     // On Unix, try native find first for speed, fall back to Node.js if not found.
-    if (platform() !== "win32") {
+    // An explicit ignore_case promises the same matching on every platform, but native
+    // `find -name/-iname` matches by locale: `-iname` folds some non-ASCII file names
+    // (K.js with a Kelvin sign matches "k.js" under UTF-8) and none under LC_ALL=C. So an
+    // explicit ignore_case always uses the shared JS matcher below; omitting it keeps the
+    // native default.
+    if (platform() !== "win32" && ignoreCase === undefined) {
       try {
         const result = await nativeFind(pattern, searchPath);
         if (result.stdout) {
@@ -163,7 +176,7 @@ export const findFilesTool: ToolDefinition = {
 
     // Node.js fallback (always used on Windows)
     try {
-      const regex = globToRegex(pattern);
+      const regex = globToRegex(pattern, ignoreCase ?? true);
       const results = await nodeFind(searchPath, regex, limit);
       if (results.length === 0 && regex.test(basename(searchPath))) {
         const info = await lstat(searchPath).catch(() => undefined);

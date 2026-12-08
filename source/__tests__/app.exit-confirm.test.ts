@@ -24,7 +24,7 @@ async function mount() {
   const ink = new Ink({ stdout, stdin, stderr: stdout, patchConsole: false, exitOnCtrlC: false, alternateScreen: false, maxFps: 30 });
   const stdoutSpy = vi.spyOn(process, "stdout", "get").mockReturnValue(stdout);
   const unmount = vi.spyOn(ink, "unmount");
-  const state = { messages: [], toolCalls: [], subagentStates: [], loadedPlugins: [], mcpServers: [], mcpPromptCommands: [], skillCommands: [], agentCommands: [], tokenUsage: { inputTokens: 0, outputTokens: 0 }, error: null, mcpAuthWarning: null, mcpStartupWarnings: [], cancel: vi.fn(async () => undefined) } as unknown as ReturnType<typeof useAgent>;
+  const state = { messages: [], toolCalls: [], subagentStates: [], loadedPlugins: [], mcpServers: [], mcpPromptCommands: [], skillCommands: [], agentCommands: [], tokenUsage: { inputTokens: 0, outputTokens: 0 }, error: null, mcpAuthWarning: null, mcpStartupWarnings: [], cancel: vi.fn(async () => undefined), saveDraft: vi.fn(async () => {}) } as unknown as ReturnType<typeof useAgent>;
   vi.mocked(useAgent).mockReturnValue(state);
   ink.render(h(App, { config, keybindings: DEFAULT_KEYBINDINGS }));
   const output = () => stripAnsi((ink as unknown as { lastOutput: string }).lastOutput ?? "");
