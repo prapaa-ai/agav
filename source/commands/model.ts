@@ -6,6 +6,7 @@ import { type AgavConfig } from "../config/config.js";
 import { providerSetupHints, orgPolicyError } from "../config/startup.js";
 import { fetchVertexAIModels } from "../providers/vertex-ai.js";
 import { contextWindowSwitchWarning } from "./context-usage.js";
+import { loadRecentModels, recordRecentModel } from "../config/recent-models.js";
 import { parseMouseEvent, type ParsedMouse } from "../ink/parse-mouse.js";
 import { extendSelection, getSelectedText, type SelectionRange } from "../ink/selection.js";
 import { writeClipboard, type ClipboardResult } from "../ink/termio/clipboard.js";
@@ -325,6 +326,8 @@ function pickModel(
   // Row to highlight first, when it differs from the active one: `/model <name>`
   // starts on the requested model, which is not active until the user picks it.
   initial: { id: string; provider: string } = { id: currentModel, provider: currentProvider },
+  // Catalog rows to list first, most recent first.
+  recent: FetchedModel[] = [],
 ): Promise<FetchedModel | null> {
   const stdin = process.stdin;
   const wasRaw = stdin.isRaw;
@@ -334,18 +337,24 @@ function pickModel(
   // Two providers can offer the same model ID, so the active row is the
   // provider and model together; without that exact pair, start on the first row.
   const isActive = (m: FetchedModel) => m.id === currentModel && m.provider === currentProvider;
-  let selected = Math.max(0, models.findIndex((m) => m.id === initial.id && m.provider === initial.provider));
+  // Unfiltered order: the recent group, then every other model once.
+  const ordered = [...recent, ...models.filter((m) => !recent.includes(m))];
+  const groupLabels = recent.length === 0 ? 0 : recent.length < ordered.length ? 2 : 1;
+  let selected = Math.max(0, ordered.findIndex((m) => m.id === initial.id && m.provider === initial.provider));
   let filter = "";
   let visibleLines: string[] = [];
   let visibleStart = 0;
   let firstModelRow = 0;
-  let visibleModels: FetchedModel[] = [];
+  let listedModels: FetchedModel[] = [];
+  // One entry per list line: an index into listedModels, or a group label.
+  let visibleRows: (number | string)[] = [];
   let pressedModel: FetchedModel | undefined;
   let anchor: { x: number; y: number } | undefined;
   let selection: SelectionRange | undefined;
   let copyNotice: ClipboardResult | "No model to copy" | undefined;
 
   function getFiltered(): FetchedModel[] {
+    if (!filter) return ordered;
     const lower = filter.toLowerCase();
     const words = lower.split(/\s+/).filter(Boolean);
     // Single-word (or whitespace-only) filters keep the original literal substring match.
@@ -363,7 +372,14 @@ function pickModel(
     const filtered = getFiltered();
     if (selected >= filtered.length) selected = Math.max(0, filtered.length - 1);
 
-    const pageSize = Math.min(models.length, Math.max(1, (process.stdout.rows || 23) - 8));
+    const rows: (number | string)[] = filtered.map((_, i) => i);
+    if (!filter && recent.length > 0) {
+      if (recent.length < rows.length) rows.splice(recent.length, 0, "Other models");
+      rows.unshift("Recent");
+    }
+    const selectedRow = Math.max(0, rows.indexOf(selected));
+
+    const pageSize = Math.min(models.length + groupLabels, Math.max(1, (process.stdout.rows || 23) - 8));
     const notice = copyNotice === "Copied to clipboard" ? "\x1b[32m  ✓ Copied to clipboard\x1b[0m"
       : copyNotice === "Copy sent to terminal" ? "\x1b[36m  Copy sent to terminal\x1b[0m"
       : copyNotice ? `\x1b[33m  ${copyNotice}\x1b[0m` : "";
@@ -375,19 +391,24 @@ function pickModel(
 
     // Keep the model under the pointer stationary when mouse input moves the highlight.
     const start = keepWindow
-      ? Math.max(selected - pageSize + 1, Math.min(visibleStart, selected))
-      : selected - Math.floor(pageSize / 2);
-    const scrollStart = Math.max(0, Math.min(start, filtered.length - pageSize));
-    const scrollEnd = Math.min(scrollStart + pageSize, filtered.length);
+      ? Math.max(selectedRow - pageSize + 1, Math.min(visibleStart, selectedRow))
+      : selectedRow - Math.floor(pageSize / 2);
+    const scrollStart = Math.max(0, Math.min(start, rows.length - pageSize));
+    const scrollEnd = Math.min(scrollStart + pageSize, rows.length);
     visibleStart = scrollStart;
     firstModelRow = lines.length;
-    visibleModels = filtered.slice(scrollStart, scrollEnd);
+    listedModels = filtered;
+    visibleRows = rows.slice(scrollStart, scrollEnd);
 
     const width = Math.max(1, (process.stdout.columns || 80) - 1);
 
-    for (let i = scrollStart; i < scrollEnd; i++) {
-      const m = filtered[i]!;
-      const isSel = i === selected;
+    for (const row of visibleRows) {
+      if (typeof row === "string") {
+        lines.push(`\x1b[1m  ${row}\x1b[0m`);
+        continue;
+      }
+      const m = filtered[row]!;
+      const isSel = row === selected;
       const active = isActive(m) ? " ◀" : "";
       const providerTag = m.provider !== currentProvider ? ` [${m.provider}]` : "";
       const contextTag = m.contextWindow ? ` (${formatContextWindow(m.contextWindow)} ctx)` : "";
@@ -406,8 +427,9 @@ function pickModel(
       lines.push("");
     }
 
-    if (filtered.length > pageSize) {
-      lines.push(`\x1b[2m  ${scrollStart + 1}-${scrollEnd} of ${filtered.length}\x1b[0m`);
+    if (rows.length > pageSize) {
+      const shown = visibleRows.filter((row) => typeof row === "number");
+      lines.push(`\x1b[2m  ${shown[0]! + 1}-${shown.at(-1)! + 1} of ${filtered.length}\x1b[0m`);
     }
 
     // Keep terminal coordinates aligned with the picker rows, including on narrow screens.
@@ -514,11 +536,12 @@ function pickModel(
         }
         return;
       }
-      const row = mouse.y - firstModelRow;
-      const model = visibleModels[row];
+      const row = visibleRows[mouse.y - firstModelRow];
+      const index = typeof row === "number" ? row : -1;
+      const model = listedModels[index];
       if (mouse.action === "move") {
-        if (!anchor && model && selected !== visibleStart + row) {
-          selected = visibleStart + row;
+        if (!anchor && model && selected !== index) {
+          selected = index;
           render(true);
         }
         return;
@@ -530,7 +553,7 @@ function pickModel(
         anchor = mouse.y < visibleLines.length ? point : undefined;
         pressedModel = model;
         selection = undefined;
-        if (model) selected = visibleStart + row;
+        if (model) selected = index;
       } else if (anchor && (mouse.action === "drag" || mouse.action === "release")) {
         const samePoint = anchor.x === mouse.x && anchor.y === mouse.y;
         selection = anchor.x === point.x && anchor.y === point.y ? undefined : extendSelection(anchor, point);
@@ -675,6 +698,7 @@ export const modelCommand: SlashCommand = {
       if (pairError) return { type: "message", text: `${pairError}${warningSuffix(warnings)}` };
       if (switchProvider) context.setProvider(nextProvider);
       context.setModel(selectedModel);
+      await recordRecentModel(match?.provider ?? nextProvider, match?.id ?? selectedModel);
       const contextWarning = warningSuffix([await contextWindowSwitchWarning(context, selectedModel, {
         knownWindow: match?.contextWindow, providerChanged: Boolean(switchProvider),
       })].filter(Boolean));
@@ -698,13 +722,18 @@ export const modelCommand: SlashCommand = {
       };
     }
 
+    // Remembered models the catalog no longer offers are left out.
+    const recent = [...new Set((await loadRecentModels())
+      .map((r) => allModels.find((m) => m.id === r.id && m.provider === r.provider))
+      .filter((m) => m !== undefined))];
+
     context.setPickerActive(true);
     // Take the terminal before pickModel() writes its first line: it draws to
     // stdout directly, and an Ink frame committed on top would erase it.
     const resumeTerminal = context.suspendTerminal();
     let picked: FetchedModel | null;
     try {
-      picked = await pickModel(allModels, currentModel, currentProvider);
+      picked = await pickModel(allModels, currentModel, currentProvider, undefined, undefined, recent);
     } finally {
       resumeTerminal();
       context.setPickerActive(false);
@@ -723,6 +752,7 @@ export const modelCommand: SlashCommand = {
     if (pairError) return { type: "message", text: `${pairError}${warningSuffix(warnings)}` };
     if (switchProvider) context.setProvider(nextProvider);
     context.setModel(picked.id);
+    await recordRecentModel(picked.provider, picked.id);
     const contextWarning = await contextWindowSwitchWarning(context, picked.id, {
       knownWindow: picked.contextWindow, providerChanged: switchProvider,
     });
