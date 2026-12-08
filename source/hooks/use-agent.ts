@@ -7,6 +7,7 @@ import type { AgavConfig } from "../config/config.js";
 import { ConversationState, type SessionExportContext } from "../agent/conversation.js";
 import { runAgentLoop } from "../agent/loop.js";
 import { clampPermissionMode } from "../config/org-config.js";
+import { isAuthFailure, rejectedKeyHint } from "../config/startup.js";
 import { isInternalUserMessage } from "../agent/internal-prompts.js";
 import { createToolRegistry } from "../tools/registry-factory.js";
 import type { ToolRegistry } from "../tools/registry.js";
@@ -30,7 +31,8 @@ import {
 } from "../agent/planner.js";
 import { MCPAuthenticationRequiredError } from "../mcp/oauth.js";
 import { formatMCPAuthenticationWarning } from "../mcp/auth-status.js";
-import { MCPManager } from "../mcp/manager.js";
+import { MCPManager, isMCPServerConfig, redactMCPConfigSecrets } from "../mcp/manager.js";
+import type { MCPServerStatus } from "../mcp/manager.js";
 import { createPromptCommand } from "../mcp/prompt-command.js";
 import type { SlashCommand } from "../commands/types.js";
 import { loadPlugins } from "../plugins/loader.js";
@@ -147,6 +149,7 @@ interface UseAgentReturn {
   loadedPlugins: string[];
   mcpServers: string[];
   getMCPAuthenticationRequired: () => string[];
+  getMCPServerStatuses: () => MCPServerStatus[];
   logoutMCPServer: (name: string) => Promise<void>;
   authenticateMCPServer: (name: string) => Promise<void>;
   mcpPromptCommands: SlashCommand[];
@@ -590,18 +593,15 @@ export function useAgent(
       if (config.mcpServers) {
         await Promise.all(Object.entries(config.mcpServers).map(async ([name, serverConfig]) => {
           // Skip non-server entries: schema metadata keys (description, eg, etc.)
-          // and malformed values. A valid server config must have either `command`
-          // (stdio) or `url` (remote) — anything else is not a real server entry.
-          if (typeof serverConfig !== "object" || serverConfig === null
-            || !("command" in serverConfig || "url" in serverConfig)) {
-            return;
-          }
+          // and malformed values.
+          if (!isMCPServerConfig(serverConfig)) return;
           try {
             await mcpManagerRef.current.startServer(name, serverConfig);
             syncMcpState();
           } catch (err) {
             if (err instanceof MCPAuthenticationRequiredError) return;
-            const warning = `MCP server ${name} failed to start: ${err instanceof Error ? err.message : String(err)}`;
+            // Same redaction as `/mcp`, so no configured secret reaches the startup notice.
+            const warning = `MCP server ${name} failed to start: ${redactMCPConfigSecrets(err instanceof Error ? err.message : String(err), serverConfig)}`;
             setMcpStartupWarnings(previous => previous.includes(warning) ? previous : [...previous, warning]);
           }
         }));
@@ -1076,7 +1076,7 @@ export function useAgent(
         ...(followUpMessages ?? []),
       ]);
 
-      turnConversation.addUserMessage(submittedText, submittedBlocks, visibleText, trimmed, invocationReason);
+      turnConversation.addUserMessage(submittedText, submittedBlocks, visibleText, trimmed, invocationReason, isAutoContinuation);
 
       setIsLoading(true);
       updateTurnStart(Date.now());
@@ -1696,15 +1696,15 @@ export function useAgent(
                 flushPartialText();
                 const errorMsg = event.error.message || "Unknown error";
                 setError(errorMsg);
+                // A rejected key: point at the setting to fix, never at the key itself.
+                const authHint = isAuthFailure(event.error) ? `\n${rejectedKeyHint(configRef.current)}` : "";
                 setMessages((prev) => [
                   ...prev,
                   {
                     id: nextId(),
                     role: "system",
-                    content: event.reason === "iterations_exhausted"
-                      ? `Error: ${errorMsg}
-${stepLimitNotice(iterationsBudget.total)}`
-                      : `Error: ${errorMsg}`,
+                    content: `Error: ${errorMsg}${authHint}`
+                      + (event.reason === "iterations_exhausted" ? `\n${stepLimitNotice(iterationsBudget.total)}` : ""),
                     isError: true,
                   },
                 ]);
@@ -1989,6 +1989,9 @@ ${stepLimitNotice(iterationsBudget.total)}`
     loadedPlugins,
     mcpServers,
     getMCPAuthenticationRequired: () => mcpManagerRef.current.getAuthenticationRequired(),
+    getMCPServerStatuses: () => Object.entries(configRef.current.mcpServers ?? {})
+      .filter(([, serverConfig]) => isMCPServerConfig(serverConfig))
+      .map(([name]) => mcpManagerRef.current.getServerStatus(name)),
     logoutMCPServer: async (name: string) => {
       const server = Object.hasOwn(configRef.current.mcpServers ?? {}, name) ? configRef.current.mcpServers![name] : undefined;
       if (!server || typeof server !== "object" || !server.url) throw new Error(`MCP server "${name}" is not a configured remote server.`);

@@ -290,6 +290,7 @@ export function createSubagentTool(deps: SubagentToolDeps): ToolDefinition & { c
             await removeWorktree(worktree).catch(() => { });
           }
           progress.status = "error";
+          progress.endedAt ??= Date.now();
           progress.error = "Cancelled";
           active.set(id, { ...progress });
           controllers.delete(id);
@@ -433,6 +434,7 @@ export function createSubagentTool(deps: SubagentToolDeps): ToolDefinition & { c
 
             case "error":
               progress.status = "error";
+              progress.endedAt ??= Date.now();
               progress.error = event.error.message;
               active.set(id, { ...progress });
               controllers.delete(id);
@@ -469,6 +471,7 @@ export function createSubagentTool(deps: SubagentToolDeps): ToolDefinition & { c
 
         if (childController.signal.aborted && !deliveryCompleted) {
           progress.status = "error";
+          progress.endedAt ??= Date.now();
           progress.error = "Cancelled";
           active.set(id, { ...progress });
           controllers.delete(id);
@@ -478,6 +481,7 @@ export function createSubagentTool(deps: SubagentToolDeps): ToolDefinition & { c
         }
 
         progress.status = "done";
+        progress.endedAt ??= Date.now();
         progress.result = finalText;
         progress.streamingText = "";
         active.set(id, { ...progress });
@@ -499,6 +503,7 @@ export function createSubagentTool(deps: SubagentToolDeps): ToolDefinition & { c
           ? `Worker finished, but automatic integration failed. ${cause}\nRecoverable work retained at: ${worktree.path}\nBranch: ${worktree.branchName}`
           : cause;
         progress.status = "error";
+        progress.endedAt ??= Date.now();
         progress.error = errMsg;
         active.set(id, { ...progress });
         controllers.delete(id);

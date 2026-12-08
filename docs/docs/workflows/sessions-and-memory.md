@@ -19,6 +19,7 @@ order: 3
 | `/resume [id]` | List saved sessions, or resume one by ID or prefix match. |
 | `/history [list]` | Browse saved sessions; use `list` for plain text. |
 | `/history list --limit <count>` | Show the most recent saved sessions in a plain-text list. |
+| `/history list --full-ids` | Show complete session IDs instead of the first eight characters. Combines with `--limit`, `--provider` and `--model`. |
 | `/search <query>` | Find saved sessions that match `<query>`. |
 | `/name <name>` | Give the active session a recognizable name. |
 | `/clear` or `/new` | Start a clean chat while keeping saved sessions. |
@@ -212,7 +213,7 @@ A practical pattern is to branch before a risky refactor, compare the result wit
 
 | Command | Intent |
 | --- | --- |
-| `/compact` | Summarize older conversation context now to make room for continued work. |
+| `/compact [instructions]` | Summarize older conversation context now to make room for continued work. Optional instructions say what the summary must keep, e.g. `/compact keep the API design decisions`. |
 | `/context` | Show the estimated current context-window occupancy: system prompt, tools, skills, MCP, and messages. |
 | `/usage` | Show the session's recorded token totals and estimated cumulative input by component across its requests. |
 

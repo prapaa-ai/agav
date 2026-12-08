@@ -2,10 +2,14 @@ import { EventEmitter } from "node:events";
 import { createElement } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import render from "../ink/render.js";
-import { useAgent } from "../hooks/use-agent.js";
+import { messagesToDisplay, useAgent } from "../hooks/use-agent.js";
 import type { LLMProvider } from "../providers/types.js";
 import type { Plan } from "../agent/planner.js";
 import { clearSteers, drainSteers } from "../commands/steer.js";
+import { copyCommand } from "../commands/copy.js";
+import { writeClipboard } from "../ink/termio/clipboard.js";
+
+vi.mock("../ink/termio/clipboard.js", () => ({ writeClipboard: vi.fn() }));
 
 const boundary = vi.hoisted(() => ({
   plan: null as Plan | null,
@@ -166,6 +170,28 @@ describe("useAgent per-submission iteration budget", () => {
       expect(ui.agent().messages.filter(message => message.role === "user").length).toBeGreaterThan(1);
       expect(boundary.allowances).toEqual([2, 1, 0]);
       expect(boundary.budgets.every(budget => budget === boundary.budgets[0])).toBe(true);
+    } finally { ui.instance.unmount(); }
+  });
+
+  it("does not count automatic plan continuations as user prompts", async () => {
+    boundary.plan = { goal: "inspect", createdAt: new Date().toISOString(), currentStep: 1, steps: [{ id: 1, title: "Inspect", description: "inspect", status: "pending" }] };
+    const ui = await mount(true, 2);
+    try {
+      const prompt = "Do Step 1 carefully, please";
+      expect(await ui.agent().submit(prompt)).toBe(true);
+      await vi.waitFor(() => expect(ui.agent().messages.some(message => message.isError && message.content.includes("maximum iterations"))).toBe(true));
+      const recorded = JSON.parse(JSON.stringify(ui.agent().conversation.getMessages()));
+      const continuation = recorded.find((message: any) => message.sourceText?.startsWith("Do Step 1 only:"));
+      expect(continuation.autoContinuation).toBe(true);
+      expect(continuation.internal).toBeUndefined();
+      expect(continuation.content[0].text).toContain("Do Step 1 only:");
+      expect(ui.agent().messages.some(message => message.content === "▸ Plan step 1")).toBe(true);
+      // Rebuilding the transcript (resume, reattach, refresh) keeps the marker.
+      expect(messagesToDisplay(recorded).some(message => message.role === "user" && message.content === "▸ Plan step 1")).toBe(true);
+      const context = { conversation: { getMessages: () => recorded } } as any;
+      await copyCommand.execute("prompt", context);
+      expect(writeClipboard).toHaveBeenCalledWith(process.stdout, prompt);
+      expect((await copyCommand.execute("prompt 2", context) as any).text).toContain("only 1 user prompt");
     } finally { ui.instance.unmount(); }
   });
 

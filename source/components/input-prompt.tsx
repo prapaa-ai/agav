@@ -19,6 +19,8 @@ export interface CommandInfo {
   argumentHint?: string;
   /** Run immediately when chosen from the dropdown, instead of waiting for args. */
   autoSubmit?: boolean;
+  /** Fixed first-argument values offered for completion after `/name `. */
+  argumentChoices?: readonly string[];
 }
 
 interface Props {
@@ -563,8 +565,13 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
   const activeFileToken = getActiveFileToken(text, cursorPos);
   const showSuggestions = !activeFileToken && text.startsWith("/") && !text.includes(" ") && text.length >= 1;
   const partial = text.slice(1).toLowerCase();
-  const matchingCommands = showSuggestions
+  const prefixCommands = showSuggestions
     ? commands.filter((c) => c.name.startsWith(partial))
+    : [];
+  // Commands that contain the typed text elsewhere in the name come after the
+  // prefix matches, so Tab still picks the same command when one exists.
+  const matchingCommands = showSuggestions
+    ? [...prefixCommands, ...commands.filter((c) => !c.name.startsWith(partial) && c.name.includes(partial))]
     : [];
   const hasCommandSuggestions = matchingCommands.length > 0;
   const hasFileSuggestions = Boolean(activeFileToken) && fileSuggestions.length > 0;
@@ -582,24 +589,31 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
     // and the name isn't an exact single hit), defer to the dropdown's own hint
     // so the line doesn't show a hint for a command the user may not pick.
     const trailingSpace = exact[2] === " ";
-    if (!trailingSpace && matchingCommands.length > 1) return null;
+    if (!trailingSpace && prefixCommands.length > 1) return null;
     const name = exact[1]!.toLowerCase();
-    const command = matchingCommands.find((c) => c.name.toLowerCase() === name)
+    const command = prefixCommands.find((c) => c.name.toLowerCase() === name)
       ?? (trailingSpace ? commands.find((c) => c.name.toLowerCase() === name) : undefined);
     return command?.argumentHint ?? null;
   })();
 
-  // Agent argument suggestions for `/agent <partial>`
-  const agentArgMatch = text.match(/^\/agent\s+(\S*)$/i);
-  const agentArgPartial = agentArgMatch?.[1]?.toLowerCase() ?? "";
-  const matchingAgentArgs = agentArgMatch && agentNames.length > 0
-    ? agentNames
-        .filter((a) => a.name.toLowerCase().startsWith(agentArgPartial))
-        .slice(0, 10)
-    : [];
-  const hasAgentArgSuggestions = matchingAgentArgs.length > 0;
+  // Argument suggestions for `/<command> <partial>`: agent names for `/agent`,
+  // otherwise the fixed choices the command declares. Only the first argument
+  // is matched, so free-form text after it is never completed.
+  const argMatch = text.match(/^\/(\S+)\s+(\S*)$/);
+  const argCommand = argMatch?.[1]?.toLowerCase() ?? "";
+  const argPartial = argMatch?.[2]?.toLowerCase() ?? "";
+  const isAgentArg = argCommand === "agent";
+  const argCandidates: Array<{ name: string; description?: string }> = !argMatch
+    ? []
+    : isAgentArg
+      ? agentNames
+      : (commands.find((c) => c.name.toLowerCase() === argCommand)?.argumentChoices ?? []).map((name) => ({ name }));
+  const matchingArgs = argCandidates
+    .filter((a) => a.name.toLowerCase().startsWith(argPartial))
+    .slice(0, 10);
+  const hasArgSuggestions = matchingArgs.length > 0;
 
-  usePointerMotion(!readOnly && !disabled && (hasCommandSuggestions || hasAgentArgSuggestions || hasFileSuggestions));
+  usePointerMotion(!readOnly && !disabled && (hasCommandSuggestions || hasArgSuggestions || hasFileSuggestions));
 
   const completeSuggestionText = (completed: string) => {
     clearSelection();
@@ -759,12 +773,14 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
         }
       }
 
-      // Agent argument suggestions (for `/agent <partial>`). As with command
+      // Argument suggestions (for `/<command> <partial>`). As with command
       // suggestions, yield up/down to history navigation while the user is
-      // actively browsing history.
-      if (hasAgentArgSuggestions && historyIndexRef.current < 0) {
+      // actively browsing history. The rows are from the last render, so they
+      // are skipped once a key has changed the text they were built for.
+      const argRowsCurrent = hasArgSuggestions && value === text;
+      if (argRowsCurrent && historyIndexRef.current < 0) {
         if (match.action === "historyDown") {
-          setSelectedSuggestion((prev) => Math.min(prev + 1, matchingAgentArgs.length - 1));
+          setSelectedSuggestion((prev) => Math.min(prev + 1, matchingArgs.length - 1));
           return;
         }
         if (match.action === "historyUp") {
@@ -772,18 +788,20 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
           return;
         }
       }
-      if (hasAgentArgSuggestions) {
+      if (argRowsCurrent) {
         if (key.tab) {
-          const selected = matchingAgentArgs[selectedSuggestion];
+          const selected = matchingArgs[selectedSuggestion];
           if (selected) {
-            completeSuggestionText(`/agent ${selected.name} `);
+            completeSuggestionText(`/${argCommand} ${selected.name} `);
           }
           return;
         }
         if (match.action === "submit") {
-          const selected = matchingAgentArgs[selectedSuggestion];
-          if (selected && selected.name.toLowerCase() !== agentArgPartial) {
-            completeSuggestionText(`/agent ${selected.name} `);
+          const selected = matchingArgs[selectedSuggestion];
+          // A bare `/command ` keeps running on Enter until a choice is typed or picked.
+          const chosen = isAgentArg || argPartial !== "" || selectedSuggestion > 0;
+          if (selected && chosen && selected.name.toLowerCase() !== argPartial) {
+            completeSuggestionText(`/${argCommand} ${selected.name} `);
             return;
           }
         }
@@ -815,8 +833,10 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
           const selected = matchingCommands[selectedSuggestion];
           if (selected) {
             // Argument-less commands run on selection; the rest complete to
-            // `/name ` so the user can type arguments.
-            if (selected.autoSubmit) {
+            // `/name ` so the user can type arguments. A substring-only match is
+            // offered, not assumed: complete it so the user confirms with a
+            // second Enter instead of running it right away.
+            if (selected.autoSubmit && selected.name.startsWith(partial)) {
               setSelectedSuggestion(0);
               onSubmit(`/${selected.name}`);
             } else {
@@ -827,7 +847,7 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
         }
         if (match.action === "submit") {
           const selected = matchingCommands[selectedSuggestion];
-          if (selected && selected.autoSubmit) {
+          if (selected && selected.autoSubmit && selected.name.startsWith(partial)) {
             setSelectedSuggestion(0);
             onSubmit(`/${selected.name}`);
             return;
@@ -1298,17 +1318,17 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
           </Box>
         );
       })()}
-      {hasAgentArgSuggestions && (
+      {hasArgSuggestions && (
         <Box flexDirection="column">
-          {matchingAgentArgs.map((agent, i) => {
+          {matchingArgs.map((arg, i) => {
             const isSelected = i === selectedSuggestion;
             return (
-              <Text key={agent.name} onMouseMove={readOnly || disabled ? undefined : pointerSelect(() => setSelectedSuggestion(i))} onClick={clickSuggestion(() => completeSuggestionText(`/agent ${agent.name} `))}>
+              <Text key={arg.name} onMouseMove={readOnly || disabled ? undefined : pointerSelect(() => setSelectedSuggestion(i))} onClick={clickSuggestion(() => completeSuggestionText(`/${argCommand} ${arg.name} `))}>
                 <Text dimColor={!isSelected}>{"  "}</Text>
-                <Text color={isSelected ? "magenta" : undefined} bold={isSelected} inverse={isSelected}>
-                  {` ${agent.name} `}
+                <Text color={isSelected ? (isAgentArg ? "magenta" : "cyan") : undefined} bold={isSelected} inverse={isSelected}>
+                  {` ${arg.name} `}
                 </Text>
-                <Text dimColor={!isSelected} color={isSelected ? "white" : undefined}> {agent.description}</Text>
+                {arg.description !== undefined && <Text dimColor={!isSelected} color={isSelected ? "white" : undefined}> {arg.description}</Text>}
               </Text>
             );
           })}

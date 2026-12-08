@@ -53,6 +53,7 @@ import {
   type Attachment,
   createTextAttachment,
   createImageAttachmentFromData,
+  attachDroppedImages,
 } from "./utils/attachments.js";
 import { getAttachment, clearAttachmentRegistry, compactImageAttachments, unregisterAttachment, wasEvicted } from "./utils/attachment-registry.js";
 import { getRandomHint } from "./utils/hints.js";
@@ -65,6 +66,7 @@ import { loadScheduledTasks, cronMatches, markTaskRun } from "./config/scheduler
 import { getSharedCoordinator, reconcileWorkflowRunsOnStartup, startScheduleTicker, stopScheduleTicker } from "./background-jobs-integration.js";
 import { getSandboxName, isSandboxRequired, runInSandbox } from "./utils/sandbox.js";
 import { getCurrentBranchLabel } from "./utils/git.js";
+import { resolvedCwd } from "./utils/fs.js";
 import { formatWorkspaceSegment } from "./utils/workspace-label.js";
 import { basename } from "node:path";
 import { expandFileMentions } from "./utils/file-mentions.js";
@@ -101,12 +103,6 @@ interface Props {
   shutdownRef?: { current: (() => Promise<void>) | null };
   detachedSessionRef?: { current: string | null };
 }
-
-const BANNER: DisplayMessage = {
-  id: "banner",
-  role: "banner",
-  content: "",
-};
 
 interface QueuedRequest {
   id: number;
@@ -165,6 +161,13 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
   const [config, setConfig] = useState(() => ({
     ...initialConfig,
     permissionMode: resolveResumePermissionMode(initialConfig, { savedPermissionMode: resumePermissionMode }),
+  }));
+  // The banner reflects the launch configuration; later changes show in the footer.
+  const [banner] = useState<DisplayMessage>(() => ({
+    id: "banner",
+    role: "banner",
+    content: `${initialConfig.provider}/${initialConfig.model}`,
+    projectDir: resolvedCwd(),
   }));
   const modelSelectionVersion = useRef(0);
   const activeProvider = useMemo<LLMProvider | null>(() => {
@@ -327,6 +330,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     loadedPlugins,
     mcpServers,
     getMCPAuthenticationRequired,
+    getMCPServerStatuses,
     authenticateMCPServer,
     logoutMCPServer,
     mcpPromptCommands,
@@ -827,9 +831,23 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     insertLabelRef.current?.(text);
   }, []);
 
+  /** A paste that is only image file paths (e.g. a dragged-in screenshot) attaches as image tiles. */
+  const handleImagePaths = useCallback((paths: string[], rawText: string) => {
+    composerEditVersionRef.current++;
+    void attachDroppedImages(paths).then((result) => {
+      if (result.status === "attached") {
+        updateAttachments((prev) => [...prev, ...result.attachments]);
+        insertLabelRef.current?.(result.attachments.map((a) => a.label).join(" "));
+        return;
+      }
+      insertLabelRef.current?.(rawText);
+      if (result.notice) reportNotice(result.notice, "warning");
+    });
+  }, [updateAttachments, reportNotice]);
+
   // Disable paste capture while any picker (wizard, model selector, etc.) is active
   // so paste events don't silently land in the hidden InputPrompt buffer
-  useClipboardImageDetector(handleClipboardImage, !voice.phase && !pickerActive && !queueActive && !pendingConfirmation && !pendingContextWindowRequest, handleLargePaste, handleShortPaste);
+  useClipboardImageDetector(handleClipboardImage, !voice.phase && !pickerActive && !queueActive && !pendingConfirmation && !pendingContextWindowRequest, handleLargePaste, handleShortPaste, handleImagePaths);
 
   /** Run a side query independently so it never delays the active agent turn. */
   const runPsQuery = useCallback(async (query: { text: string; blocks: ContentBlock[] }) => {
@@ -1613,6 +1631,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
             steer: (directive) => steer(directive, focusedSubagent?.id),
             steerTargetId: focusedSubagent?.id,
             getMCPAuthenticationRequired,
+            getMCPServerStatuses,
             authenticateMCPServer,
             logoutMCPServer,
             getDebugState: () => ({
@@ -1719,7 +1738,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
           if (result) {
             switch (result.type) {
               case "message": {
-                const message: DisplayMessage = { id: `sys-${++sysMessageId}`, role: "system", content: result.text, skipPathFormatting: (result as { preservePaths?: boolean }).preservePaths };
+                const message: DisplayMessage = { id: `sys-${++sysMessageId}`, role: "system", content: result.text, skipPathFormatting: (result as { preservePaths?: boolean }).preservePaths, plainText: result.plainText };
                 if (/^\/(steer|plan)(?:\s|$)/i.test(trimmed)) {
                   addDisplayMessage(message);
                 } else {
@@ -1808,7 +1827,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
         }
       }
     },
-    [steer, focusedSubagent, detachCurrentSession, config, conversation, clearMessages, refreshPlan, exit, submit, addDisplayMessage, updateAttachments, isLoading, isWorkerAttached, pendingConfirmation, isGenerationPaused, interveneWhilePaused, tokenUsage, loadedPlugins, mcpServers, getMCPAuthenticationRequired, authenticateMCPServer, logoutMCPServer, mcpResourceCount, mcpPromptCount, runPsQuery, refreshDisplay, loadSession, activateSession, renameSession, sessionId, updateQueue, showStatusLine, reportNotice, notices, showQueuedCommandNotice, voice.start, voice.isActive, stdout.isTTY, stdin.isTTY, createWorkflowJobDeps],
+    [steer, focusedSubagent, detachCurrentSession, config, conversation, clearMessages, refreshPlan, exit, submit, addDisplayMessage, updateAttachments, isLoading, isWorkerAttached, pendingConfirmation, isGenerationPaused, interveneWhilePaused, tokenUsage, loadedPlugins, mcpServers, getMCPAuthenticationRequired, getMCPServerStatuses, authenticateMCPServer, logoutMCPServer, mcpResourceCount, mcpPromptCount, runPsQuery, refreshDisplay, loadSession, activateSession, renameSession, sessionId, updateQueue, showStatusLine, reportNotice, notices, showQueuedCommandNotice, voice.start, voice.isActive, stdout.isTTY, stdin.isTTY, createWorkflowJobDeps],
   );
 
   // Explicit Enter sends the snapshot only after the helper has released ownership.
@@ -1841,8 +1860,8 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     pickerActive, queueActive, queueBlocked, queuedRequests, requestCompletion, handleSubmit, updateQueue, showStatusLine, voice.phase, voice.isActive]);
 
   const allMessages = useMemo(() => {
-    return [BANNER, ...messages];
-  }, [messages]);
+    return [banner, ...messages];
+  }, [banner, messages]);
 
   // Explicit new user turns follow the tail; asynchronous replies and notices
   // should not pull the reader away from older messages.
@@ -1996,7 +2015,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
             {systemMessages.map((msg) => {
               const displayContent = msg.skipPathFormatting ? msg.content : terminalRelativePaths(msg.content);
               const hasMarkdown = /^#{1,3}\s|^\*\*|\*\*$|^- \*\*|```/.test(displayContent);
-              if (hasMarkdown && displayContent.length > 200) {
+              if (!msg.plainText && hasMarkdown && displayContent.length > 200) {
                 return (
                   <Box key={msg.id} flexDirection="column">
                     <Text dimColor>{renderMarkdown(displayContent)}</Text>
@@ -2324,6 +2343,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
                 category: c.description.startsWith("[agent]") ? "agent" as const : "command" as const,
                 argumentHint: c.argumentHint,
                 autoSubmit: c.autoSubmit,
+                argumentChoices: c.argumentChoices,
               })),
             ]}
             keybindings={keybindings}

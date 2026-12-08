@@ -1,5 +1,6 @@
 import { stripVTControlCharacters } from "node:util";
 import sliceAnsi from "slice-ansi";
+import { visualLen } from "../utils/wrap-text.js";
 import type { SlashCommand, CommandResult, CommandContext } from "./types.js"
 import { type AgavConfig } from "../config/config.js";
 import { providerSetupHints, orgPolicyError } from "../config/startup.js";
@@ -10,11 +11,25 @@ import { extendSelection, getSelectedText, type SelectionRange } from "../ink/se
 import { writeClipboard, type ClipboardResult } from "../ink/termio/clipboard.js";
 import { CURSOR_HOME, decreset, decset, DISABLE_MOUSE_TRACKING, ENABLE_MOUSE_TRACKING, ERASE_DISPLAY } from "../ink/termio/dec.js";
 
+/** Format an on-disk model size in bytes using compact IEC units (e.g. "4.7 GiB"). */
+function formatModelSize(bytes: number): string {
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let value = bytes;
+  let unitIdx = 0;
+  while (value >= 1024 && unitIdx < units.length - 1) {
+    value /= 1024;
+    unitIdx++;
+  }
+  return unitIdx === 0 ? `${Math.round(value)} B` : `${value.toFixed(1)} ${units[unitIdx]}`;
+}
+
 export interface FetchedModel {
   id: string;
   provider: string;
   /** Real context window reported by the provider's model listing, when available. */
   contextWindow?: number;
+  /** On-disk size in bytes reported by local model catalogs (e.g. Ollama), when available. */
+  sizeBytes?: number;
 }
 
 async function fetchAnthropicModels(apiKey: string): Promise<FetchedModel[]> {
@@ -164,9 +179,13 @@ async function fetchOllamaModels(baseUrl: string): Promise<FetchedModel[]> {
       signal: AbortSignal.timeout(3000),
     });
     if (!res.ok) return [];
-    const data = (await res.json()) as { models?: { name: string }[] };
+    const data = (await res.json()) as { models?: { name: string; size?: unknown }[] };
     return (data.models ?? [])
-      .map((m) => ({ id: m.name, provider: "ollama" }))
+      .map((m) => ({
+        id: m.name,
+        provider: "ollama",
+        sizeBytes: typeof m.size === "number" && Number.isFinite(m.size) && m.size > 0 ? m.size : undefined,
+      }))
       .sort((a, b) => a.id.localeCompare(b.id));
   } catch {
     return [];
@@ -287,13 +306,19 @@ function pickModel(
   currentModel: string,
   currentProvider: string,
   title = "Select Model",
+  // Row to highlight first, when it differs from the active one: `/model <name>`
+  // starts on the requested model, which is not active until the user picks it.
+  initial: { id: string; provider: string } = { id: currentModel, provider: currentProvider },
 ): Promise<FetchedModel | null> {
   const stdin = process.stdin;
   const wasRaw = stdin.isRaw;
   stdin.setRawMode(true);
   stdin.resume();
 
-  let selected = Math.max(0, models.findIndex((m) => m.id === currentModel));
+  // Two providers can offer the same model ID, so the active row is the
+  // provider and model together; without that exact pair, start on the first row.
+  const isActive = (m: FetchedModel) => m.id === currentModel && m.provider === currentProvider;
+  let selected = Math.max(0, models.findIndex((m) => m.id === initial.id && m.provider === initial.provider));
   let filter = "";
   let visibleLines: string[] = [];
   let visibleStart = 0;
@@ -342,16 +367,23 @@ function pickModel(
     firstModelRow = lines.length;
     visibleModels = filtered.slice(scrollStart, scrollEnd);
 
+    const width = Math.max(1, (process.stdout.columns || 80) - 1);
+
     for (let i = scrollStart; i < scrollEnd; i++) {
       const m = filtered[i]!;
       const isSel = i === selected;
-      const active = m.id === currentModel ? " ◀" : "";
+      const active = isActive(m) ? " ◀" : "";
       const providerTag = m.provider !== currentProvider ? ` [${m.provider}]` : "";
       const contextTag = m.contextWindow ? ` (${formatContextWindow(m.contextWindow)} ctx)` : "";
+      const sizeTag = m.sizeBytes ? ` (${formatModelSize(m.sizeBytes)})` : "";
+      const prefix = isSel ? "  ❯ " : "    ";
+      const suffix = isSel ? " " : "";
+      // Measure in terminal columns, as the row is clipped below: wide characters take two.
+      const showSize = Boolean(sizeTag)
+        && visualLen(`${prefix}${m.id}${contextTag}${sizeTag}${providerTag}${active}${suffix}`) <= width;
+      const rowText = `${prefix}${m.id}${contextTag}${showSize ? sizeTag : ""}${providerTag}${active}${suffix}`;
 
-      lines.push(isSel
-        ? `\x1b[46;30m  ❯ ${m.id}${contextTag}${providerTag}${active} \x1b[0m`
-        : `\x1b[2m    ${m.id}${contextTag}${providerTag}${active}\x1b[0m`);
+      lines.push(isSel ? `\x1b[46;30m${rowText}\x1b[0m` : `\x1b[2m${rowText}\x1b[0m`);
     }
 
     for (let i = scrollEnd - scrollStart; i < pageSize; i++) {
@@ -363,7 +395,6 @@ function pickModel(
     }
 
     // Keep terminal coordinates aligned with the picker rows, including on narrow screens.
-    const width = Math.max(1, (process.stdout.columns || 80) - 1);
     const frame = lines.map(line => sliceAnsi(line, 0, width));
     visibleLines = frame.map(stripVTControlCharacters);
     const painted = frame.map((line, y) => {
@@ -559,11 +590,12 @@ function pickModel(
         return;
       }
 
-      if (key.length === 1 && key >= " " && key <= "~") {
-        filter += key;
+      // One read can carry several printable characters; escape sequences are never text.
+      const text = key.startsWith("\x1b") ? "" : key.replace(/[^ -~]/g, "");
+      if (text) {
+        filter += text;
         selected = 0;
         render();
-        return;
       }
     }
 
@@ -590,7 +622,9 @@ export const modelCommand: SlashCommand = {
         context.setPickerActive(true);
         const resumeTerminal = context.suspendTerminal();
         try {
-          match = await pickModel(matches, model, context.config.provider, `Select provider for ${model}`) ?? undefined;
+          // `◀` marks the configured pair; the highlight starts on the requested model.
+          match = await pickModel(matches, context.config.model, context.config.provider, `Select provider for ${model}`,
+            { id: model, provider: context.config.provider }) ?? undefined;
           selectedFromAmbiguousMatches = Boolean(match);
         } finally {
           resumeTerminal();

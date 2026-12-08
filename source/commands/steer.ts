@@ -70,6 +70,7 @@ export const steerCommand: SlashCommand = {
   name: "steer",
   description: "Add context or direction to guide the agent",
   argumentHint: "<directive>",
+  argumentChoices: ["list", "remove", "clear"],
   usage: "Usage: /steer <directive>\n\n  /steer be concise       Add a steering directive\n  /steer list             Show active steers\n  /steer remove <N>       Remove a specific steer\n  /steer clear            Remove all steers\n\nTargets the main agent, or only the inspected subagent while its inspector is open.\nWorks during foreground and background-worker turns, before the next safe step.\nMain-agent steers persist for subsequent main turns; they are not inherited by children.\nList/remove/clear management is unavailable in a worker or subagent inspector.",
   async execute(args: string, contextArg?: CommandContext): Promise<CommandResult> {
     const trimmed = args.trim();
