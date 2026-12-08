@@ -41,7 +41,7 @@ export type AgentEvent =
   | { type: "tool_confirmation_request"; toolName: string; toolCallId: string; input: Record<string, unknown>; diffLines?: import("../utils/diff.js").DiffLine[]; warning?: string }
   | { type: "tool_result"; toolName: string; toolCallId?: string; output: string; isError: boolean; diffLines?: import("../utils/diff.js").DiffLine[] }
   | { type: "assistant_message_complete"; text: string }
-  | { type: "turn_complete" }
+  | { type: "turn_complete"; stepLimit?: number }
   | { type: "steer_applied"; directives: string[] }
   | { type: "usage"; inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number }
   | { type: "error"; error: Error; reason?: "iterations_exhausted" | "provider_idle_timeout" };
@@ -915,7 +915,12 @@ export async function* runAgentLoop(
         return;
       }
       if (lateSteers.length > 0) continue;
-      yield { type: "turn_complete" };
+      // A first response can finish naturally even when it uses the only step. That
+      // ambiguity exists only for a one-step budget: with a larger budget, a turn whose
+      // first step is its last (an automatic plan continuation, say) ran out of shared steps.
+      const stoppedAtLimit = isLastStep && !canContinue
+        && (iteration > 0 || initialToolCall !== undefined || iterationsBudget.total > 1);
+      yield { type: "turn_complete", ...(stoppedAtLimit ? { stepLimit: iterationsBudget.total } : {}) };
       return;
     }
 

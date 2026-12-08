@@ -452,7 +452,7 @@ describe("provider response idle timeout", () => {
     expect(confirmTool).toHaveBeenCalledTimes(1);
     expect(toolDef.execute).toHaveBeenCalledTimes(1);
     expect(events.some(e => e.type === "error")).toBe(false);
-    expect(events).toContainEqual({ type: "turn_complete" });
+    expect(events).toContainEqual(expect.objectContaining({ type: "turn_complete" }));
     expect(conversation.getMessages().at(-1)?.content).toEqual([
       { type: "text", text: "Task completed successfully" },
     ]);
