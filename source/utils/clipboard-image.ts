@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { join } from "node:path";
 import { readFile, stat, mkdir, writeFile } from "node:fs/promises";
 import { downscaleImage, IMAGE_LONG_EDGE, IMAGE_QUALITY, MAX_RAW_IMAGE_BYTES } from "./media-tools.js";
+import { readImageDimensions } from "./image-dimensions.js";
 
 export interface ClipboardImage {
   base64: string;
@@ -50,30 +51,15 @@ export async function getClipboardImage(): Promise<ClipboardImage | null> {
     const data = await readFile(tempPath);
     const base64 = data.toString("base64");
 
-    let width = 0;
-    let height = 0;
-    try {
-      const out = await runCmd("file", [tempPath]);
-      const match = out.match(/(\d+)\s*x\s*(\d+)/);
-      if (match) {
-        width = parseInt(match[1]!, 10);
-        height = parseInt(match[2]!, 10);
-      }
-    } catch {}
+    // Read the size from the PNG header rather than `file`, whose output starts with
+    // the temp path (under the working directory, which may contain "NxN") and
+    // which Windows does not have.
+    const { width, height } = readImageDimensions(data) ?? { width: 0, height: 0 };
 
     return { base64, mediaType: "image/png", width, height, filePath: tempPath };
   } catch {
     return null;
   }
-}
-
-function runCmd(cmd: string, args: string[]): Promise<string> {
-  return new Promise((resolve, reject) => {
-    execFile(cmd, args, { timeout: 5000 }, (err, stdout) => {
-      if (err) reject(err);
-      else resolve(stdout);
-    });
-  });
 }
 
 function tryPngpaste(tempPath: string): Promise<boolean> {

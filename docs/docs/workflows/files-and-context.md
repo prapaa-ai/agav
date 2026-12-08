@@ -47,6 +47,8 @@ Paste the same text again immediately, without editing the prompt, to expand the
 
 Paste an image from the clipboard to attach it when the terminal and operating system integration supports clipboard image extraction. Clipboard images are saved under `.agav/images/` in the working directory and rely on platform clipboard helpers: on macOS, `pngpaste` or `osascript`; on Linux, `wl-paste` (Wayland) or `xclip` (X11). Backspace immediately after an attachment label removes it before submission.
 
+Drag an image file onto the terminal to attach it. Most terminals paste the dropped file's path, and when a paste consists only of paths to existing PNG, JPEG, GIF, WebP, or BMP files, each becomes an image attachment instead of text. Quoted paths, backslash-escaped spaces, and `file://` URLs work. If any of the files is missing, unsupported, or over 20 MB, the paste is inserted as text instead; an oversized image also shows a notice. Image labels show the size read from the image file itself.
+
 ## Ask a side question
 
 | Command | Intent |

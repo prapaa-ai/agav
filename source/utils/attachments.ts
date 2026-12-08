@@ -1,9 +1,9 @@
 import { readFile, stat } from "node:fs/promises";
 import { resolve, extname, basename } from "node:path";
 import { fileURLToPath } from "node:url";
-import { execFileSync } from "node:child_process";
 import type { ContentBlock } from "../providers/types.js";
 import { registerAttachment, unregisterAttachment } from "./attachment-registry.js";
+import { readImageDimensions } from "./image-dimensions.js";
 
 export type AttachmentKind = "paste" | "image" | "file";
 
@@ -36,6 +36,9 @@ const IMAGE_MEDIA: Record<string, string> = {
   ".webp": "image/webp",
   ".bmp": "image/bmp",
 };
+
+/** Largest image that can be attached; dropped paths over this get a notice. */
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 
 let counter = 0;
 
@@ -123,23 +126,16 @@ export async function createImageAttachment(filePath: string): Promise<Attachmen
 
   try {
     const info = await stat(resolved);
-    if (info.size > 20 * 1024 * 1024) return null;
+    if (info.size > MAX_IMAGE_BYTES) return null;
 
     const data = await readFile(resolved);
     const base64 = data.toString("base64");
     const mediaType = IMAGE_MEDIA[ext] ?? "image/png";
 
-    let width = 0;
-    let height = 0;
-    try {
-      // Try to get dimensions via `file` command
-      const out = execFileSync("file", [resolved], { timeout: 3000 }).toString();
-      const match = out.match(/(\d+)\s*x\s*(\d+)/);
-      if (match) {
-        width = parseInt(match[1]!, 10);
-        height = parseInt(match[2]!, 10);
-      }
-    } catch {}
+    // Read the size from the image header. The `file` command used before put the
+    // path first in its output, so a name like icon-64x64.png or a JPEG's pixel
+    // density ("density 72x72") was taken as the size, and Windows has no `file`.
+    const { width, height } = readImageDimensions(data) ?? { width: 0, height: 0 };
 
     const id = nextAttachmentId();
     const dimStr = width && height ? `${width}x${height}` : "unknown size";
@@ -227,8 +223,6 @@ export function createFileAttachment(absPath: string, relPath: string): Attachme
   registerAttachment(attachment);
   return attachment;
 }
-
-const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 
 /**
  * Split a pasted string into shell-style words: single or double quotes group
