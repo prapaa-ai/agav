@@ -20,4 +20,4 @@ At an **Allow …?** prompt, **Y** or **Enter** approves the current call, **N**
 
 Workflow approvals use the same mouse-safe controls. In an environment checklist, click a variable row to toggle it without approving the workflow, or use the wheel to move through a long checklist. Click **y: Approve** or **n/ESC: Deny** only when you are ready to decide. Workflow tool consent is single-invocation approval: click **y: Approve** or **n/ESC: Deny**, and it never grants ongoing tool permissions.
 
-To pause and provide new direction, use **Ctrl+B** or **Alt+P** rather than exiting. See [Keybindings](/reference/keybindings#pause-and-intervene-mid-turn). To leave Agav, use **Ctrl+C** with no active Agav text selection, or `/exit`. With an active selection, Ctrl+C copies instead.
+To pause and provide new direction, use **Ctrl+B** or **Alt+P** (**Option+P** on macOS) rather than exiting. See [Keybindings](/reference/keybindings#pause-and-intervene-mid-turn). To leave Agav, use **Ctrl+C** with no active Agav text selection, or `/exit`. With an active selection, Ctrl+C copies instead.

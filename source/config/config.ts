@@ -233,7 +233,7 @@ export const PROJECT_CONFIG_TEMPLATE = {
     eg: false,
   },
   showThinking: {
-    description: "Whether to display the model's reasoning/thinking text as it streams. Toggle with Ctrl+T at runtime.",
+    description: "Whether to display the model's reasoning/thinking text as it streams. Toggle at runtime with the toggleThinking shortcut (Ctrl+T by default; on macOS, Cmd+T also works in terminals that report Cmd).",
     type: "boolean",
     eg: false,
   },

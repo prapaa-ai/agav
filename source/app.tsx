@@ -60,7 +60,7 @@ import { getRandomHint } from "./utils/hints.js";
 import { getClipboardImage, type ClipboardImage } from "./utils/clipboard-image.js";
 import { getClipboardText } from "./utils/clipboard-text.js";
 import { useClipboardImageDetector } from "./hooks/use-paste-handler.js";
-import { KeybindingResolver, GLOBAL_ACTIONS, formatKeybinding, formatKeybindings, formatUsableKeybinding, normalizeKeyEvent, type Keybindings } from "./config/keybindings.js";
+import { KeybindingResolver, GLOBAL_ACTIONS, formatKeybinding, formatKeybindings, formatKeyStroke, formatUsableKeybinding, normalizeKeyEvent, type Keybindings } from "./config/keybindings.js";
 import { getLoopStatus, stopActiveLoop } from "./commands/loop.js";
 import { loadScheduledTasks, cronMatches, markTaskRun } from "./config/scheduler.js";
 import { getSharedCoordinator, reconcileWorkflowRunsOnStartup, startScheduleTicker, stopScheduleTicker } from "./background-jobs-integration.js";
@@ -1262,7 +1262,8 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     // that happens to use the same stroke would otherwise fire both. Ignoring
     // strokes the resolver already claimed keeps the two schemes from overlapping.
     if (match.action) return;
-    if (key.ctrl && char === "o" && !pendingConfirmation) {
+    // Cmd counts as Ctrl on macOS, as it does for bound shortcuts (see eventStroke).
+    if ((key.ctrl || (key.super && process.platform === "darwin")) && char === "o" && !pendingConfirmation) {
       setShowCompactionSummary((prev) => !prev);
     }
     if ((key.ctrl || key.super) && char === "v" && !pendingConfirmation) {
@@ -2064,7 +2065,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
           <Box flexDirection="column" marginBottom={1} marginLeft={2} borderStyle="single" borderColor="gray" paddingX={1}>
             <Text bold dimColor>Compaction Summary</Text>
             <Text dimColor>{terminalRelativePaths(conversation.lastCompactionSummary)}</Text>
-            <Text dimColor italic>{"\n"}Ctrl+O to close</Text>
+            <Text dimColor italic>{"\n"}{formatKeyStroke("ctrl+o")} to close</Text>
           </Box>
         )}
 

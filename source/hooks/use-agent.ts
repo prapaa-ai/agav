@@ -1,6 +1,7 @@
 import { useState, useCallback, useRef, useEffect } from "react";
 import { useApp } from "../ink/index.js";
 import type { DisplayMessage } from "../components/message-list.js";
+import { formatKeyStroke } from "../config/keybindings.js";
 import type { ToolCallInfo } from "../components/tool-call-display.js";
 import type { LLMProvider, ContentBlock, InvocationReason, Message } from "../providers/types.js";
 import type { AgavConfig } from "../config/config.js";
@@ -1448,7 +1449,7 @@ export function useAgent(
                   {
                     id: nextId(),
                     role: "system",
-                    content: `\x1b[2mAuto-compacted: ${event.droppedCount} messages summarized (Ctrl+O to see full summary)\x1b[0m`,
+                    content: `\x1b[2mAuto-compacted: ${event.droppedCount} messages summarized (${formatKeyStroke("ctrl+o")} to see full summary)\x1b[0m`,
                   },
                 ]);
                 break;

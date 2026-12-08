@@ -330,10 +330,30 @@ export class KeybindingResolver {
   }
 }
 
-/** Returns "" for an unbound action, so callers can leave its hint out. */
-export function formatKeybinding(bindings: Keybindings, action: KeybindingAction): string {
+/**
+ * Whether hints should also offer Cmd for Ctrl shortcuts. On macOS, a terminal
+ * that speaks the enhanced (kitty) keyboard protocol reports Cmd, and
+ * eventStroke treats Cmd as Ctrl there, so both keys work. Which one reaches
+ * Agav depends on the host app: VS Code and Cursor, for example, keep many Ctrl
+ * shortcuts for themselves. Without the protocol Cmd never reaches Agav.
+ */
+let offerCmdForCtrl = false;
+
+/** Record what the terminal can deliver; called once at startup after detection. */
+export function setKeyHintCapabilities({ enhancedKeyboard }: { enhancedKeyboard: boolean }): void {
+  offerCmdForCtrl = process.platform === "darwin" && enhancedKeyboard;
+}
+
+/**
+ * Cmd shortcuts macOS apps keep for themselves (quit, close, copy, paste, ...).
+ * Pressing Cmd+Q for Agav's Ctrl+Q would quit the terminal, so these are never
+ * offered as Cmd.
+ */
+const MAC_RESERVED_CMD_KEYS = new Set(["q", "w", "c", "v", "x", "z", "a", "h", "m", "tab", "space"]);
+
+function formatStroke(stroke: string, ctrlName: string): string {
   const names: Record<string, string> = {
-    ctrl: "Ctrl",
+    ctrl: ctrlName,
     shift: "Shift",
     meta: process.platform === "darwin" ? "Option" : "Alt",
     escape: "Esc",
@@ -342,13 +362,33 @@ export function formatKeybinding(bindings: Keybindings, action: KeybindingAction
     up: "Up",
     down: "Down",
   };
-  return bindings[action]
-    .map((binding) => binding.split(" ")
-    .map((stroke) => stroke.split("+").map((part) => {
-      return names[part] ?? (part.length === 1 ? part.toUpperCase() : part);
-    }).join("+"))
-    .join(" "))
-    .join(" / ");
+  return stroke.split("+").map((part) => names[part] ?? (part.length === 1 ? part.toUpperCase() : part)).join("+");
+}
+
+/** The display forms of one binding: the Ctrl form, plus a Cmd form where macOS can deliver it. */
+function formatBinding(binding: string): string[] {
+  const strokes = binding.split(" ");
+  const ctrlForm = strokes.map((stroke) => formatStroke(stroke, "Ctrl")).join(" ");
+  const usesCtrl = strokes.some((stroke) => stroke.split("+").includes("ctrl"));
+  const reserved = strokes.some((stroke) => {
+    const parts = stroke.split("+");
+    return parts.includes("ctrl") && MAC_RESERVED_CMD_KEYS.has(parts[parts.length - 1]!);
+  });
+  if (!offerCmdForCtrl || !usesCtrl || reserved) return [ctrlForm];
+  return [ctrlForm, strokes.map((stroke) => formatStroke(stroke, "Cmd")).join(" ")];
+}
+
+/**
+ * Format one key stroke or chord that is not a configurable action (for example
+ * "ctrl+o"), with the same platform rules as formatKeybinding.
+ */
+export function formatKeyStroke(binding: string): string {
+  return formatBinding(binding).join(" / ");
+}
+
+/** Returns "" for an unbound action, so callers can leave its hint out. */
+export function formatKeybinding(bindings: Keybindings, action: KeybindingAction): string {
+  return bindings[action].flatMap(formatBinding).join(" / ");
 }
 
 /**
