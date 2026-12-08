@@ -30,7 +30,8 @@ import {
 } from "../agent/planner.js";
 import { MCPAuthenticationRequiredError } from "../mcp/oauth.js";
 import { formatMCPAuthenticationWarning } from "../mcp/auth-status.js";
-import { MCPManager } from "../mcp/manager.js";
+import { MCPManager, isMCPServerConfig } from "../mcp/manager.js";
+import type { MCPServerStatus } from "../mcp/manager.js";
 import { createPromptCommand } from "../mcp/prompt-command.js";
 import type { SlashCommand } from "../commands/types.js";
 import { loadPlugins } from "../plugins/loader.js";
@@ -143,6 +144,7 @@ interface UseAgentReturn {
   loadedPlugins: string[];
   mcpServers: string[];
   getMCPAuthenticationRequired: () => string[];
+  getMCPServerStatuses: () => MCPServerStatus[];
   logoutMCPServer: (name: string) => Promise<void>;
   authenticateMCPServer: (name: string) => Promise<void>;
   mcpPromptCommands: SlashCommand[];
@@ -582,12 +584,8 @@ export function useAgent(
       if (config.mcpServers) {
         await Promise.all(Object.entries(config.mcpServers).map(async ([name, serverConfig]) => {
           // Skip non-server entries: schema metadata keys (description, eg, etc.)
-          // and malformed values. A valid server config must have either `command`
-          // (stdio) or `url` (remote) — anything else is not a real server entry.
-          if (typeof serverConfig !== "object" || serverConfig === null
-            || !("command" in serverConfig || "url" in serverConfig)) {
-            return;
-          }
+          // and malformed values.
+          if (!isMCPServerConfig(serverConfig)) return;
           try {
             await mcpManagerRef.current.startServer(name, serverConfig);
             syncMcpState();
@@ -1970,6 +1968,9 @@ export function useAgent(
     loadedPlugins,
     mcpServers,
     getMCPAuthenticationRequired: () => mcpManagerRef.current.getAuthenticationRequired(),
+    getMCPServerStatuses: () => Object.entries(configRef.current.mcpServers ?? {})
+      .filter(([, serverConfig]) => isMCPServerConfig(serverConfig))
+      .map(([name]) => mcpManagerRef.current.getServerStatus(name)),
     logoutMCPServer: async (name: string) => {
       const server = Object.hasOwn(configRef.current.mcpServers ?? {}, name) ? configRef.current.mcpServers![name] : undefined;
       if (!server || typeof server !== "object" || !server.url) throw new Error(`MCP server "${name}" is not a configured remote server.`);

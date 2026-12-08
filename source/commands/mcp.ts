@@ -1,4 +1,18 @@
+import type { MCPServerStatus } from "../mcp/manager.js";
 import type { SlashCommand } from "./types.js";
+
+function describeStatus(status: MCPServerStatus): string {
+  switch (status.state) {
+    case "connected":
+      return `  ${status.name}: connected, ${status.toolCount} tool${status.toolCount === 1 ? "" : "s"}`;
+    case "starting":
+      return `  ${status.name}: starting`;
+    case "authentication-required":
+      return `  ${status.name}: needs sign-in (/mcp auth ${status.name})`;
+    case "failed":
+      return `  ${status.name}: failed to start: ${status.error}`;
+  }
+}
 
 export const mcpCommand: SlashCommand = {
   name: "mcp",
@@ -7,12 +21,22 @@ export const mcpCommand: SlashCommand = {
   async execute(args, context) {
     const input = args.trim();
     if (!input || input === "list") {
+      const hint = "Run /mcp auth <name> to sign in. Only this explicit action opens your browser.";
+      const statuses = context.getMCPServerStatuses?.();
+      if (statuses) {
+        if (!statuses.length) return { type: "message", text: "No MCP servers are configured." };
+        return { type: "message", text: [
+          `MCP servers (${statuses.length}):`,
+          ...statuses.map(describeStatus),
+          hint,
+        ].join("\n") };
+      }
       const connected = context.getDebugState().mcpServers;
       const pending = context.getMCPAuthenticationRequired?.() ?? [];
       return { type: "message", text: [
         `Connected MCP servers: ${connected.length ? connected.join(", ") : "none"}`,
         `Authentication required: ${pending.length ? pending.join(", ") : "none"}`,
-        "Run /mcp auth <name> to sign in. Only this explicit action opens your browser.",
+        hint,
       ].join("\n") };
     }
     const logout = /^logout\s+(.+)$/.exec(input);
