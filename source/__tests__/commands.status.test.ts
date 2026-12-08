@@ -8,12 +8,16 @@ import { ToolRegistry } from "../tools/registry.js";
 import { getSandboxName } from "../utils/sandbox.js";
 import { estimateTokens } from "../utils/tokens.js";
 import { terminalRelativePaths, _clearConfigCache } from "../utils/display-path.js";
+import { describeInstructionSources } from "../utils/project-instructions.js";
+import { loadMemories, type MemoryEntry } from "../config/memory.js";
 
 // Match /context's boundaries so occupancy is deterministic: a fixed base
 // system prompt and a single-skill catalog.
 vi.mock("../utils/system-prompt.js", () => ({ buildSystemPrompt: async () => "baseline" }));
 vi.mock("../skills/loader.js", () => ({ getCachedSkills: () => [{ name: "demo" }], buildSkillCatalog: () => "skill catalog" }));
 vi.mock("../config/history.js", () => ({ loadSession: vi.fn() }));
+vi.mock("../utils/project-instructions.js", () => ({ describeInstructionSources: vi.fn() }));
+vi.mock("../config/memory.js", () => ({ loadMemories: vi.fn() }));
 
 const savedSession: SessionRecord = {
   id: "58946600-71d2-4aa1-9b40-8d62ba13b812",
@@ -78,6 +82,8 @@ async function statusText(context: CommandContext): Promise<string> {
 describe("commands/status", () => {
   beforeEach(() => {
     vi.mocked(loadSession).mockReset().mockResolvedValue(null);
+    vi.mocked(describeInstructionSources).mockReset().mockResolvedValue({ global: null, project: null, skipped: [] });
+    vi.mocked(loadMemories).mockReset().mockResolvedValue([]);
   });
 
   it("exposes expected command metadata", () => {
@@ -217,6 +223,55 @@ describe("commands/status", () => {
 
     const text = await statusText(context);
     expect(text).toContain("MCP servers:  0 connected");
+  });
+
+  it("shows no instruction files and no memories", async () => {
+    const lines = (await statusText(createContext())).split("\n");
+
+    expect(lines).toContain("  Instructions: none");
+    expect(lines).toContain("  Memories:     0 saved");
+  });
+
+  it("lists the instruction files in use with sizes and notes skipped files", async () => {
+    vi.mocked(describeInstructionSources).mockResolvedValue({
+      global: { path: "/home/me/.agav/AGAV.md", bytes: 1536 },
+      project: { path: "/repo/AGAV.md", bytes: 340 },
+      skipped: [
+        { path: "/repo/.agavrc", bytes: 12, reason: "overridden" },
+        { path: "/repo/empty/AGAV.md", bytes: 0, reason: "empty" },
+      ],
+    });
+    vi.mocked(loadMemories).mockResolvedValue([{}, {}, {}] as MemoryEntry[]);
+
+    const text = await statusText(createContext());
+    const lines = text.split("\n");
+    const at = lines.indexOf("  Instructions: global /home/me/.agav/AGAV.md (1.5 KB) · project /repo/AGAV.md (340 B)");
+    expect(at).toBeGreaterThan(-1);
+    expect(lines.slice(at + 1, at + 4)).toEqual([
+      "                skipped /repo/.agavrc: AGAV.md takes precedence",
+      "                skipped /repo/empty/AGAV.md: empty",
+      "  Memories:     3 saved",
+    ]);
+  });
+
+  it("shows a project-only instruction file", async () => {
+    vi.mocked(describeInstructionSources).mockResolvedValue({
+      global: null,
+      project: { path: "/repo/.agavrc", bytes: 2 * 1024 * 1024 },
+      skipped: [],
+    });
+
+    expect((await statusText(createContext())).split("\n")).toContain("  Instructions: project /repo/.agavrc (2.0 MB)");
+  });
+
+  it("still renders when instructions or memories cannot be read", async () => {
+    vi.mocked(describeInstructionSources).mockRejectedValue(new Error("EACCES"));
+    vi.mocked(loadMemories).mockRejectedValue(new Error("EACCES"));
+
+    const lines = (await statusText(createContext())).split("\n");
+    expect(lines).toContain("  Instructions: unavailable");
+    expect(lines).toContain("  Memories:     unavailable");
+    expect(lines.some((l) => l.startsWith("  MCP servers:"))).toBe(true);
   });
 
   it("reports the effective session permission mode, not the config default", async () => {

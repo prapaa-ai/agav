@@ -11,6 +11,21 @@ interface ToolMeta {
   bookkeeping?: boolean;
 }
 
+const MAX_SUMMARY_LENGTH = 60;
+
+function shorten(text: string): string {
+  return text.length > MAX_SUMMARY_LENGTH ? text.slice(0, MAX_SUMMARY_LENGTH) + "..." : text;
+}
+
+/**
+ * Drop any `user:password@` part from a URI's authority so a summary never
+ * shows credentials. Works for any scheme, since MCP resource URIs are often
+ * not http(s) (for example `postgres://user:secret@db/table`).
+ */
+function withoutCredentials(uri: string): string {
+  return uri.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#]*@/i, "$1");
+}
+
 const TOOL_META: Record<string, ToolMeta> = {
   read_file: {
     label: "Read File",
@@ -66,6 +81,14 @@ const TOOL_META: Record<string, ToolMeta> = {
   fetch_url: {
     label: "Fetch URL",
     formatSummary: (input) => String(input.url ?? ""),
+  },
+  activate_skill: {
+    label: "Skill",
+    formatSummary: (input) => shorten(String(input.name ?? "")),
+  },
+  mcp_read_resource: {
+    label: "Read resource",
+    formatSummary: (input) => shorten(withoutCredentials(String(input.uri ?? ""))),
   },
   update_plan: {
     // "Update Plan step 3 → in_progress" reads as the agent rewriting its plan

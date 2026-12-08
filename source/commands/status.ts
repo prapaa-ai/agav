@@ -6,6 +6,8 @@ import { resolvedCwd } from "../utils/fs.js";
 import { computeContextOccupancy, resolveContextWindow } from "./context-usage.js";
 import { formatSessionTitle } from "./history.js";
 import type { StoredAccount } from "../account/types.js";
+import { describeInstructionSources, type InstructionSources } from "../utils/project-instructions.js";
+import { loadMemories } from "../config/memory.js";
 
 /** Load the signed-in consumer Agav account for /status. Never throws. */
 async function loadConsumerAccount(): Promise<StoredAccount | undefined> {
@@ -23,6 +25,32 @@ function fmtTokens(n: number): string {
   return String(n);
 }
 
+function fmtBytes(n: number): string {
+  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${n} B`;
+}
+
+const DETAIL_INDENT = " ".repeat(16);
+
+/**
+ * The Instructions line and a note for each instruction file that exists but is
+ * not used. Paths and sizes only: the files' contents are never shown.
+ */
+function instructionLines(sources: InstructionSources | undefined): string[] {
+  if (!sources) return ["  Instructions: unavailable"];
+  const used = [
+    ...(sources.global ? [`global ${sources.global.path} (${fmtBytes(sources.global.bytes)})`] : []),
+    ...(sources.project ? [`project ${sources.project.path} (${fmtBytes(sources.project.bytes)})`] : []),
+  ];
+  return [
+    `  Instructions: ${used.length > 0 ? used.join(" · ") : "none"}`,
+    ...sources.skipped.map((file) =>
+      `${DETAIL_INDENT}skipped ${file.path}: ${file.reason === "empty" ? "empty" : "AGAV.md takes precedence"}`,
+    ),
+  ];
+}
+
 function pct(n: number, total: number): string {
   return total > 0 ? `${((n / total) * 100).toFixed(1)}%` : "0.0%";
 }
@@ -31,7 +59,7 @@ export const statusCommand: SlashCommand = {
   name: "status",
   description: "Show session status, model, and resource usage at a glance",
   autoSubmit: true,
-  usage: "Usage: /status\n\nShows active session ID and title, model, reasoning effort, permissions, working directory, token usage, and MCP servers.",
+  usage: "Usage: /status\n\nShows active session ID and title, model, reasoning effort, permissions, working directory, token usage, MCP servers, loaded instruction files, and saved memories.",
   async execute(_args: string, context: CommandContext): Promise<CommandResult> {
     await resolveContextWindow(context);
 
@@ -53,6 +81,11 @@ export const statusCommand: SlashCommand = {
     // unreadable store must never break /status, so loadStoredAccount never throws.
     const account = await loadConsumerAccount();
 
+    // Best-effort like the account: an unreadable file or memory directory must
+    // not break /status.
+    const instructions = await describeInstructionSources().catch(() => undefined);
+    const memoryCount = await loadMemories().then((m) => m.length, () => undefined);
+
     const rawSessionId = context.currentSessionId;
     // A malformed history ID must not inject terminal controls or extra lines.
     const sessionId = typeof rawSessionId === "string" && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(rawSessionId)
@@ -72,6 +105,8 @@ export const statusCommand: SlashCommand = {
       `  Directory:    ${resolvedCwd()}`,
       `  Token usage:  ${fmtTokens(usedTokens)} / ${fmtTokens(maxTokens)} (${pct(usedTokens, maxTokens)})`,
       `  MCP servers:  ${mcpCount} connected`,
+      ...instructionLines(instructions),
+      `  Memories:     ${memoryCount === undefined ? "unavailable" : `${memoryCount} saved`}`,
     ];
 
     if (account) {

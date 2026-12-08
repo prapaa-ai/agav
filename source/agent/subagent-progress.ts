@@ -150,11 +150,11 @@ export function makeAgentProgressTracker(
         break;
 
       case "turn_complete":
-        updateNow((e) => ({ ...e, status: "done", streamingText: "" }));
+        updateNow((e) => ({ ...e, status: "done", streamingText: "", endedAt: e.endedAt ?? Date.now() }));
         break;
 
       case "error":
-        updateNow((e) => ({ ...e, status: "error", error: event.error.message, streamingText: "" }));
+        updateNow((e) => ({ ...e, status: "error", error: event.error.message, streamingText: "", endedAt: e.endedAt ?? Date.now() }));
         break;
 
       case "usage":

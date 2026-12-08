@@ -33,6 +33,27 @@ describe("utils/tool-labels", () => {
     expect(isBookkeepingTool("custom_tool")).toBe(false);
   });
 
+  // #1243: these rows used to show the argument name ("Skill name",
+  // "Read resource uri") instead of its value.
+  it("shows the skill being activated", () => {
+    expect(getToolLabel("activate_skill")).toBe("Skill");
+    expect(getToolSummary("activate_skill", { name: "summarize", arguments: "README.md" })).toBe("summarize");
+    expect(getToolSummary("activate_skill", { name: "s".repeat(80) })).toBe("s".repeat(60) + "...");
+  });
+
+  it("shows the MCP resource being read, without credentials", () => {
+    expect(getToolLabel("mcp_read_resource")).toBe("Read resource");
+    expect(getToolSummary("mcp_read_resource", { uri: "docs://guides/setup" })).toBe("docs://guides/setup");
+    expect(getToolSummary("mcp_read_resource", { uri: "postgres://admin:s3cret@db.internal/orders" }))
+      .toBe("postgres://db.internal/orders");
+    expect(getToolSummary("mcp_read_resource", { uri: "https://token@api.example.com/r?q=a@b" }))
+      .toBe("https://api.example.com/r?q=a@b");
+    expect(getToolSummary("mcp_read_resource", { uri: "https://user:p@ss@host.example/x" }))
+      .toBe("https://host.example/x");
+    const long = `notes://${"n".repeat(80)}`;
+    expect(getToolSummary("mcp_read_resource", { uri: long })).toBe(long.slice(0, 60) + "...");
+  });
+
   it("falls back for unknown tools", () => {
     expect(getToolLabel("custom_tool")).toBe("Tool");
     expect(getToolSummary("custom_tool", { a: 1, b: 2 })).toBe("a, b");
