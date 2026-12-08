@@ -30,7 +30,7 @@ import {
 } from "../agent/planner.js";
 import { MCPAuthenticationRequiredError } from "../mcp/oauth.js";
 import { formatMCPAuthenticationWarning } from "../mcp/auth-status.js";
-import { MCPManager, isMCPServerConfig } from "../mcp/manager.js";
+import { MCPManager, isMCPServerConfig, redactMCPConfigSecrets } from "../mcp/manager.js";
 import type { MCPServerStatus } from "../mcp/manager.js";
 import { createPromptCommand } from "../mcp/prompt-command.js";
 import type { SlashCommand } from "../commands/types.js";
@@ -591,7 +591,8 @@ export function useAgent(
             syncMcpState();
           } catch (err) {
             if (err instanceof MCPAuthenticationRequiredError) return;
-            const warning = `MCP server ${name} failed to start: ${err instanceof Error ? err.message : String(err)}`;
+            // Same redaction as `/mcp`, so no configured secret reaches the startup notice.
+            const warning = `MCP server ${name} failed to start: ${redactMCPConfigSecrets(err instanceof Error ? err.message : String(err), serverConfig)}`;
             setMcpStartupWarnings(previous => previous.includes(warning) ? previous : [...previous, warning]);
           }
         }));
