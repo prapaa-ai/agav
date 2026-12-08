@@ -1,5 +1,6 @@
 import type { SlashCommand, CommandResult } from "./types.js"
 import { listSessions } from "../config/history.js"
+import { listResumableSessions } from "../sessions/history.js"
 import { resolveUseColor } from "../utils/color.js"
 import { openResourceManager } from "./resource-manager.js"
 
@@ -19,25 +20,15 @@ function uniqueIdPrefix(id: string, allIds: readonly string[], minLength = MIN_P
 
 /** Highlight all case-insensitive occurrences of `query` in `text`. */
 function highlightSnippet(text: string, query: string, useColor: boolean): string {
-  const lowerText = text.toLowerCase()
-  const lowerQuery = query.toLowerCase()
-  if (!lowerQuery) return text
+  if (!query) return text
 
   const open = useColor ? "\x1b[7m" : "["
   const close = useColor ? "\x1b[27m" : "]"
 
-  let out = ""
-  let pos = 0
-  while (pos < text.length) {
-    const idx = lowerText.indexOf(lowerQuery, pos)
-    if (idx === -1) {
-      out += text.slice(pos)
-      break
-    }
-    out += text.slice(pos, idx) + open + text.slice(idx, idx + lowerQuery.length) + close
-    pos = idx + lowerQuery.length
-  }
-  return out
+  // Match on the original text: lowercasing can change a string's length (İ becomes
+  // two code units), which would shift indexes found in a lowercased copy.
+  const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi")
+  return text.replace(pattern, (match) => open + match + close)
 }
 
 /** Search saved session history for a keyword match. */
@@ -126,7 +117,10 @@ export const searchCommand: SlashCommand = {
       return { type: "message", text: `No sessions matching "${query}".` }
     }
 
-    const allIds = sessions.map((s) => s.id)
+    // /resume matches prefixes against every resumable session, which includes
+    // detached runtime sessions not in the saved history, so check against those too.
+    const resumable = await listResumableSessions().catch(() => [])
+    const allIds = [...new Set([...sessions.map((s) => s.id), ...resumable.map((s) => s.id)])]
     const lines = matches.map((m, i) => {
       const prefix = uniqueIdPrefix(m.id, allIds)
       const header = `  ${i + 1}. ${m.title}`

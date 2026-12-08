@@ -3,13 +3,18 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 vi.mock("../config/history.js", () => ({
   listSessions: vi.fn(),
 }));
+vi.mock("../sessions/history.js", () => ({
+  listResumableSessions: vi.fn(),
+}));
 
 import { listSessions } from "../config/history.js";
+import { listResumableSessions } from "../sessions/history.js";
 import { searchCommand, searchHistoryCommand } from "../commands/search-history.js";
 import type { CommandContext } from "../commands/types.js";
 import type { SessionRecord } from "../config/history.js";
 
 const listSessionsMock = vi.mocked(listSessions);
+const listResumableSessionsMock = vi.mocked(listResumableSessions);
 
 const context = {} as CommandContext;
 
@@ -32,6 +37,8 @@ describe("commands/search-history", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     listSessionsMock.mockResolvedValue([]);
+    // By default every saved session is resumable and there are no runtime-only sessions.
+    listResumableSessionsMock.mockImplementation(() => listSessionsMock());
     vi.stubEnv("NO_COLOR", "1");
     vi.stubEnv("FORCE_COLOR", undefined);
   });
@@ -215,6 +222,26 @@ describe("commands/search-history", () => {
     expect(text).toContain("/resume 1a2b3c4d-0001");
     expect(text).toContain("/resume 99887766");
     expect(text.indexOf("/resume 1a2b3c4d-0001")).toBeLessThan(text.indexOf("/resume 99887766"));
+  });
+
+  it("makes the /resume prefix unambiguous among everything /resume matches, including runtime sessions", async () => {
+    const saved = session({ id: "abcdef12-0001-0000-0000-000000000000", title: "Saved", messages: [textMessage("token here")] });
+    listSessionsMock.mockResolvedValue([saved]);
+    // A detached session that is resumable but not in the saved history, sharing the first 8 characters.
+    const runtimeOnly = session({ id: "abcdef12-0002-0000-0000-000000000000", title: "Running in the background" });
+    listResumableSessionsMock.mockResolvedValue([saved, runtimeOnly]);
+
+    const text = (await run("token") as { text: string }).text;
+    expect(text).toContain("/resume abcdef12-0001");
+    expect(text).not.toMatch(/\/resume abcdef12\s/);
+  });
+
+  it("highlights the matched text itself after characters whose lowercase form is longer", async () => {
+    listSessionsMock.mockResolvedValue([
+      session({ id: "11112222-0000-0000-0000-000000000000", title: "Trip", messages: [textMessage("İstanbul parser bug")] }),
+    ]);
+    const text = (await run("parser") as { text: string }).text;
+    expect(text).toContain("İstanbul [parser] bug");
   });
 
   it("keeps the ten-session limit, counting metadata matches toward it", async () => {
