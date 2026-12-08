@@ -466,6 +466,53 @@ describe("shared resource manager", () => {
     } finally { ui.instance.unmount(); }
   });
 
+  it("cuts wide descriptions at the row's display width and keeps the selected item in view", async () => {
+    const items = Array.from({ length: 12 }, (_, i) => ({ id: String(i), title: `Item ${i}`, description: "界".repeat(100), detail: "界".repeat(100) }));
+    const ui = await mount({ list: vi.fn(async () => items), get: vi.fn(async (id: string) => items.find((i) => i.id === id)) });
+    try {
+      await ui.resize(80);
+      for (let i = 0; i < 5; i++) await ui.key("\x1b[B");
+      const rows = ui.frame().split("\n");
+      expect(rows.filter((row) => row.includes("界"))).toEqual(Array.from({ length: 6 }, () => "  " + "界".repeat(37)));
+      expect(rows).toContain("→ Item 5");
+      expect(ui.frame()).toContain("Page 1/2");
+      await ui.key("\r");
+      expect(ui.frame()).toContain("Test resources · Inspect");
+      expect(ui.frame().replace(/\s/g, "")).toContain("界".repeat(100));
+    } finally { ui.instance.unmount(); }
+  });
+
+  it.each([
+    ["ZWJ emoji", "👨‍👩‍👧‍👦", 2],
+    ["flag emoji", "🇯🇵", 2],
+    ["skin-tone emoji", "👍🏽", 2],
+    ["combining marks", "e\u0301", 1],
+  ])("never cuts a description inside %s", async (_name, cluster, cells) => {
+    const entry = { id: "a", title: "Item a", description: cluster.repeat(120), detail: "detail" };
+    const ui = await mount({ list: vi.fn(async () => [entry]), get: vi.fn(async () => entry) });
+    try {
+      await ui.resize(81);
+      const row = ui.frame().split("\n").find((line) => line.includes(cluster));
+      expect(row).toBe("  " + cluster.repeat(Math.floor(75 / cells)));
+    } finally { ui.instance.unmount(); }
+  });
+
+  it("keeps short wide descriptions and the ASCII cut unchanged", async () => {
+    const items = [
+      { id: "a", title: "Item a", description: "短い説明 👍", detail: "detail" },
+      { id: "b", title: "Item b", description: "x".repeat(200), detail: "detail" },
+      { id: "c", title: "Item c", description: "界".repeat(37), detail: "detail" },
+    ];
+    const ui = await mount({ list: vi.fn(async () => items), get: vi.fn(async (id: string) => items.find((i) => i.id === id)) });
+    try {
+      await ui.resize(80);
+      const rows = ui.frame().split("\n");
+      expect(rows).toContain("  短い説明 👍");
+      expect(rows).toContain("  " + "x".repeat(74));
+      expect(rows).toContain("  " + "界".repeat(37));
+    } finally { ui.instance.unmount(); }
+  });
+
   it("filters full search text and clamps empty/stale page selection", () => {
     const items = [{ id: "a", title: "Title", description: "desc", detail: "detail", searchText: "OAuth token" }];
     expect(filterResources(items, "OAUTH")).toEqual(items);

@@ -2,9 +2,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgavConfig } from "../config/config.js";
 import { listSessions } from "../config/history.js";
 import {
+  isAuthFailure,
   noProviderCredentialsError,
   orgPolicyError,
   providerConfigurationError,
+  rejectedKeyHint,
   resolveStartupSelection,
   selectConfiguredProvider,
 } from "../config/startup.js";
@@ -776,5 +778,38 @@ describe("partial managed pins produce a compatible pair (applyOrgConfig -> reso
     const selection = await resolveStartupSelection(cfg, {});
     expect(selection.provider).toBe("openai");
     expect(selection.model).toBe("gpt-5.4-mini");
+  });
+});
+
+describe("rejected API key hint", () => {
+  it("detects 401 and 403 from SDK status fields and fetch-provider messages", () => {
+    expect(isAuthFailure(Object.assign(new Error("401 invalid x-api-key"), { status: 401 }))).toBe(true);
+    expect(isAuthFailure(Object.assign(new Error("forbidden"), { status: 403 }))).toBe(true);
+    expect(isAuthFailure(new Error("Gemini API error 403: PERMISSION_DENIED"))).toBe(true);
+    expect(isAuthFailure(new Error("Vertex AI authentication failed (401): bad key"))).toBe(true);
+    expect(isAuthFailure(Object.assign(new Error("rate limited"), { status: 429 }))).toBe(false);
+    expect(isAuthFailure(new Error("Gemini API error 500: oops"))).toBe(false);
+    expect(isAuthFailure(new Error("context has 401 tokens"))).toBe(false);
+  });
+
+  it("treats Google's 400 bad-key errors as auth failures but not other 400s", () => {
+    expect(isAuthFailure(new Error('Gemini API error 400: {"error":{"status":"INVALID_ARGUMENT","details":[{"reason":"API_KEY_INVALID"}]}}'))).toBe(true);
+    expect(isAuthFailure(new Error('Vertex AI authentication failed (400): {"error":"invalid_grant"}'))).toBe(true);
+    expect(isAuthFailure(new Error("Gemini API error 400: Request contains an invalid argument."))).toBe(false);
+  });
+
+  it("names the active provider's env var and config key", () => {
+    expect(rejectedKeyHint({ provider: "anthropic" })).toBe("Check ANTHROPIC_API_KEY or anthropicApiKey in config, or run /model to switch provider");
+    expect(rejectedKeyHint({ provider: "openai" })).toBe("Check OPENAI_API_KEY or openaiApiKey in config, or run /model to switch provider");
+    expect(rejectedKeyHint({ provider: "vertex-ai" })).toBe("Check VERTEX_AI_CREDENTIALS_PATH or vertexAICredentialsPath in config, or run /model to switch provider");
+  });
+
+  it("suggests re-enrolling instead of a personal key when the org gateway authenticates", () => {
+    const hint = rejectedKeyHint({ provider: "openai", openaiGatewayAuth: true });
+    expect(hint).toBe(
+      "Your organization's gateway token was rejected; it may have expired or been revoked. Run /login --auth-code (or /login --device on a headless machine) to re-enroll",
+    );
+    expect(hint).not.toContain("OPENAI_API_KEY");
+    expect(hint).not.toContain("/model");
   });
 });

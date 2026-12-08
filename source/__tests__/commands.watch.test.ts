@@ -138,6 +138,36 @@ describe("/watch status", () => {
   });
 });
 
+describe("/watch command failures", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    watchers.length = 0;
+    execFileMock.mockClear();
+  });
+
+  afterEach(async () => {
+    await run("stop");
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("reports a nonzero exit with no output and keeps the watcher active", async () => {
+    const stderrWrite = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    execFileMock.mockImplementationOnce(((_file: string, _args: string[], _opts: unknown, cb: (...a: unknown[]) => void) => {
+      cb(Object.assign(new Error("Command failed"), { code: 2 }), "", "");
+    }) as any);
+
+    await run("source false-cmd");
+    latestWatcher().listener("change", "a.ts");
+    vi.advanceTimersByTime(DEBOUNCE_MS);
+
+    const written = stderrWrite.mock.calls.map((c) => String(c[0])).join("");
+    expect(written).toContain("a.ts changed → false-cmd failed with exit code 2");
+    expect(latestWatcher().close).not.toHaveBeenCalled();
+    expect(await run("")).toMatchObject({ text: expect.stringContaining("Watcher: Active") });
+  });
+});
+
 describe("/watch glob matching", () => {
   beforeEach(() => {
     vi.useFakeTimers();
