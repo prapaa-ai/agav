@@ -1,13 +1,37 @@
 import type { SlashCommand, CommandResult } from "./types.js"
 import { listSessions } from "../config/history.js"
 import { openResourceManager } from "./resource-manager.js"
+import { shouldUseColor } from "../utils/color.js"
+
+/** Emphasize every case-insensitive occurrence of `query` in `text`. */
+function highlightMatches(text: string, query: string): string {
+  const lower = text.toLowerCase()
+  const useColor = shouldUseColor()
+  let out = ""
+  let pos = 0
+  for (let idx = lower.indexOf(query); idx !== -1; idx = lower.indexOf(query, pos)) {
+    const match = text.slice(idx, idx + query.length)
+    out += text.slice(pos, idx) + (useColor ? `\x1b[1m${match}\x1b[22m` : `**${match}**`)
+    pos = idx + query.length
+  }
+  return out + text.slice(pos)
+}
+
+/** Shortest ID prefix (at least 8 chars) that `/resume` resolves to exactly this session. */
+function uniqueIdPrefix(id: string, allIds: string[]): string {
+  for (let len = 8; len < id.length; len++) {
+    const prefix = id.slice(0, len)
+    if (!allIds.some((other) => other !== id && other.startsWith(prefix))) return prefix
+  }
+  return id
+}
 
 /** Search saved session history for a keyword match. */
 export const searchCommand: SlashCommand = {
   name: "search",
   description: "Search past sessions by keyword, name, or title",
   argumentHint: "<query>",
-  usage: "Usage: /search <query>\n\n  /search OAuth\n  /search provider bug\n\nSearches saved session messages, names, and titles for the given keyword.\nResults show matching sessions with context.",
+  usage: "Usage: /search <query>\n\n  /search OAuth\n  /search provider bug\n\nSearches saved session messages, names, and titles for the given keyword.\nResults show matching sessions with the matched text highlighted\nand the /resume command that loads each one.",
   async execute(args: string, context): Promise<CommandResult> {
     if (!args.trim()) {
       const interactive = openResourceManager("search-history", context);
@@ -47,7 +71,7 @@ export const searchCommand: SlashCommand = {
             const before = text.slice(start, idx).replace(/\n/g, " ")
             const match = text.slice(idx, idx + query.length)
             const after = text.slice(idx + query.length, end).replace(/\n/g, " ")
-            const snippet = (start > 0 ? "…" : "") + before + match + after + (end < text.length ? "…" : "")
+            const snippet = (start > 0 ? "…" : "") + highlightMatches(before + match + after, query) + (end < text.length ? "…" : "")
             snippets.push(snippet)
           }
         }
@@ -86,9 +110,10 @@ export const searchCommand: SlashCommand = {
       return { type: "message", text: `No sessions matching "${query}".` }
     }
 
+    const allIds = sessions.map((s) => s.id)
     const lines = matches.map((m, i) => {
       const header = `  ${i + 1}. ${m.title}`
-      const facts = [`${m.id.slice(0, 8)} · ${m.msgs} msgs · ${m.date}`]
+      const facts = [`/resume ${uniqueIdPrefix(m.id, allIds)} · ${m.msgs} msgs · ${m.date}`]
       if (m.matchCount > 0) facts.push(`${m.matchCount} match${m.matchCount > 1 ? "es" : ""}`)
       if (m.metaMatch) facts.push(m.metaMatch)
       const meta = `     ${facts.join(" · ")}`
@@ -102,7 +127,7 @@ export const searchCommand: SlashCommand = {
 
     return {
       type: "message",
-      text: `${summary}\n\n${lines.join("\n\n")}\n\n  Tip: /resume to load a session`,
+      text: `${summary}\n\n${lines.join("\n\n")}`,
     }
   },
 }

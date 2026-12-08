@@ -4,12 +4,18 @@ vi.mock("../config/history.js", () => ({
   listSessions: vi.fn(),
 }));
 
+vi.mock("../utils/color.js", () => ({
+  shouldUseColor: vi.fn(() => false),
+}));
+
 import { listSessions } from "../config/history.js";
+import { shouldUseColor } from "../utils/color.js";
 import { searchCommand, searchHistoryCommand } from "../commands/search-history.js";
 import type { CommandContext } from "../commands/types.js";
 import type { SessionRecord } from "../config/history.js";
 
 const listSessionsMock = vi.mocked(listSessions);
+const shouldUseColorMock = vi.mocked(shouldUseColor);
 
 const context = {} as CommandContext;
 
@@ -32,6 +38,7 @@ describe("commands/search-history", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     listSessionsMock.mockResolvedValue([]);
+    shouldUseColorMock.mockReturnValue(false);
   });
 
   it("matches a session by its saved name even when no message text matches", async () => {
@@ -91,7 +98,7 @@ describe("commands/search-history", () => {
     expect(text).toContain("1 match");
     expect(text).toContain('matched name/title "deploy the gateway"');
     // The message excerpt is still present.
-    expect(text).toContain("we deploy the gateway on friday");
+    expect(text).toContain("we **deploy** the gateway on friday");
   });
 
   it("still matches sessions that have neither a name nor a title hit", async () => {
@@ -108,7 +115,7 @@ describe("commands/search-history", () => {
     expect(text).toContain("1 session matches");
     expect(text).toContain("1 match");
     expect(text).not.toContain("matched ");
-    expect(text).toContain("the cache eviction bug is back");
+    expect(text).toContain("the cache **eviction** bug is back");
   });
 
   it("reports no sessions when nothing matches", async () => {
@@ -156,7 +163,62 @@ describe("commands/search-history", () => {
     expect((titleResult as { text: string }).text).toContain('matched title "LINUX Build Notes"');
 
     const messageResult = await run("pipeline");
-    expect((messageResult as { text: string }).text).toContain("The PIPELINE failed");
+    expect((messageResult as { text: string }).text).toContain("The **PIPELINE** failed");
+  });
+
+  it("highlights every match in a snippet case-insensitively, readable without color", async () => {
+    listSessionsMock.mockResolvedValue([
+      session({
+        id: "abcdef01-1111-2222-3333-444444444444",
+        messages: [textMessage("OAuth token expired; refresh the oauth TOKEN")],
+      }),
+    ]);
+
+    const text = ((await run("Token")) as { text: string }).text;
+    expect(text).toContain("OAuth **token** expired; refresh the oauth **TOKEN**");
+    expect(text).not.toContain("\x1b[");
+  });
+
+  it("highlights matches in bold when color is enabled", async () => {
+    shouldUseColorMock.mockReturnValue(true);
+    listSessionsMock.mockResolvedValue([
+      session({
+        id: "abcdef01-1111-2222-3333-444444444444",
+        messages: [textMessage("the Cache eviction bug")],
+      }),
+    ]);
+
+    const text = ((await run("cache")) as { text: string }).text;
+    expect(text).toContain("the \x1b[1mCache\x1b[22m eviction bug");
+  });
+
+  it("shows a /resume command with an unambiguous ID prefix for each result", async () => {
+    listSessionsMock.mockResolvedValue([
+      session({
+        id: "1a2b3c4d-1111-2222-3333-444444444444",
+        title: "first",
+        messages: [textMessage("needle one")],
+      }),
+      session({
+        id: "5e6f7a8b-1111-2222-3333-444444444444",
+        title: "second",
+        messages: [textMessage("needle two")],
+      }),
+      // Shares an 8-char prefix with the second session but does not match the query;
+      // the prefix must still be unambiguous across all saved sessions.
+      session({
+        id: "5e6f7a8b-9999-2222-3333-444444444444",
+        title: "third",
+        messages: [textMessage("unrelated")],
+      }),
+    ]);
+
+    const text = ((await run("needle")) as { text: string }).text;
+    expect(text).toContain("/resume 1a2b3c4d ·");
+    expect(text).toContain("/resume 5e6f7a8b-1 ·");
+    expect(text).not.toContain("/resume 5e6f7a8b ·");
+    expect(text.indexOf("1. first")).toBeLessThan(text.indexOf("2. second"));
+    expect(text).not.toContain("Tip: /resume to load a session");
   });
 
   it("keeps the ten-session limit, counting metadata matches toward it", async () => {
