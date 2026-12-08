@@ -76,7 +76,7 @@ For **JIRA_URL**: type or paste your Jira base URL (e.g. `https://your-org.atlas
 
 For **JIRA_EMAIL**: enter your Atlassian account email, then `ENTER`.
 
-For **JIRA_API_TOKEN**: paste your [Atlassian API token](https://id.atlassian.com/manage-profile/security/api-tokens) — paste with `Ctrl+V` / `Cmd+V`, then `ENTER`.
+For **JIRA_API_TOKEN**: paste your [Atlassian API token](https://id.atlassian.com/manage-profile/security/api-tokens) — paste with `Cmd+V` on macOS, `Ctrl+Shift+V` in most Linux terminals, or `Ctrl+V` in Windows Terminal, then `ENTER`.
 
 After saving each value, the status changes to `✓ configured`.
 

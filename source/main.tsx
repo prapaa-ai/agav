@@ -24,7 +24,7 @@ import { NO_EDITS_PROMPT, schemaRetryPrompt } from "./agent/internal-prompts.js"
 import { createToolRegistry } from "./tools/registry-factory.js";
 import { getToolLabel } from "./utils/tool-labels.js";
 import { tempOutputManager } from "./utils/temp-output.js";
-import { loadKeybindings } from "./config/keybindings.js";
+import { loadKeybindings, setKeyHintCapabilities } from "./config/keybindings.js";
 import { dim, icons } from "./utils/color.js";
 import { stopAllA2AAgents } from "./agents/a2a-client.js";
 import {
@@ -1466,6 +1466,8 @@ export async function main() {
   // The keyboard probe waits on the terminal, so overlap it with the git lookup
   // rather than adding its timeout to startup. Both settle rather than reject.
   const [gitContext, enhancedKeyboard] = await Promise.all([getGitContext(), detectKittyKeyboard()]);
+  // Shortcut hints offer Cmd on macOS only when the terminal can report it.
+  setKeyHintCapabilities({ enhancedKeyboard });
 
   const initialSessionName = resolveInitialSessionName(
     typeof flags.name === "string" ? flags.name : undefined,

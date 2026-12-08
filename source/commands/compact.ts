@@ -1,6 +1,7 @@
 import type { SlashCommand, CommandResult, CommandContext } from "./types.js";
 import { buildSummarySystemPrompt } from "../agent/loop.js";
 import { attributeRequest } from "../utils/usage-attribution.js";
+import { formatKeyStroke } from "../config/keybindings.js";
 
 /** Handles the /compact command. */
 export const compactCommand: SlashCommand = {
@@ -81,7 +82,7 @@ export const compactCommand: SlashCommand = {
 
     return {
       type: "message",
-      text: `\x1b[2mCompacted: ${droppedCount} messages summarized, ~${before} → ~${after} tokens (Ctrl+O to see full summary)\x1b[0m`,
+      text: `\x1b[2mCompacted: ${droppedCount} messages summarized, ~${before} → ~${after} tokens (${formatKeyStroke("ctrl+o")} to see full summary)\x1b[0m`,
     };
   },
 };

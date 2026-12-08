@@ -5,7 +5,7 @@ import { loadConfig } from "../config/config.js";
 import { render } from "../ink/index.js";
 
 vi.mock("../config/config.js", async (original) => ({ ...await original<typeof import("../config/config.js")>(), loadConfig: vi.fn() }));
-vi.mock("../config/keybindings.js", () => ({ loadKeybindings: async () => ({}) }));
+vi.mock("../config/keybindings.js", () => ({ setKeyHintCapabilities: () => {}, loadKeybindings: async () => ({}) }));
 vi.mock("../config/history.js", () => ({ listSessions: async () => [] }));
 vi.mock("../ink/index.js", () => ({ render: vi.fn(() => ({ waitUntilExit: async () => { } })) }));
 vi.mock("../utils/auto-update.js", () => ({ checkAndUpdate: async () => { } }));

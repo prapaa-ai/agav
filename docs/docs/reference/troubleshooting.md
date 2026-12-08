@@ -34,6 +34,8 @@ Use `read_file` with a narrower line or page range. PDF and Office page requests
 
 Run the show-keybindings chord and inspect global and project JSON overrides. Terminal encoding may collapse `Ctrl+M` into Enter or hide `Shift+Enter`; try `Option+Return` on macOS or `Alt+Enter` elsewhere.
 
+On macOS, Ctrl shortcuts use the Control key. In terminals that report Cmd (Kitty, Ghostty, WezTerm, recent iTerm2, and the VS Code or Cursor terminal), Cmd works too, and hints show both forms. In VS Code and Cursor the editor takes many shortcuts before the terminal sees them, so if `Ctrl+T` does nothing, try `Cmd+T`, or pass the key to the terminal with `terminal.integrated.commandsToSkipShell` or `terminal.integrated.sendKeybindingsToShell`. See [Ctrl, Cmd, and Option on macOS](/reference/keybindings#ctrl-cmd-and-option-on-macos).
+
 ## Interrupting a task exits Agav
 
 Use **Esc** to cancel the current turn and stay in Agav. **Ctrl+C** with no Agav text selection exits; with a selection, it copies instead. In an actual `subagent` detail view, Esc targets that worker; skill and named-agent entries have no individual focused-cancel handler, so return to the overview before cancelling the parent; in a confirmation prompt, it denies that tool call. Close a picker or preview first if it consumes Esc. See [Keybindings](/reference/keybindings#cancel-versus-exit).

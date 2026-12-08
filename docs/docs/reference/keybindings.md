@@ -15,9 +15,9 @@ Agav loads defaults, then `~/.agav/keybindings.json`, then `./.agav/keybindings.
 | Plan detail panel | `Ctrl+G` |
 | Toggle thinking text | `Ctrl+T` |
 | Toggle compaction summary | `Ctrl+O` |
-| Pause / resume generation | `Ctrl+B`, or `Alt+P` |
+| Pause / resume generation | `Ctrl+B`, or `Alt+P` (`Option+P` on macOS) |
 | Scroll up / down | `Ctrl+Up` / `Ctrl+Down`, or `Shift+Up` / `Shift+Down` |
-| Scroll to top / bottom | `Shift+Cmd+Up` / `Shift+Cmd+Down` |
+| Scroll to top / bottom | `Shift+Alt+Up` / `Shift+Alt+Down` (`Shift+Option` on macOS) |
 | Select subagent | `↑` / `↓` |
 | Inspect subagent | `Enter` |
 | Back to overview | `Tab` |
@@ -35,6 +35,16 @@ Agav loads defaults, then `~/.agav/keybindings.json`, then `./.agav/keybindings.
 | Detach a worker-owned session, including at approval prompts (`detachSession`) | `Ctrl+D` |
 | Cut prompt text | `Ctrl+X` |
 | Open the request queue when requests are queued; otherwise exit while idle with an empty prompt | `Ctrl+Q` |
+
+## Ctrl, Cmd, and Option on macOS
+
+Shortcuts shown as **Ctrl** use the **Control** key (`⌃`), which every Mac keyboard has. **Alt** shortcuts use **Option** (`⌥`), and Agav's own hints say Option and Return on macOS.
+
+Some terminals also report the **Cmd** key to Agav. These are terminals that speak the [Kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/): Kitty, Ghostty, WezTerm, recent iTerm2, and the integrated terminal of VS Code 1.109.5 or newer and editors built on it, such as Cursor. In them, Cmd works anywhere Ctrl does, and Agav's hints show both forms, for example `Ctrl+T / Cmd+T`. Which one works depends on your terminal or editor, because each keeps some shortcuts for itself. VS Code and Cursor, for example, handle many Ctrl and Cmd combinations before the terminal sees them. If one form does nothing, try the other. Terminal.app does not report Cmd, so use Control there.
+
+Agav never offers Cmd for shortcuts that macOS apps keep: Cmd+Q (quit), Cmd+W (close), Cmd+C (copy), Cmd+V (paste), Cmd+X, Cmd+Z, Cmd+A, Cmd+H, Cmd+M, Cmd+Tab, and Cmd+Space. Use Control for `Ctrl+Q`, `Ctrl+W`, and `Ctrl+C`; pressing Cmd+Q would quit your terminal or editor.
+
+> **VS Code and Cursor:** to send a shortcut the editor would otherwise take, such as `Ctrl+T`, to the terminal instead, add its command to `terminal.integrated.commandsToSkipShell` with a leading `-`, or set `terminal.integrated.sendKeybindingsToShell` to `true` to send most shortcuts to the terminal.
 
 ## Mouse controls
 
@@ -86,7 +96,7 @@ Values can be a string or an array. Chords separate strokes with spaces:
 }
 ```
 
-Names are case-insensitive. `esc`, `return`, and `cmd` normalize to `escape`, `enter`, and `meta`.
+Names are case-insensitive. `esc`, `return`, and `cmd` normalize to `escape`, `enter`, and `meta`. `meta` is Alt (Option on macOS), so `cmd+t` in a keybindings file means Option+T, not the Cmd key. To bind a shortcut that Cmd can also press on macOS, use `ctrl`: in terminals that report Cmd, Cmd matches `ctrl` bindings (see [Ctrl, Cmd, and Option on macOS](#ctrl-cmd-and-option-on-macos)).
 
 An empty array unbinds an action, including one bound in `~/.agav/keybindings.json` or by default, which frees its keys for other actions or for the terminal. Agav stops advertising the shortcut, and the keybinding list shows it as `unbound`:
 
@@ -101,7 +111,7 @@ An empty array unbinds an action, including one bound in `~/.agav/keybindings.js
 
 ## Pause and intervene mid-turn
 
-For foreground in-process turns, while the agent is streaming or running tools, press **Ctrl+B** (or **Alt+P**) to pause generation, and press it again to resume. Pausing does not cancel the turn — it holds the loop so you can read what has happened so far.
+For foreground in-process turns, while the agent is streaming or running tools, press **Ctrl+B** (or **Alt+P**, **Option+P** on macOS) to pause generation, and press it again to resume. Pausing does not cancel the turn — it holds the loop so you can read what has happened so far.
 
 While paused you can also **redirect the task**: type a message and press Enter. Agav cancels the paused request, waits for its pending state to clear, and starts a new request with your direction in the same conversation. This is distinct from **Esc**, which cancels the current turn while keeping Agav open, and **Ctrl+C**, which exits when no Agav text selection is active.
 
