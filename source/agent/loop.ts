@@ -273,6 +273,18 @@ export const SUMMARY_SYSTEM_PROMPT =
   "Be brief but preserve ALL file paths, function names, and specific error messages. " +
   "This summary replaces earlier messages — anything not included here is lost.";
 
+/**
+ * The summary instruction, with optional user guidance on what to keep (from
+ * `/compact <instructions>`). Blank guidance yields `SUMMARY_SYSTEM_PROMPT`
+ * unchanged. The guidance shapes the summary only; it does not change which
+ * messages are dropped.
+ */
+export const buildSummarySystemPrompt = (keepInstructions?: string): string => {
+  const guidance = keepInstructions?.trim();
+  if (!guidance) return SUMMARY_SYSTEM_PROMPT;
+  return `${SUMMARY_SYSTEM_PROMPT}\n\nThe user also asked that the summary specifically keep the following:\n${guidance}`;
+};
+
 /** Assumed window for a model no catalog can report and the user declined to specify. */
 export const DEFAULT_UNKNOWN_CONTEXT_WINDOW = 200_000;
 

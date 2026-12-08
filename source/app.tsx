@@ -66,6 +66,7 @@ import { loadScheduledTasks, cronMatches, markTaskRun } from "./config/scheduler
 import { getSharedCoordinator, reconcileWorkflowRunsOnStartup, startScheduleTicker, stopScheduleTicker } from "./background-jobs-integration.js";
 import { getSandboxName, isSandboxRequired, runInSandbox } from "./utils/sandbox.js";
 import { getCurrentBranchLabel } from "./utils/git.js";
+import { resolvedCwd } from "./utils/fs.js";
 import { formatWorkspaceSegment } from "./utils/workspace-label.js";
 import { basename } from "node:path";
 import { expandFileMentions } from "./utils/file-mentions.js";
@@ -102,12 +103,6 @@ interface Props {
   shutdownRef?: { current: (() => Promise<void>) | null };
   detachedSessionRef?: { current: string | null };
 }
-
-const BANNER: DisplayMessage = {
-  id: "banner",
-  role: "banner",
-  content: "",
-};
 
 interface QueuedRequest {
   id: number;
@@ -166,6 +161,13 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
   const [config, setConfig] = useState(() => ({
     ...initialConfig,
     permissionMode: resolveResumePermissionMode(initialConfig, { savedPermissionMode: resumePermissionMode }),
+  }));
+  // The banner reflects the launch configuration; later changes show in the footer.
+  const [banner] = useState<DisplayMessage>(() => ({
+    id: "banner",
+    role: "banner",
+    content: `${initialConfig.provider}/${initialConfig.model}`,
+    projectDir: resolvedCwd(),
   }));
   const modelSelectionVersion = useRef(0);
   const activeProvider = useMemo<LLMProvider | null>(() => {
@@ -328,6 +330,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     loadedPlugins,
     mcpServers,
     getMCPAuthenticationRequired,
+    getMCPServerStatuses,
     authenticateMCPServer,
     logoutMCPServer,
     mcpPromptCommands,
@@ -1628,6 +1631,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
             steer: (directive) => steer(directive, focusedSubagent?.id),
             steerTargetId: focusedSubagent?.id,
             getMCPAuthenticationRequired,
+            getMCPServerStatuses,
             authenticateMCPServer,
             logoutMCPServer,
             getDebugState: () => ({
@@ -1823,7 +1827,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
         }
       }
     },
-    [steer, focusedSubagent, detachCurrentSession, config, conversation, clearMessages, refreshPlan, exit, submit, addDisplayMessage, updateAttachments, isLoading, isWorkerAttached, pendingConfirmation, isGenerationPaused, interveneWhilePaused, tokenUsage, loadedPlugins, mcpServers, getMCPAuthenticationRequired, authenticateMCPServer, logoutMCPServer, mcpResourceCount, mcpPromptCount, runPsQuery, refreshDisplay, loadSession, activateSession, renameSession, sessionId, updateQueue, showStatusLine, reportNotice, notices, showQueuedCommandNotice, voice.start, voice.isActive, stdout.isTTY, stdin.isTTY, createWorkflowJobDeps],
+    [steer, focusedSubagent, detachCurrentSession, config, conversation, clearMessages, refreshPlan, exit, submit, addDisplayMessage, updateAttachments, isLoading, isWorkerAttached, pendingConfirmation, isGenerationPaused, interveneWhilePaused, tokenUsage, loadedPlugins, mcpServers, getMCPAuthenticationRequired, getMCPServerStatuses, authenticateMCPServer, logoutMCPServer, mcpResourceCount, mcpPromptCount, runPsQuery, refreshDisplay, loadSession, activateSession, renameSession, sessionId, updateQueue, showStatusLine, reportNotice, notices, showQueuedCommandNotice, voice.start, voice.isActive, stdout.isTTY, stdin.isTTY, createWorkflowJobDeps],
   );
 
   // Explicit Enter sends the snapshot only after the helper has released ownership.
@@ -1856,8 +1860,8 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     pickerActive, queueActive, queueBlocked, queuedRequests, requestCompletion, handleSubmit, updateQueue, showStatusLine, voice.phase, voice.isActive]);
 
   const allMessages = useMemo(() => {
-    return [BANNER, ...messages];
-  }, [messages]);
+    return [banner, ...messages];
+  }, [banner, messages]);
 
   // Explicit new user turns follow the tail; asynchronous replies and notices
   // should not pull the reader away from older messages.
