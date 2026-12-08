@@ -36,6 +36,8 @@ export interface DisplayMessage {
    * directory, which terminalRelativePaths() would otherwise rewrite to ".".
    */
   skipPathFormatting?: boolean;
+  /** Render the content verbatim, never as Markdown (see CommandResult.plainText). */
+  plainText?: boolean;
   /** Banner only: project directory captured at launch. */
   projectDir?: string;
 }
@@ -400,7 +402,7 @@ const MessageBubble = React.memo(function MessageBubble({ message, prevMessage, 
   }
 
   if (message.role === "system") {
-    const isLong = message.content.length > 200;
+    const isLong = message.content.length > 200 && !message.plainText;
     const displayContent = terminalRelativePaths(message.content);
     if (message.isError) {
       return (

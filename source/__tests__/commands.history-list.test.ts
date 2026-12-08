@@ -28,6 +28,7 @@ describe("/history list --limit", () => {
         "00000001 · middle · 0 messages",
         "Showing 2 of 3 saved sessions.",
       ].join("\n"),
+      plainText: true,
     });
     expect(open).not.toHaveBeenCalled();
   });
@@ -47,6 +48,7 @@ describe("/history list --limit", () => {
         `00000001 · ${"x".repeat(79)}… · 0 messages`,
         "00000002 · Untitled session · 0 messages",
       ].join("\n"),
+      plainText: true,
     });
   });
 
@@ -83,7 +85,7 @@ describe("/history list filters", () => {
       { ...records[2]!, model: "MODEL.V2" },
     ]);
     expect(await historyCommand.execute("list --model model.v2 --limit 1 --provider ollama", context)).toEqual({
-      type: "message", text: "00000001 · middle · 0 messages\nShowing 1 of 2 saved sessions.",
+      type: "message", text: "00000001 · middle · 0 messages\nShowing 1 of 2 saved sessions.", plainText: true,
     });
     expect(await historyCommand.execute("list --provider Ollama", context)).toEqual({
       type: "message", text: "No saved sessions match the filters.",
@@ -104,13 +106,13 @@ describe("/history list --full-ids", () => {
 
   it("prints complete IDs and composes with the other flags in either order", async () => {
     expect(await historyCommand.execute("list --full-ids", context)).toEqual({
-      type: "message", text: [...full, "00000002-session · oldest · 0 messages"].join("\n"),
+      type: "message", text: [...full, "00000002-session · oldest · 0 messages"].join("\n"), plainText: true,
     });
-    const limited = { type: "message", text: [...full, "Showing 2 of 3 saved sessions."].join("\n") };
+    const limited = { type: "message", text: [...full, "Showing 2 of 3 saved sessions."].join("\n"), plainText: true };
     expect(await historyCommand.execute("list --full-ids --limit 2", context)).toEqual(limited);
     expect(await historyCommand.execute("list --limit 2 --full-ids", context)).toEqual(limited);
     expect(await historyCommand.execute("list --provider ollama --full-ids --model TEST --limit 2", context)).toEqual({
-      type: "message", text: [...full, "Showing 2 of 3 saved sessions."].join("\n"),
+      type: "message", text: [...full, "Showing 2 of 3 saved sessions."].join("\n"), plainText: true,
     });
   });
 

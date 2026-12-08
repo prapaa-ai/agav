@@ -89,7 +89,9 @@ export const historyCommand: SlashCommand = {
     const shown = limit === undefined ? sessions : sessions.slice(0, limit);
     const lines = shown.map((s) => `${fullIds ? s.id : s.id.slice(0, 8)} · ${formatSessionTitle(s.title) ?? "Untitled session"} · ${s.messages.length} messages`);
     if (filtered || shown.length < sessions.length) lines.push(`Showing ${shown.length} of ${sessions.length} saved sessions.`);
-    return { type: "message", text: lines.join("\n") };
+    // IDs and titles are stored data: Markdown would turn `*`s in an ID into
+    // italics, and a copied ID would then not match in /resume.
+    return { type: "message", text: lines.join("\n"), plainText: true };
   },
 };
 
