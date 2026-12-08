@@ -193,20 +193,36 @@ async function fetchOllamaModels(baseUrl: string): Promise<FetchedModel[]> {
 }
 
 async function fetchGeminiModels(apiKey: string): Promise<FetchedModel[]> {
+  const models = new Map<string, FetchedModel>();
   try {
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`,
-      { signal: AbortSignal.timeout(5000) },
-    );
-    if (!res.ok) return [];
-    const data = (await res.json()) as { models?: { name: string; supportedGenerationMethods?: string[]; inputTokenLimit?: number }[] };
-    return (data.models ?? [])
-      .filter((m) => m.supportedGenerationMethods?.includes("generateContent"))
-      .map((m) => ({ id: m.name.replace("models/", ""), provider: "gemini", contextWindow: m.inputTokenLimit ?? undefined }))
-      .sort((a, b) => a.id.localeCompare(b.id));
+    // One deadline for the whole listing, not one per page.
+    const signal = AbortSignal.timeout(5000);
+    const tokens = new Set<string>();
+    let pageToken: string | undefined;
+    while (true) {
+      const url = new URL("https://generativelanguage.googleapis.com/v1beta/models");
+      url.searchParams.set("key", apiKey);
+      if (pageToken) url.searchParams.set("pageToken", pageToken);
+      const res = await fetch(url.toString(), { signal });
+      if (!res.ok) break;
+      const data = (await res.json()) as {
+        models?: { name: string; supportedGenerationMethods?: string[]; inputTokenLimit?: number }[];
+        nextPageToken?: string;
+      };
+      for (const m of data.models ?? []) {
+        if (!m.supportedGenerationMethods?.includes("generateContent")) continue;
+        const id = m.name.replace("models/", "");
+        models.set(id, { id, provider: "gemini", contextWindow: m.inputTokenLimit ?? undefined });
+      }
+      const next = data.nextPageToken;
+      if (!next || tokens.has(next)) break;
+      tokens.add(next);
+      pageToken = next;
+    }
   } catch {
-    return [];
+    // Keep whatever earlier pages returned.
   }
+  return [...models.values()].sort((a, b) => a.id.localeCompare(b.id));
 }
 
 async function fetchVertexModels(

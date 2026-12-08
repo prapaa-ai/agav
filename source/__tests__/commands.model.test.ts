@@ -696,6 +696,38 @@ describe("commands/model", () => {
     expect(models.filter((candidate) => candidate.id === "missing-model")).toEqual([]);
   });
 
+  it("follows Gemini nextPageToken and merges compatible models across pages", async () => {
+    const urls: string[] = [];
+    globalThis.fetch = vi.fn(async (input: any) => {
+      const url = String(input);
+      urls.push(url);
+      if (!url.includes("generativelanguage.googleapis.com")) throw new Error("unreachable");
+      const token = new URL(url).searchParams.get("pageToken");
+      const body = token
+        ? {
+            models: [
+              { name: "models/gemini-a", supportedGenerationMethods: ["generateContent"], inputTokenLimit: 10 },
+              { name: "models/embed-x", supportedGenerationMethods: ["embedContent"] },
+              { name: "models/gemini-c", supportedGenerationMethods: ["generateContent"], inputTokenLimit: 30 },
+            ],
+            nextPageToken: "p2",
+          }
+        : {
+            models: [{ name: "models/gemini-a", supportedGenerationMethods: ["generateContent"], inputTokenLimit: 10 }],
+            nextPageToken: "p2",
+          };
+      return { ok: true, json: async () => body } as any;
+    }) as any;
+
+    const { models } = await fetchAvailableModels({ ...createContext({ geminiApiKey: "g-key" }).config });
+
+    expect(models.filter((m) => m.provider === "gemini")).toEqual([
+      { id: "gemini-a", provider: "gemini", contextWindow: 10 },
+      { id: "gemini-c", provider: "gemini", contextWindow: 30 },
+    ]);
+    expect(urls.filter((u) => u.includes("generativelanguage"))).toHaveLength(2);
+  });
+
   it("lists Vertex AI models alongside the other providers", async () => {
     stubFetch([]);
     fetchVertexAIModelsMock.mockResolvedValue(["vertex/gemini-3.5-pro"]);
