@@ -287,6 +287,9 @@ function pickModel(
   currentModel: string,
   currentProvider: string,
   title = "Select Model",
+  // Row to highlight first, when it differs from the active one: `/model <name>`
+  // starts on the requested model, which is not active until the user picks it.
+  initial: { id: string; provider: string } = { id: currentModel, provider: currentProvider },
 ): Promise<FetchedModel | null> {
   const stdin = process.stdin;
   const wasRaw = stdin.isRaw;
@@ -296,7 +299,7 @@ function pickModel(
   // Two providers can offer the same model ID, so the active row is the
   // provider and model together; without that exact pair, start on the first row.
   const isActive = (m: FetchedModel) => m.id === currentModel && m.provider === currentProvider;
-  let selected = Math.max(0, models.findIndex(isActive));
+  let selected = Math.max(0, models.findIndex((m) => m.id === initial.id && m.provider === initial.provider));
   let filter = "";
   let visibleLines: string[] = [];
   let visibleStart = 0;
@@ -594,7 +597,9 @@ export const modelCommand: SlashCommand = {
         context.setPickerActive(true);
         const resumeTerminal = context.suspendTerminal();
         try {
-          match = await pickModel(matches, model, context.config.provider, `Select provider for ${model}`) ?? undefined;
+          // `◀` marks the configured pair; the highlight starts on the requested model.
+          match = await pickModel(matches, context.config.model, context.config.provider, `Select provider for ${model}`,
+            { id: model, provider: context.config.provider }) ?? undefined;
           selectedFromAmbiguousMatches = Boolean(match);
         } finally {
           resumeTerminal();

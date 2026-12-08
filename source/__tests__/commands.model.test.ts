@@ -108,7 +108,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function openSharedIdPicker(provider: AgavConfig["provider"], model: string) {
+async function openSharedIdPicker(provider: AgavConfig["provider"], model: string, args = "") {
   stubFetch(["claude-demo", "shared-model"], ["shared-model"]);
   const context = createContext({
     provider, model, anthropicApiKey: "test-anthropic", openrouterApiKey: "test-openrouter",
@@ -119,10 +119,12 @@ async function openSharedIdPicker(provider: AgavConfig["provider"], model: strin
   const stdout = { rows: 24, columns: 100, write: vi.fn() };
   vi.spyOn(process, "stdin", "get").mockReturnValue(stdin as unknown as typeof process.stdin);
   vi.spyOn(process, "stdout", "get").mockReturnValue(stdout as unknown as typeof process.stdout);
-  const result = modelCommand.execute("", context);
+  const result = modelCommand.execute(args, context);
   await vi.waitFor(() => expect(stdin.listenerCount("data")).toBe(1));
-  const rows = () => (stdout.write.mock.lastCall?.[0] as string).split("\r\n").filter((line) => line.includes("-model") || line.includes("claude-demo"));
-  return { rows, result, finish: () => stdin.emit("data", Buffer.from("\x1b")) };
+  const output = () => stdout.write.mock.lastCall?.[0] as string;
+  const rows = () => output().split("\r\n")
+    .filter((line) => !line.includes("Select provider") && (line.includes("-model") || line.includes("claude-demo")));
+  return { rows, output, context, result, finish: () => stdin.emit("data", Buffer.from("\x1b")) };
 }
 
 describe("model picker active row", () => {
@@ -144,6 +146,36 @@ describe("model picker active row", () => {
     try {
       expect(rows().some((line) => line.includes("◀"))).toBe(false);
       expect(rows()[0]).toContain("❯ claude-demo");
+    } finally {
+      finish();
+      await result;
+    }
+  });
+
+  it("marks no row active when /model <name> asks which provider to use for a different model", async () => {
+    // Configured on anthropic/claude-demo; both providers list the requested shared-model.
+    const { rows, output, context, result, finish } = await openSharedIdPicker("anthropic", "claude-demo", "shared-model");
+    try {
+      expect(output()).toContain("Select provider for shared-model");
+      expect(rows()).toHaveLength(2);
+      expect(rows().some((line) => line.includes("◀"))).toBe(false);
+      // The default selection is unchanged: the current provider's row for the requested model.
+      expect(rows().find((line) => line.includes("❯"))).toMatch(/❯ shared-model(?! \[)/);
+    } finally {
+      finish();
+      expect(messageText(await result)).toContain("Kept model as claude-demo");
+      expect(context.setModel).not.toHaveBeenCalled();
+    }
+  });
+
+  it("still marks the configured pair when it is one of the /model <name> choices", async () => {
+    // Already on openrouter/shared-model: that row is genuinely active.
+    const { rows, result, finish } = await openSharedIdPicker("openrouter", "shared-model", "shared-model");
+    try {
+      const active = rows().filter((line) => line.includes("◀"));
+      expect(active).toHaveLength(1);
+      expect(active[0]).toContain("❯ shared-model ◀");
+      expect(active[0]).not.toContain("[anthropic]");
     } finally {
       finish();
       await result;
