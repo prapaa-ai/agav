@@ -111,3 +111,37 @@ export async function resolveContextWindow(context: CommandContext): Promise<voi
     // Metadata is optional; retain the name-based estimate when lookup fails.
   }
 }
+
+/** Round a token count to a compact "~180k" style label. */
+function roughTokens(n: number): string {
+  if (n >= 1_000_000) return `${Number((n / 1_000_000).toFixed(1))}m`;
+  if (n >= 1_000) return `${Math.round(n / 1_000)}k`;
+  return String(n);
+}
+
+/**
+ * After a model switch, warn when the current conversation already exceeds or
+ * nearly fills `model`'s context window (80%, the same threshold
+ * `getContextLimits` uses). The window comes from a manual override, the
+ * caller's catalog entry, or the active provider's metadata; when none of
+ * those knows it, no warning is produced. Never throws: returns "" on any
+ * failure so the switch itself is never blocked.
+ */
+export async function contextWindowSwitchWarning(
+  context: CommandContext,
+  model: string,
+  options: { knownWindow?: number; providerChanged?: boolean } = {},
+): Promise<string> {
+  try {
+    let window = context.conversation.getManualContextWindow?.(model) ?? options.knownWindow;
+    if (window === undefined && !options.providerChanged && context.provider?.getContextWindow) {
+      window = await context.provider.getContextWindow(model);
+    }
+    if (window === undefined || !(window > 0)) return "";
+    const { usedTokens } = await computeContextOccupancy(context);
+    if (usedTokens < window * 0.8) return "";
+    return `Conversation uses ~${roughTokens(usedTokens)} tokens; ${model} has ${roughTokens(window)}. Run /compact before continuing.`;
+  } catch {
+    return "";
+  }
+}

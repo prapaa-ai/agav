@@ -19,6 +19,8 @@ export interface CommandInfo {
   argumentHint?: string;
   /** Run immediately when chosen from the dropdown, instead of waiting for args. */
   autoSubmit?: boolean;
+  /** Fixed first-argument values offered for completion after `/name `. */
+  argumentChoices?: readonly string[];
 }
 
 interface Props {
@@ -297,6 +299,11 @@ function caretRow(lines: WrappedLine[], cursor: number): number {
 function isWithinRoot(root: string, candidate: string): boolean {
   const rel = relative(root, candidate);
   return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !rel.startsWith(sep));
+}
+
+/** Returns history entries matching `prefix` (oldest first), or all entries when `prefix` is empty. */
+function matchingHistoryEntries(history: string[], prefix: string): string[] {
+  return prefix === "" ? history : history.filter((entry) => entry.startsWith(prefix));
 }
 
 /** Renders the interactive prompt with history, completion, and paste handling. */
@@ -584,17 +591,24 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
     return command?.argumentHint ?? null;
   })();
 
-  // Agent argument suggestions for `/agent <partial>`
-  const agentArgMatch = text.match(/^\/agent\s+(\S*)$/i);
-  const agentArgPartial = agentArgMatch?.[1]?.toLowerCase() ?? "";
-  const matchingAgentArgs = agentArgMatch && agentNames.length > 0
-    ? agentNames
-        .filter((a) => a.name.toLowerCase().startsWith(agentArgPartial))
-        .slice(0, 10)
-    : [];
-  const hasAgentArgSuggestions = matchingAgentArgs.length > 0;
+  // Argument suggestions for `/<command> <partial>`: agent names for `/agent`,
+  // otherwise the fixed choices the command declares. Only the first argument
+  // is matched, so free-form text after it is never completed.
+  const argMatch = text.match(/^\/(\S+)\s+(\S*)$/);
+  const argCommand = argMatch?.[1]?.toLowerCase() ?? "";
+  const argPartial = argMatch?.[2]?.toLowerCase() ?? "";
+  const isAgentArg = argCommand === "agent";
+  const argCandidates: Array<{ name: string; description?: string }> = !argMatch
+    ? []
+    : isAgentArg
+      ? agentNames
+      : (commands.find((c) => c.name.toLowerCase() === argCommand)?.argumentChoices ?? []).map((name) => ({ name }));
+  const matchingArgs = argCandidates
+    .filter((a) => a.name.toLowerCase().startsWith(argPartial))
+    .slice(0, 10);
+  const hasArgSuggestions = matchingArgs.length > 0;
 
-  usePointerMotion(!readOnly && !disabled && (hasCommandSuggestions || hasAgentArgSuggestions || hasFileSuggestions));
+  usePointerMotion(!readOnly && !disabled && (hasCommandSuggestions || hasArgSuggestions || hasFileSuggestions));
 
   const completeSuggestionText = (completed: string) => {
     clearSelection();
@@ -754,12 +768,14 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
         }
       }
 
-      // Agent argument suggestions (for `/agent <partial>`). As with command
+      // Argument suggestions (for `/<command> <partial>`). As with command
       // suggestions, yield up/down to history navigation while the user is
-      // actively browsing history.
-      if (hasAgentArgSuggestions && historyIndexRef.current < 0) {
+      // actively browsing history. The rows are from the last render, so they
+      // are skipped once a key has changed the text they were built for.
+      const argRowsCurrent = hasArgSuggestions && value === text;
+      if (argRowsCurrent && historyIndexRef.current < 0) {
         if (match.action === "historyDown") {
-          setSelectedSuggestion((prev) => Math.min(prev + 1, matchingAgentArgs.length - 1));
+          setSelectedSuggestion((prev) => Math.min(prev + 1, matchingArgs.length - 1));
           return;
         }
         if (match.action === "historyUp") {
@@ -767,18 +783,20 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
           return;
         }
       }
-      if (hasAgentArgSuggestions) {
+      if (argRowsCurrent) {
         if (key.tab) {
-          const selected = matchingAgentArgs[selectedSuggestion];
+          const selected = matchingArgs[selectedSuggestion];
           if (selected) {
-            completeSuggestionText(`/agent ${selected.name} `);
+            completeSuggestionText(`/${argCommand} ${selected.name} `);
           }
           return;
         }
         if (match.action === "submit") {
-          const selected = matchingAgentArgs[selectedSuggestion];
-          if (selected && selected.name.toLowerCase() !== agentArgPartial) {
-            completeSuggestionText(`/agent ${selected.name} `);
+          const selected = matchingArgs[selectedSuggestion];
+          // A bare `/command ` keeps running on Enter until a choice is typed or picked.
+          const chosen = isAgentArg || argPartial !== "" || selectedSuggestion > 0;
+          if (selected && chosen && selected.name.toLowerCase() !== argPartial) {
+            completeSuggestionText(`/${argCommand} ${selected.name} `);
             return;
           }
         }
@@ -877,16 +895,18 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
       // While already browsing, a recalled multiline entry must still allow Up
       // once its caret is on the top row (the caret branch above handles the rest).
       if (match.action === "historyUp" && (historyIndexRef.current >= 0 || !value.includes("\n")) && !suppressHistory) {
-        const history = historyRef.current;
-        if (history.length === 0) return;
-        // Save the in-progress input the first time the user enters history,
+        const prefix = historyIndexRef.current === -1 ? value : (draftRef.current ?? "");
+        const matches = matchingHistoryEntries(historyRef.current, prefix);
+        if (matches.length === 0) return;
+        // Save the in-progress input (which also anchors the prefix filter
+        // for subsequent Up/Down steps) the first time the user enters history,
         // so pressing Down all the way back restores it instead of clearing.
         if (historyIndexRef.current === -1) {
           draftRef.current = value;
         }
-        const nextIdx = Math.min(historyIndexRef.current + 1, history.length - 1);
+        const nextIdx = Math.min(historyIndexRef.current + 1, matches.length - 1);
         historyIndexRef.current = nextIdx;
-        const msg = history[history.length - 1 - nextIdx]!;
+        const msg = matches[matches.length - 1 - nextIdx]!;
         applyEdit(msg, msg.length, /* keepHistory */ true);
         return;
       }
@@ -896,8 +916,8 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
       // Down while typing (historyIndexRef === -1) would wipe the input
       // because draftRef is null and the fallback is an empty string.
       if (match.action === "historyDown" && historyIndexRef.current >= 0 && !suppressHistory) {
-        const history = historyRef.current;
-        if (historyIndexRef.current <= 0) {
+        const matches = matchingHistoryEntries(historyRef.current, draftRef.current ?? "");
+        if (historyIndexRef.current <= 0 || matches.length === 0) {
           historyIndexRef.current = -1;
           // Restore the draft the user was typing before they entered history.
           const draft = draftRef.current ?? "";
@@ -905,8 +925,9 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
           applyEdit(draft, draft.length);
           return;
         }
-        historyIndexRef.current--;
-        const msg = history[history.length - 1 - historyIndexRef.current]!;
+        const nextIdx = Math.min(historyIndexRef.current - 1, matches.length - 1);
+        historyIndexRef.current = nextIdx;
+        const msg = matches[matches.length - 1 - nextIdx]!;
         applyEdit(msg, msg.length, /* keepHistory */ true);
         return;
       }
@@ -1062,6 +1083,7 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
   const visibleLines = wrappedLines.slice(startRow, startRow + maxRows);
   wrappedLinesRef.current = visibleLines;
   const isMultiline = wrappedLines.length > 1;
+  const newlineKey = formatUsableKeybinding(keybindings, "newline", enhancedKeyboard);
 
   // ---------------------------------------------------------------------------
   // Mouse handlers for caret placement and drag-to-select.
@@ -1289,17 +1311,17 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
           </Box>
         );
       })()}
-      {hasAgentArgSuggestions && (
+      {hasArgSuggestions && (
         <Box flexDirection="column">
-          {matchingAgentArgs.map((agent, i) => {
+          {matchingArgs.map((arg, i) => {
             const isSelected = i === selectedSuggestion;
             return (
-              <Text key={agent.name} onMouseMove={readOnly || disabled ? undefined : pointerSelect(() => setSelectedSuggestion(i))} onClick={clickSuggestion(() => completeSuggestionText(`/agent ${agent.name} `))}>
+              <Text key={arg.name} onMouseMove={readOnly || disabled ? undefined : pointerSelect(() => setSelectedSuggestion(i))} onClick={clickSuggestion(() => completeSuggestionText(`/${argCommand} ${arg.name} `))}>
                 <Text dimColor={!isSelected}>{"  "}</Text>
-                <Text color={isSelected ? "magenta" : undefined} bold={isSelected} inverse={isSelected}>
-                  {` ${agent.name} `}
+                <Text color={isSelected ? (isAgentArg ? "magenta" : "cyan") : undefined} bold={isSelected} inverse={isSelected}>
+                  {` ${arg.name} `}
                 </Text>
-                <Text dimColor={!isSelected} color={isSelected ? "white" : undefined}> {agent.description}</Text>
+                {arg.description !== undefined && <Text dimColor={!isSelected} color={isSelected ? "white" : undefined}> {arg.description}</Text>}
               </Text>
             );
           })}
@@ -1329,7 +1351,7 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
       )}
       {isMultiline && (
         <Box marginTop={1}>
-          <Text dimColor>  ↑↓ move · {formatKeybinding(keybindings, "submit")} send · {formatUsableKeybinding(keybindings, "newline", enhancedKeyboard)} newline</Text>
+          <Text dimColor>  ↑↓ move · {formatKeybinding(keybindings, "submit")} send{newlineKey ? ` · ${newlineKey} newline` : ""}</Text>
         </Box>
       )}
     </Box>

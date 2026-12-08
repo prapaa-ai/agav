@@ -72,6 +72,13 @@ export const PROMPT_ACTIONS: KeybindingAction[] = [
   "deleteWordBackward", "editLastPrompt", "openCommandPalette",
 ];
 
+/**
+ * Session controls that must stay reachable: they can be rebound, but an empty
+ * array does not unbind them, or a config typo could leave no way to send a
+ * prompt, stop a turn or leave.
+ */
+export const REQUIRED_ACTIONS: KeybindingAction[] = ["submit", "cancel", "interrupt", "exit"];
+
 export const DEFAULT_KEYBINDINGS: Keybindings = {
   detachSession: ["ctrl+d"],
   cancel: ["escape"],
@@ -126,6 +133,12 @@ async function loadKeybindingFile(path: string): Promise<Partial<Keybindings>> {
     const bindings: Partial<Keybindings> = {};
     for (const action of ACTIONS) {
       const configured = parsed[action];
+      // An explicit empty array unbinds an optional action. Checked on the raw
+      // value so an array of invalid entries is still ignored, not read as empty.
+      if (Array.isArray(configured) && configured.length === 0) {
+        if (!REQUIRED_ACTIONS.includes(action)) bindings[action] = [];
+        continue;
+      }
       const values = typeof configured === "string"
         ? [configured]
         : Array.isArray(configured) && configured.every((value) => typeof value === "string")
@@ -317,6 +330,7 @@ export class KeybindingResolver {
   }
 }
 
+/** Returns "" for an unbound action, so callers can leave its hint out. */
 export function formatKeybinding(bindings: Keybindings, action: KeybindingAction): string {
   const names: Record<string, string> = {
     ctrl: "Ctrl",
@@ -359,6 +373,6 @@ export function formatKeybindings(bindings: Keybindings): string {
     .map((action) => `${action}: ${bindings[action].map((binding) => {
       const single = { ...bindings, [action]: [binding] };
       return formatKeybinding(single, action);
-    }).join(", ")}`)
+    }).join(", ") || "unbound"}`)
     .join("\n");
 }

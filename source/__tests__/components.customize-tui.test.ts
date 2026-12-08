@@ -14,15 +14,16 @@ interface Harness {
   frame: () => string;
   key: (text: string) => Promise<void>;
   mouse: (label: string, button?: number, releaseOffset?: number) => Promise<void>;
+  resize: (rows: number, columns?: number) => Promise<void>;
   unmount: () => void;
   changes: StatusBarLayout[];
   exited: StatusBarLayout[];
 }
 
-async function mount(initialLayout?: StatusBarLayout): Promise<Harness> {
+async function mount(initialLayout?: StatusBarLayout, size = { columns: 100, rows: 40 }): Promise<Harness> {
   const stdout = new EventEmitter() as NodeJS.WriteStream;
   Object.assign(stdout, {
-    isTTY: true, columns: 100, rows: 40,
+    isTTY: true, ...size,
     write: () => true,
   });
   const stdin = new EventEmitter() as NodeJS.ReadStream;
@@ -64,7 +65,12 @@ async function mount(initialLayout?: StatusBarLayout): Promise<Harness> {
     const col = lines[row]!.indexOf(label) + 1;
     await key(`\x1b[<${button};${col};${row + 1}M${button < 64 ? `\x1b[<${button};${col + releaseOffset};${row + 1}m` : ""}`);
   };
-  return { frame, key, mouse, changes, exited, unmount: () => instance.unmount() };
+  const resize = async (rows: number, columns = stdout.columns) => {
+    Object.assign(stdout, { rows, columns });
+    stdout.emit("resize");
+    await settle();
+  };
+  return { frame, key, mouse, resize, changes, exited, unmount: () => instance.unmount() };
 }
 
 // Key escape sequences.
@@ -187,11 +193,149 @@ describe("CustomizeTUI", () => {
     const h = await mount();
     await h.key(ENTER); // editor; cursor on 'model' (index 0)
     // Walk down to the last row (Tips) and toggle it off.
-    for (let i = 0; i < 7; i++) await h.key(DOWN);
+    for (let i = 0; i < defaultStatusBarLayout().length - 1; i++) await h.key(DOWN);
     await h.key(" ");
     const last = h.changes.at(-1)!;
     expect(last.find((i) => i.id === "hint")!.enabled).toBe(false);
     // Preview no longer shows the hint line.
     expect(h.frame()).not.toContain("Press ? for help");
+  });
+
+  describe("in a short terminal", () => {
+    const LABELS = ["Model", "Reasoning effort", "Message count", "Token usage", "Turn duration", "Output speed", "Sandbox", "Session", "Workspace", "Tips"];
+    const SAVE_AND_BACK = "Enter Save & close · Esc Back";
+    const shownLabels = (frame: string) => LABELS.filter((label) => frame.includes(`] ${label}  —`));
+    const frameRows = (frame: string) => frame.replace(/\n+$/, "").split("\n");
+
+    it("keeps the whole list and no scroll markers when the editor fits", async () => {
+      const ui = await mount();
+      try {
+        await ui.key(ENTER);
+        const rows = frameRows(ui.frame());
+        expect(shownLabels(ui.frame())).toEqual(LABELS);
+        expect(ui.frame()).not.toMatch(/[↑↓] \d+ more/);
+        // border, title, gap, 3 preview rows, gap, 10 items, gap, 2 control rows, border
+        expect(rows).toHaveLength(21);
+        expect(rows[6]).toMatch(/^│ +│$/);
+        expect(rows[7]).toContain("❯ [x] Model");
+        expect(rows[16]).toContain("[x] Tips");
+        expect(rows[17]).toMatch(/^│ +│$/);
+        expect(rows[20]).toMatch(/^╰─+╯$/);
+      } finally { ui.unmount(); }
+    });
+
+    it("bounds the list to the terminal and keeps the controls in view", async () => {
+      const ui = await mount(undefined, { columns: 100, rows: 16 });
+      try {
+        await ui.key(ENTER);
+        const rows = frameRows(ui.frame());
+        expect(rows.length).toBeLessThanOrEqual(15);
+        expect(rows.at(-1)).toMatch(/^╰─+╯$/);
+        expect(ui.frame()).toContain(SAVE_AND_BACK);
+        expect(ui.frame()).toContain("Press ? for help");
+        expect(shownLabels(ui.frame())).toEqual(LABELS.slice(0, 4));
+        expect(ui.frame()).toContain("↓ 6 more");
+        expect(ui.frame()).not.toMatch(/↑ \d+ more/);
+      } finally { ui.unmount(); }
+    });
+
+    it("scrolls the list with the selection and wraps back to the top", async () => {
+      const ui = await mount(undefined, { columns: 100, rows: 16 });
+      try {
+        await ui.key(ENTER);
+        for (let i = 0; i < 5; i++) await ui.key(DOWN);
+        expect(ui.frame()).toContain("❯ [ ] Output speed");
+        expect(shownLabels(ui.frame())).toEqual(LABELS.slice(2, 6));
+        expect(ui.frame()).toContain("↑ 2 more");
+        expect(ui.frame()).toContain("↓ 4 more");
+
+        for (let i = 0; i < 4; i++) await ui.key(DOWN);
+        expect(ui.frame()).toContain("❯ [x] Tips");
+        expect(shownLabels(ui.frame())).toEqual(LABELS.slice(6));
+        expect(ui.frame()).toContain("↑ 6 more");
+        expect(ui.frame()).not.toMatch(/↓ \d+ more/);
+        expect(ui.frame()).toContain(SAVE_AND_BACK);
+
+        await ui.key(" "); // the row acted on is the one in view
+        expect(ui.frame()).toContain("❯ [ ] Tips");
+        expect(ui.changes.at(-1)!.find((item) => item.id === "hint")!.enabled).toBe(false);
+
+        await ui.key(DOWN);
+        expect(ui.frame()).toContain("❯ [x] Model");
+        expect(ui.frame()).not.toMatch(/↑ \d+ more/);
+
+        await ui.key(ENTER);
+        expect(ui.exited).toHaveLength(1);
+      } finally { ui.unmount(); }
+    });
+
+    it("keeps pointer selection on the rows that are in view", async () => {
+      const ui = await mount(undefined, { columns: 100, rows: 16 });
+      try {
+        await ui.key(ENTER);
+        for (let i = 0; i < 9; i++) await ui.key(DOWN);
+        await ui.mouse("Session");
+        expect(ui.frame()).toContain("❯ [x] Session");
+        await ui.mouse("Session", 64); // wheel up to Sandbox
+        expect(ui.frame()).toContain("❯ [x] Sandbox");
+        await ui.mouse("[x] Sandbox");
+        expect(ui.frame()).toContain("❯ [ ] Sandbox");
+        expect(ui.changes.at(-1)!.find((item) => item.id === "sandbox")!.enabled).toBe(false);
+      } finally { ui.unmount(); }
+    });
+
+    it("lets the preview give way before the selected row or the controls", async () => {
+      const ui = await mount(undefined, { columns: 100, rows: 11 });
+      try {
+        await ui.key(ENTER);
+        for (let i = 0; i < 3; i++) await ui.key(DOWN);
+        const rows = frameRows(ui.frame());
+        expect(rows.length).toBeLessThanOrEqual(10);
+        expect(rows.at(-1)).toMatch(/^╰─+╯$/);
+        expect(shownLabels(ui.frame())).toEqual(["Token usage"]);
+        expect(ui.frame()).toContain("❯ [x] Token usage");
+        expect(ui.frame()).toContain("Shift+↑/↓ Move");
+        expect(ui.frame()).toContain(SAVE_AND_BACK);
+        expect(ui.frame()).not.toContain("Press ? for help");
+      } finally { ui.unmount(); }
+    });
+
+    it("fits wrapped rows in a narrow terminal", async () => {
+      const ui = await mount(undefined, { columns: 60, rows: 18 });
+      try {
+        await ui.key(ENTER);
+        for (let i = 0; i < 5; i++) await ui.key(DOWN);
+        const rows = frameRows(ui.frame());
+        expect(rows.length).toBeLessThanOrEqual(17);
+        expect(rows.at(-1)).toMatch(/^╰─+╯$/);
+        // Output speed wraps to two rows here; both stay above the controls.
+        const selected = rows.findIndex((row) => row.includes("❯"));
+        expect(rows[selected + 1]).toContain("42 tok/s)");
+        expect(rows.findIndex((row) => row.includes(SAVE_AND_BACK))).toBeGreaterThan(selected + 1);
+      } finally { ui.unmount(); }
+    });
+
+    it("follows a terminal resize", async () => {
+      const ui = await mount();
+      try {
+        await ui.key(ENTER);
+        for (let i = 0; i < 9; i++) await ui.key(DOWN);
+        await ui.resize(14);
+        expect(frameRows(ui.frame()).length).toBeLessThanOrEqual(13);
+        expect(ui.frame()).toContain("❯ [x] Tips");
+        expect(ui.frame()).toContain(SAVE_AND_BACK);
+        expect(ui.frame()).toMatch(/↑ \d+ more/);
+
+        await ui.resize(14, 60); // narrower: rows wrap and the controls take three rows
+        expect(frameRows(ui.frame()).length).toBeLessThanOrEqual(13);
+        expect(ui.frame()).toContain("❯ [x] Tips");
+        expect(ui.frame()).toContain(SAVE_AND_BACK);
+
+        await ui.resize(40, 100);
+        expect(shownLabels(ui.frame())).toEqual(LABELS);
+        expect(ui.frame()).not.toMatch(/[↑↓] \d+ more/);
+        expect(frameRows(ui.frame())).toHaveLength(21);
+      } finally { ui.unmount(); }
+    });
   });
 });

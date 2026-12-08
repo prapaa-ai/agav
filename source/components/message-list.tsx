@@ -142,7 +142,7 @@ const UserMessage = React.memo(function UserMessage({ message, columns, onOpenRe
 });
 
 /** Renders a compact preview of diff output. */
-const DiffView = React.memo(function DiffView({ diffLines }: { diffLines: DiffLine[] }) {
+export const DiffView = React.memo(function DiffView({ diffLines, moreLabel = "more lines" }: { diffLines: DiffLine[]; moreLabel?: string }) {
   const theme = getTheme();
   const maxLines = 40;
   const truncated = diffLines.length > maxLines;
@@ -188,7 +188,7 @@ const DiffView = React.memo(function DiffView({ diffLines }: { diffLines: DiffLi
         );
       })}
       {truncated && (
-        <Text dimColor>{"     ... "}{diffLines.length - maxLines} more lines</Text>
+        <Text dimColor>{"     ... "}{diffLines.length - maxLines} {moreLabel}</Text>
       )}
     </Box>
   );
@@ -233,12 +233,18 @@ const ToolResultLine = React.memo(function ToolResultLine({ message }: { message
   }
 
   if (message.diffLines && message.diffLines.length > 0) {
+    const theme = getTheme();
+    // Counted over the whole diff; DiffView only previews the first lines.
+    const added = message.diffLines.filter((line) => line.type === "add").length;
+    const removed = message.diffLines.filter((line) => line.type === "remove").length;
     return (
       <Box flexDirection="column">
         <Text>
           <Text dimColor>{"  └─ "}</Text>
           <Text bold color="yellow">{label}</Text>
           {mcpServer ? <Text dimColor>{` (MCP: ${mcpServer})`}</Text> : null}
+          {added > 0 ? <>{" "}<Text backgroundColor={theme.diffAddBg} color={theme.diffAddFg}>+{added}</Text></> : null}
+          {removed > 0 ? <>{" "}<Text backgroundColor={theme.diffRemoveBg} color={theme.diffRemoveFg}>−{removed}</Text></> : null}
           {summary ? <Text dimColor> {summary}</Text> : null}
           <Text dimColor> {displayContent}</Text>
         </Text>
@@ -340,7 +346,7 @@ const MessageBubble = React.memo(function MessageBubble({ message, prevMessage, 
     const displayContent = terminalRelativePaths(message.content);
     return (
       <Box flexDirection="column" marginBottom={1}>
-        {hadTools ? <Text dimColor>  ({toolDetailKey} to expand tools)</Text> : null}
+        {hadTools && toolDetailKey ? <Text dimColor>  ({toolDetailKey} to expand tools)</Text> : null}
         <ClickableMarkdown
           rawText={displayContent}
           styledText={renderMarkdown(displayContent)}

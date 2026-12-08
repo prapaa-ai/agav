@@ -12,14 +12,23 @@ type SkillOrigin = (typeof SKILL_ORIGINS)[number];
 
 /**
  * List all skills grouped by origin, marking disabled ones. With an origin,
- * list only that group (enabled and disabled entries alike).
+ * list only that group (enabled and disabled entries alike). With `json`,
+ * print one array of `{ slug, origin, enabled }` instead (`[]` when empty).
  */
-async function listSkills(args: string[] = [], origin?: SkillOrigin): Promise<number> {
+async function listSkills(args: string[] = [], origin?: SkillOrigin, json = false): Promise<number> {
   if (args.length > 0) {
     console.error(`\nError: Unexpected argument '${args[0]}'\n`);
     return 1;
   }
   const skills = await loadAllSkills();
+
+  if (json) {
+    const rows = skills
+      .filter((s) => origin === undefined || s.origin === origin)
+      .map((s) => ({ slug: s.slug, origin: s.origin, enabled: !s.disabled }));
+    console.log(JSON.stringify(rows, null, 2));
+    return 0;
+  }
 
   if (skills.length === 0) {
     console.log("\nNo skills installed.\n");
@@ -209,13 +218,18 @@ export async function runSkillsCommand(command: string | undefined, args: string
   let optionArgs = separatorIndex < 0 ? args : args.slice(0, separatorIndex);
   const operands = separatorIndex < 0 ? [] : args.slice(separatorIndex + 1);
 
-  // `list` takes one option, --origin <bundled|global|project>.
+  // `list` takes --origin <bundled|global|project> and --json.
   let origin: SkillOrigin | undefined;
+  let json = false;
   if (!command || command === "list") {
     const remaining: string[] = [];
     let seenOrigin = false;
     for (let i = 0; i < optionArgs.length; i++) {
       const arg = optionArgs[i]!;
+      if (arg === "--json") {
+        json = true;
+        continue;
+      }
       const inlineValue = arg.startsWith("--origin=") ? arg.slice("--origin=".length) : undefined;
       if (arg !== "--origin" && inlineValue === undefined) {
         remaining.push(arg);
@@ -231,7 +245,7 @@ export async function runSkillsCommand(command: string | undefined, args: string
     }
     optionArgs = remaining;
   }
-  if (separatorIndex >= 0 || origin !== undefined) {
+  if (separatorIndex >= 0 || origin !== undefined || json) {
     args = [...optionArgs, ...operands];
   }
   for (const arg of optionArgs) {
@@ -242,7 +256,7 @@ export async function runSkillsCommand(command: string | undefined, args: string
   }
 
   if (!command || command === "list") {
-    return await listSkills(args, origin);
+    return await listSkills(args, origin, json);
   }
 
   switch (command) {

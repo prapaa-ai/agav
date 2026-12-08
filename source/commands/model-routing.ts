@@ -1,4 +1,5 @@
 import type { SlashCommand, CommandResult, CommandContext } from "./types.js"
+import { contextWindowSwitchWarning } from "./context-usage.js"
 
 /** Default fast-model choices keyed by provider name. */
 const FAST_MODELS: Record<string, string> = {
@@ -34,7 +35,8 @@ export const fastCommand: SlashCommand = {
     const model = FAST_MODELS[context.config.provider] ?? FAST_MODELS.openai!
     const error = context.setModel(model)
     if (error) return { type: "message", text: error }
-    return { type: "message", text: `Switched to fast model: ${model}` }
+    const warning = await contextWindowSwitchWarning(context, model)
+    return { type: "message", text: `Switched to fast model: ${model}${warning ? `\n\n${warning}` : ""}` }
   },
 }
 
@@ -52,6 +54,7 @@ export const deepCommand: SlashCommand = {
     }
     const error = context.setModel(model)
     if (error) return { type: "message", text: error }
-    return { type: "message", text: `Switched to deep model: ${model}` }
+    const warning = await contextWindowSwitchWarning(context, model)
+    return { type: "message", text: `Switched to deep model: ${model}${warning ? `\n\n${warning}` : ""}` }
   },
 }
