@@ -14,10 +14,16 @@ import {
 const ALL_IDS = STATUS_BAR_ITEMS.map((item) => item.id);
 
 describe("defaultStatusBarLayout", () => {
-  it("lists every catalog item enabled, in catalog order", () => {
+  it("lists every catalog item in catalog order, enabled per the catalog default", () => {
     const layout = defaultStatusBarLayout();
     expect(layout.map((i) => i.id)).toEqual(ALL_IDS);
-    expect(layout.every((i) => i.enabled)).toBe(true);
+    for (const item of STATUS_BAR_ITEMS) {
+      expect(layout.find((i) => i.id === item.id)!.enabled).toBe(item.defaultEnabled !== false);
+    }
+  });
+
+  it("keeps the output speed segment out of the default footer", () => {
+    expect(defaultStatusBarLayout().find((i) => i.id === "speed")!.enabled).toBe(false);
   });
 });
 
@@ -43,15 +49,17 @@ describe("normalizeStatusBarLayout", () => {
     expect(result.map((i) => i.id).sort()).toEqual([...ALL_IDS].sort());
   });
 
-  it("appends newly shipped catalog items (enabled) a stale layout never mentioned", () => {
+  it("appends newly shipped catalog items a stale layout never mentioned, at their catalog default", () => {
     const stale: StatusBarLayout = [{ id: "model", enabled: true }];
     const result = normalizeStatusBarLayout(stale);
     expect(result[0]).toEqual({ id: "model", enabled: true });
-    // Every other catalog item is appended, enabled.
+    // Every other catalog item is appended: enabled, except a segment whose
+    // catalog entry stays out of the default layout.
     for (const id of ALL_IDS) {
       const entry = result.find((i) => i.id === id)!;
       expect(entry).toBeDefined();
-      if (id !== "model") expect(entry.enabled).toBe(true);
+      if (id === "model") continue;
+      expect(entry.enabled).toBe(id !== "speed");
     }
     expect(result).toHaveLength(ALL_IDS.length);
   });
@@ -104,9 +112,16 @@ describe("isDefaultStatusBarLayout", () => {
     expect(isDefaultStatusBarLayout(reordered)).toBe(false);
   });
 
-  it("is false when anything is disabled", () => {
+  it("is false when anything differs from the catalog default", () => {
     const layout = defaultStatusBarLayout();
     layout[0]!.enabled = false;
+    expect(isDefaultStatusBarLayout(layout)).toBe(false);
+  });
+
+  it("is false when a default-off segment is turned on", () => {
+    const layout = defaultStatusBarLayout().map((item) =>
+      item.id === "speed" ? { ...item, enabled: true } : item,
+    );
     expect(isDefaultStatusBarLayout(layout)).toBe(false);
   });
 

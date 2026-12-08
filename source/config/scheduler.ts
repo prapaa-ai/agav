@@ -14,6 +14,10 @@ export interface ScheduledTask {
   lastRunAt?: string;
 }
 
+export function scheduledTaskName(prompt: string): string {
+  return prompt.replace(/\s+/g, " ").trim().slice(0, 40);
+}
+
 function getSchedulerPath(): string {
   return join(getAgavDir(), "scheduled-tasks.json");
 }
@@ -85,7 +89,7 @@ function findTask(tasks: ScheduledTask[], idOrPrefix: string): ScheduledTask | u
   return tasks.find((t) => t.id === idOrPrefix) ?? tasks.find((t) => t.id.startsWith(idOrPrefix));
 }
 
-function findTaskForUpdate(tasks: ScheduledTask[], idOrPrefix: string): ScheduledTask | undefined {
+function findUniqueTask(tasks: ScheduledTask[], idOrPrefix: string): ScheduledTask | undefined {
   const exact = tasks.find((t) => t.id === idOrPrefix);
   if (exact || !idOrPrefix) return exact;
   const matches = tasks.filter((t) => t.id.startsWith(idOrPrefix));
@@ -98,7 +102,7 @@ function findTaskForUpdate(tasks: ScheduledTask[], idOrPrefix: string): Schedule
 export async function removeScheduledTask(id: string): Promise<boolean> {
   return withConfigLock(async () => {
     const tasks = await readTasks();
-    const task = findTask(tasks, id);
+    const task = findUniqueTask(tasks, id);
     if (!task) return false;
     const filtered = tasks.filter((t) => t.id !== task.id);
     await saveTasks(filtered);
@@ -117,7 +121,7 @@ export async function updateScheduledTask(
   if (cron === undefined && prompt === undefined) throw new Error("Specify a cron expression or prompt.");
   return withConfigLock(async () => {
     const tasks = await readTasks();
-    const task = findTaskForUpdate(tasks, id);
+    const task = findUniqueTask(tasks, id);
     if (!task) return undefined;
     if (cron !== undefined) task.cron = cron;
     if (prompt !== undefined) task.prompt = prompt;
@@ -129,7 +133,7 @@ export async function updateScheduledTask(
 export async function setTaskEnabled(id: string, enabled: boolean): Promise<boolean> {
   return withConfigLock(async () => {
     const tasks = await readTasks();
-    const task = findTask(tasks, id);
+    const task = findUniqueTask(tasks, id);
     if (!task) return false;
     task.enabled = enabled;
     await saveTasks(tasks);

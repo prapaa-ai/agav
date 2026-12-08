@@ -10,10 +10,11 @@ interface Props {
   isLoading: boolean;
   showThinking?: boolean;
   isPaused?: boolean;
+  thinkingShortcut?: string;
 }
 
 /** Displays streaming output, including thinking and typing states. */
-export default function StreamingResponse({ text, thinkingText, isLoading, showThinking, isPaused }: Props) {
+export default function StreamingResponse({ text, thinkingText, isLoading, showThinking, isPaused, thinkingShortcut }: Props) {
   // Hooks run before any early return — bailing out first would change the hook
   // count between renders and crash the reconciler.
   const rendered = useMemo(() => {
@@ -34,6 +35,7 @@ export default function StreamingResponse({ text, thinkingText, isLoading, showT
   }
 
   const isThinking = isLoading && thinkingText && !text;
+  const thinkingSuffix = thinkingShortcut ? ` · ${thinkingShortcut} to ${showThinking ? "hide" : "show"}` : "...";
 
   return (
     <Box flexDirection="column">
@@ -53,7 +55,7 @@ export default function StreamingResponse({ text, thinkingText, isLoading, showT
             <Text color={isPaused ? "yellow" : "cyan"}>
               {isPaused ? "⏸" : <Spinner />}
             </Text>
-            <Text dimColor> {isPaused ? `Paused (${thinkingText.length} chars)...` : `Thinking (${thinkingText.length} chars)...`}</Text>
+            <Text dimColor> {isPaused ? `Paused (${thinkingText.length} chars)...` : `Thinking (${thinkingText.length.toLocaleString("en-US")} chars)${thinkingSuffix}`}</Text>
           </Box>
           {showThinking ? (
             <Box paddingLeft={2} marginTop={1}>

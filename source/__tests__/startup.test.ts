@@ -235,6 +235,13 @@ describe("parseArgs", () => {
     expect(flags._).toEqual(["remove", "target"]);
   });
 
+  it("passes skills list --origin through to the skills command", () => {
+    const flags = parseArgs(["skills", "list", "--origin", "project"]);
+    expect(flags.skills).toBe(true);
+    expect(flags.skillsCommand).toBe("list");
+    expect(flags._).toEqual(["list", "--origin", "project"]);
+  });
+
   it("safely ignores global flags masquerading as subcommand arguments", () => {
     // Tests: agav --cwd skills skills remove target
     const flags = parseArgs(["--cwd", "skills", "skills", "remove", "target"]);

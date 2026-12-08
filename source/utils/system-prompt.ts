@@ -5,6 +5,7 @@ import type { MCPManager } from "../mcp/manager.js";
 import { getOrLoadSkills, buildSkillCatalog } from "../skills/loader.js";
 import { formatSteersForPrompt } from "../commands/steer.js";
 import type { AgentDefinition } from "../agents/types.js";
+import type { PromptSegment, UsageComponent } from "./usage-attribution.js";
 
 /**
  * Returns true if the user's message suggests they may want to delegate to a
@@ -97,31 +98,42 @@ const STATIC_BASE = [
  * editing AGAV.md does invalidate the cache, but that is rare compared with
  * editing a source file, which is why git state is deliberately excluded.
  */
-export async function refreshStableContext(mcpManager?: MCPManager): Promise<string> {
-  const parts: string[] = [];
+export async function refreshStableContext(mcpManager?: MCPManager, segments?: PromptSegment[]): Promise<string> {
+  // Pieces are tagged with the `/usage` component they belong to. Project
+  // instructions carry no tag: they are counted with the base prompt.
+  const parts: { text: string; component?: UsageComponent }[] = [];
 
   const projectInstructions = await loadProjectInstructions();
   if (projectInstructions) {
-    parts.push("Project instructions:\n" + projectInstructions);
+    parts.push({ text: "Project instructions:\n" + projectInstructions });
   }
 
   const resourceCtx = mcpManager?.getResourceContextBlock();
   if (resourceCtx) {
-    parts.push("Available MCP resources (use the `mcp_read_resource` tool to fetch contents):\n" + resourceCtx);
+    parts.push({ text: "Available MCP resources (use the `mcp_read_resource` tool to fetch contents):\n" + resourceCtx, component: "other" });
   }
 
   const memories = await formatMemoriesForPrompt();
   if (memories) {
-    parts.push(memories);
+    parts.push({ text: memories, component: "memory" });
   }
 
   const skills = await getOrLoadSkills();
   const skillCatalog = buildSkillCatalog(skills);
   if (skillCatalog) {
-    parts.push(skillCatalog);
+    parts.push({ text: skillCatalog, component: "skillCatalog" });
   }
 
-  return parts.join("\n\n");
+  // When asked, report where each tagged piece sits in the returned text.
+  if (segments) {
+    let offset = 0;
+    for (const [index, part] of parts.entries()) {
+      if (index > 0) offset += 2; // "\n\n" separator
+      if (part.component) segments.push({ component: part.component, start: offset, end: offset + part.text.length });
+      offset += part.text.length;
+    }
+  }
+  return parts.map((part) => part.text).join("\n\n");
 }
 
 /**

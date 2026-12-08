@@ -34,6 +34,8 @@ export interface Message {
   thinkingPrefix?: string;
   role: Role;
   content: ContentBlock[];
+  /** Full reasoning/thinking trace captured for this assistant turn (for export/distillation; not replayed to providers). */
+  reasoning?: string;
   displayText?: string;
   sourceText?: string;
   invocationReason?: InvocationReason;

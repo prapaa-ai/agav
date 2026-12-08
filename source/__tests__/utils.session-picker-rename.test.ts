@@ -1958,3 +1958,48 @@ describe("session picker start-new-session key", () => {
     expect(stdout.chunks).toHaveLength(0);
   });
 });
+
+describe("session picker non-ASCII titles", () => {
+  it("renders non-ASCII session titles instead of replacing them with '?'", async () => {
+    stdout.columns = 100;
+    const sessions = makeSessions();
+    sessions[0]!.title = "中文标题 café 🎉";
+    const promise = pickSession(sessions);
+    await tick();
+    expect(allOutput(stdout)).toContain("中文标题 café 🎉");
+    stdin.send("\n");
+    expect(await promise).toEqual(sessions[0]);
+  });
+
+  it("truncates wide non-ASCII titles by terminal cells and keeps rows within the width", async () => {
+    stdout.columns = 100;
+    const sessions = makeSessions();
+    // titleCol is 44 cells at 100 columns, so 22 CJK glyphs (2 cells each) fit and 23 do not.
+    sessions[0]!.title = "中".repeat(60);
+    const promise = pickSession(sessions);
+    await tick();
+    const out = allOutput(stdout);
+    expect(out).toContain("中".repeat(22));
+    expect(out).not.toContain("中".repeat(23));
+    const frame = stdout.chunks.find(c => c.includes("Resume Session"))!;
+    for (const row of frame.split("\n")) expect(stringWidth(row)).toBeLessThan(stdout.columns);
+    const selectedTitleRow = frame.split("\n").find(row => row.includes("中"))!;
+    expect(selectedTitleRow).toContain("\x1b[7m");
+    expect(stringWidth(selectedTitleRow)).toBe(stdout.columns - 1);
+    stdin.send("\r");
+    await promise;
+  });
+
+  it("strips bidi control characters from non-ASCII titles", async () => {
+    stdout.columns = 100;
+    const sessions = makeSessions();
+    sessions[0]!.title = "abc‮def⁦ghi⁩ 中文";
+    const promise = pickSession(sessions);
+    await tick();
+    const out = allOutput(stdout);
+    expect(out).toContain("abcdefghi 中文");
+    expect(out).not.toMatch(/[‪-‮⁦-⁩]/);
+    stdin.send("\r");
+    await promise;
+  });
+});

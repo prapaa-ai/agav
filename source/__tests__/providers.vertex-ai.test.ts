@@ -179,7 +179,10 @@ describe("VertexAIProvider", () => {
     expect(request[0]).toBe("https://aiplatform.googleapis.com/v1beta1/projects/test-project/locations/global/endpoints/openapi/chat/completions");
     const body = JSON.parse(String(request[1]?.body));
     expect(body.model).toBe("google/gemini-2.5-flash");
-    expect(body.reasoning_effort).toBe("high");
+    expect(body.reasoning_effort).toBeUndefined();
+    expect(body.extra_body).toEqual({
+      google: { thinking_config: { include_thoughts: true, thinking_budget: 24576 } },
+    });
     expect(body.stream_options).toEqual({ include_usage: true });
 
     for await (const _event of provider.stream({
@@ -205,7 +208,8 @@ describe("VertexAIProvider", () => {
       .mockResolvedValueOnce(new Response(JSON.stringify({ access_token: "access-token" }), { status: 200 }))
       .mockResolvedValueOnce(new Response('data: {"choices":[{"delta":{"content":"done"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n', { status: 200 }));
 
-    for await (const _event of new VertexAIProvider(credentialsPath).stream({
+    // Single-region locations keep chat/completions for Gemini 3+.
+    for await (const _event of new VertexAIProvider(credentialsPath, "us-east5").stream({
       model: "vertex/gemini-3.5-flash",
       messages: [
         { role: "assistant", content: [{ type: "tool_use", toolCallId: "old", toolName: "overview", toolInput: {} }] },
@@ -222,7 +226,7 @@ describe("VertexAIProvider", () => {
       .mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: "Function call is missing a thought_signature in functionCall parts." } }), { status: 400 }))
       .mockResolvedValueOnce(new Response('data: {"choices":[{"delta":{"content":"done"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n', { status: 200 }));
 
-    for await (const _event of new VertexAIProvider(credentialsPath).stream({
+    for await (const _event of new VertexAIProvider(credentialsPath, "us-east5").stream({
       model: "vertex/gemini-3.5-flash",
       messages: [
         { role: "assistant", content: [
@@ -488,22 +492,86 @@ describe("VertexAIProvider", () => {
 
     const body = JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body));
     expect(body.output_config).toEqual({ effort: "low" });
+    // Thinking is off by default on Claude 4.x; requesting display would turn it on.
+    expect(body.thinking).toBeUndefined();
   });
 
-  it("maps minimal effort to low for chat completions on Vertex AI", async () => {
+  it("requests summarized thinking and native effort for always-thinking Claude 5 models on Vertex AI", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response(JSON.stringify({ access_token: "access-token", expires_in: 3600 }), { status: 200 }))
+      .mockResolvedValueOnce(new Response([
+        'data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}',
+        'data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Factoring 391."}}',
+        'data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig"}}',
+        'data: {"type":"content_block_stop","index":0}',
+        "",
+      ].join("\n"), { status: 200, headers: { "Content-Type": "text/event-stream" } }));
+
+    const events = [];
+    for await (const event of new VertexAIProvider(credentialsPath).stream({
+      model: "vertex/claude-opus-5-5",
+      effort: "high",
+      systemPrompt: "system",
+      messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+    })) events.push(event);
+
+    const body = JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body));
+    expect(body.thinking).toEqual({ type: "adaptive", display: "summarized" });
+    expect(body.output_config).toEqual({ effort: "high" });
+    expect(body.system[0].text).toBe("system");
+    expect(events).toContainEqual({ type: "thinking_delta", text: "Factoring 391." });
+    expect(events).toContainEqual({ type: "thinking_block", block: { type: "thinking", thinking: "Factoring 391.", signature: "sig" } });
+  });
+
+  it.each([
+    ["vertex/gemini-2.5-flash", "minimal", { include_thoughts: true, thinking_budget: 1024 }],
+    ["vertex/gemini-3-pro-preview", "medium", { include_thoughts: true, thinking_level: "HIGH" }],
+    ["vertex/gemini-3.1-flash-lite-image", "low", { include_thoughts: true, thinking_level: "MINIMAL" }],
+    ["vertex/gemini-3.5-flash-lite", "minimal", { include_thoughts: true, thinking_level: "MINIMAL" }],
+    ["vertex/gemini-4-argon", undefined, { include_thoughts: true }],
+  ] as const)("sends a supported chat/completions thinking_config on %s with effort %s", async (model, effort, expected) => {
     const fetchMock = vi.spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(new Response(JSON.stringify({ access_token: "access-token", expires_in: 3600 }), { status: 200 }))
       .mockResolvedValueOnce(new Response('data: [DONE]\n\n', { status: 200, headers: { "Content-Type": "text/event-stream" } }));
 
-    const provider = new VertexAIProvider(credentialsPath);
+    // Single-region locations keep chat/completions; Interactions is covered in providers.gemini-interactions.test.ts.
+    const provider = new VertexAIProvider(credentialsPath, "us-east5");
     for await (const _ of provider.stream({
-      model: "vertex/gemini-2.5-flash",
-      effort: "minimal",
+      model,
+      effort,
       messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
     })) { /* drain */ }
 
     const body = JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body));
-    expect(body.reasoning_effort).toBe("low");
+    expect(body.reasoning_effort).toBeUndefined();
+    expect(body.extra_body).toEqual({ google: { thinking_config: expected } });
+  });
+
+  it("requests thinking_level with include_thoughts on Gemini 4 chat/completions and parses extra_content.google.thought deltas", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response(JSON.stringify({ access_token: "access-token", expires_in: 3600 }), { status: 200 }))
+      .mockResolvedValueOnce(new Response([
+        'data: {"choices":[{"delta":{"content":"Let me think...","extra_content":{"google":{"thought":true}}}}]}',
+        'data: {"choices":[{"delta":{"content":"Final answer"},"finish_reason":"stop"}]}',
+        "data: [DONE]",
+        "",
+      ].join("\n"), { status: 200, headers: { "Content-Type": "text/event-stream" } }));
+
+    const events = [];
+    const provider = new VertexAIProvider(credentialsPath, "us-east5");
+    for await (const event of provider.stream({
+      model: "vertex/gemini-4-neon",
+      effort: "max",
+      messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+    })) events.push(event);
+
+    const body = JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body));
+    expect(body.reasoning_effort).toBeUndefined();
+    expect(body.extra_body).toEqual({
+      google: { thinking_config: { include_thoughts: true, thinking_level: "XHIGH" } },
+    });
+    expect(events).toContainEqual({ type: "thinking_delta", text: "Let me think..." });
+    expect(events).toContainEqual({ type: "text_delta", text: "Final answer" });
   });
 });
 

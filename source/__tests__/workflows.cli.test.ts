@@ -34,6 +34,39 @@ function captureStderr(): () => string {
   return () => text;
 }
 
+describe("workflow subcommand help", () => {
+  const commands = ["validate", "run", "list", "status", "inbox", "approve", "deny", "resume", "cancel"];
+  it.each(commands.flatMap(command => ["--help", "-h"].map(flag => [command, flag])))
+    ("shows usage for %s %s before reading config", async (command, flag) => {
+      const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+      const options = { get config(): never { throw new Error("config accessed"); } };
+      expect(await runWorkflowsCli([command!, flag!], options)).toBe(0);
+      expect(output).toHaveBeenCalledWith(expect.stringContaining("agav workflows status <run-id>"));
+    });
+  it.each([
+    ["unknown", "--help"],
+    ["status", "1234", "--help"],
+    ["run", "demo", "--input", '{"message":"--help"}'],
+  ])("keeps gating for non-immediate help: %j", async (...argv) => {
+    const stderr = sink(false);
+    expect(await runWorkflowsCli(argv, { config: testConfig({ workflowsEnabled: false }), stderr })).toBe(1);
+    expect(stderr.text()).toContain("Workflows require");
+  });
+  it("passes help text inside an input payload to run argument parsing", async () => {
+    const stderr = sink(false);
+    const stdin = Object.assign(new PassThrough(), { isTTY: false });
+    expect(await runWorkflowsCli(["run", "demo", "--input", '{"message":"--help"}'], {
+      config: testConfig(), stdin, stderr,
+    })).toBe(1);
+    expect(stderr.text()).toContain("workflow run requires interactive consent");
+  });
+  it("still rejects an unknown command when workflows are enabled", async () => {
+    const stderr = sink(false);
+    expect(await runWorkflowsCli(["unknown", "--help"], { config: testConfig(), stderr })).toBe(1);
+    expect(stderr.text()).toContain("Unsupported workflow command: unknown");
+  });
+});
+
 describe("agav workflows run", () => {
   it("refuses without a TTY (exit 1) and never creates a run", async () => {
     const dir = await mkdtemp(join(tmpdir(), "agav-wf-cli-"));
@@ -273,6 +306,66 @@ describe("agav workflows list", () => {
     expect(lines.map(line => line.split(/\s+/)[1])).toEqual([third, second, first].map(run => run.id.slice(0, 8)));
     expect(lines[0]).toMatch(/^… [a-f0-9]{8} {2}test {2}pending {2}started \S+ ago$/);
     expect(stdout.text()).not.toContain("{");
+  });
+
+  describe("list --status", () => {
+    const deps = () => ({ config: testConfig(), store, getCoordinator: async () => new FakeCoordinator(), cliPath: "/x/cli.js" });
+
+    async function runsWithStatuses() {
+      const a = await createRun(store, definition, {});
+      await new Promise(resolve => setTimeout(resolve, 5));
+      const b = await createRun(store, definition, {});
+      await new Promise(resolve => setTimeout(resolve, 5));
+      const c = await createRun(store, definition, {});
+      for (const [run, status] of [[a, "failed"], [b, "timed_out"], [c, "failed"]] as const) {
+        const saved = await store.read(run.id, registry);
+        saved.status = status;
+        await store.lock(run.id, () => store.save(saved));
+      }
+      return { a, b, c };
+    }
+
+    it("shows only the runs in that state, newest first, in text and --json", async () => {
+      const { a, b, c } = await runsWithStatuses();
+      const text = sink(false);
+      expect(await runWorkflowsCli(["list", "--status", "failed"], { ...deps(), stdout: text })).toBe(0);
+      expect(text.text().trim().split("\n").map(line => line.split(/\s+/)[1])).toEqual([c.id.slice(0, 8), a.id.slice(0, 8)]);
+
+      const json = sink(false);
+      expect(await runWorkflowsCli(["list", "--json", "--status=timed_out"], { ...deps(), stdout: json })).toBe(0);
+      expect((JSON.parse(json.text()) as Array<{ id: string }>).map(run => run.id)).toEqual([b.id]);
+    });
+
+    it("prints a clear message in text mode and [] in JSON mode when nothing matches", async () => {
+      await runsWithStatuses();
+      const text = sink(false);
+      expect(await runWorkflowsCli(["list", "--status", "cancelled"], { ...deps(), stdout: text })).toBe(0);
+      expect(text.text()).toBe("No workflow runs with status cancelled.\n");
+      const json = sink(false);
+      expect(await runWorkflowsCli(["list", "--status", "cancelled", "--json"], { ...deps(), stdout: json })).toBe(0);
+      expect(JSON.parse(json.text())).toEqual([]);
+    });
+
+    it.each([[["list", "--status"]], [["list", "--status", "done"]], [["list", "--status", "failed", "--status", "passed"]], [["list", "--status="]]])(
+      "rejects %j",
+      async (argv) => {
+        const stderr = captureStderr();
+        const stdout = sink(false);
+        expect(await runWorkflowsCli(argv, { ...deps(), stdout })).toBe(1);
+        expect(stdout.text()).toBe("");
+        expect(stderr()).toMatch(/--status/);
+      },
+    );
+
+    it("keeps the unfiltered default and does not accept --status on other commands", async () => {
+      const { a } = await runsWithStatuses();
+      const all = sink(false);
+      expect(await runWorkflowsCli(["list"], { ...deps(), stdout: all })).toBe(0);
+      expect(all.text().trim().split("\n")).toHaveLength(3);
+      const stderr = captureStderr();
+      expect(await runWorkflowsCli(["status", a.id, "--status", "failed"], { ...deps(), stdout: sink(false) })).toBe(1);
+      expect(stderr()).not.toBe("");
+    });
   });
 
   it("list --json keeps the script-friendly shape", async () => {

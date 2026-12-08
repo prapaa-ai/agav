@@ -1,9 +1,50 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { MAX_TOOL_OUTPUT_BYTES, MAX_TOOL_OUTPUT_LINES } from "../utils/tool-output.js";
 import type { ToolDefinition, ToolResult } from "./types.js";
 
 function isCellBound(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+const MAX_CELL_METADATA_BYTES = 2_000;
+
+function boundedCellMetadata(metadata: Record<string, unknown>): string | undefined {
+  const parts: string[] = [];
+  let remaining = MAX_CELL_METADATA_BYTES;
+  function append(text: string): boolean {
+    remaining -= Buffer.byteLength(text);
+    if (remaining < 0) return false;
+    parts.push(text);
+    return true;
+  }
+  function string(value: string): boolean {
+    return value.length < remaining && append(JSON.stringify(value));
+  }
+  function value(input: unknown, depth: number): boolean {
+    if (depth > 32) return false;
+    if (typeof input === "string") return string(input);
+    if (input === null || typeof input === "number" || typeof input === "boolean") {
+      return append(JSON.stringify(input));
+    }
+    if (Array.isArray(input)) {
+      if (!append("[")) return false;
+      for (let index = 0; index < input.length; index++) {
+        if ((index > 0 && !append(",")) || !value(input[index], depth + 1)) return false;
+      }
+      return append("]");
+    }
+    if (typeof input !== "object" || !append("{")) return false;
+    const object = input as Record<string, unknown>;
+    let first = true;
+    for (const key in object) {
+      if (!Object.hasOwn(object, key)) continue;
+      if ((!first && !append(",")) || !string(key) || !append(":") || !value(object[key], depth + 1)) return false;
+      first = false;
+    }
+    return append("}");
+  }
+  return value(metadata, 0) ? parts.join("") : undefined;
 }
 
 type NotebookText = string | string[];
@@ -11,8 +52,15 @@ type NotebookText = string | string[];
 interface NotebookCell {
   cell_type: string;
   source: NotebookText;
+  metadata?: Record<string, unknown>;
   execution_count?: number | null;
-  outputs?: Array<{ text?: NotebookText; output_type?: string; data?: Record<string, NotebookText> }>;
+  outputs?: Array<{
+    text?: NotebookText;
+    output_type?: string;
+    data?: Record<string, NotebookText>;
+    ename?: unknown;
+    evalue?: unknown;
+  }>;
 }
 
 interface Notebook {
@@ -46,6 +94,10 @@ export const readNotebookTool: ToolDefinition = {
           enum: ["all", "code", "markdown", "raw"],
           description: "Filter selected cells by type (default: all). Original cell numbers are retained.",
         },
+        include_metadata: {
+          type: "boolean",
+          description: "Show each cell’s metadata when present, up to 2000 bytes per cell (default: false).",
+        },
         include_outputs: {
           type: "boolean",
           description: "Include cached execution outputs (default: true).",
@@ -54,6 +106,11 @@ export const readNotebookTool: ToolDefinition = {
           type: "boolean",
           description:
             "Annotate code cells with their saved execution count, or a no-count label when null (default: false).",
+        },
+        index_only: {
+          type: "boolean",
+          description:
+            "List matching one-based cell numbers and types without rendering sources, outputs, metadata, or execution counts (default: false).",
         },
       },
       required: ["path"],
@@ -66,6 +123,10 @@ export const readNotebookTool: ToolDefinition = {
       return { output: "cell_type must be all, code, markdown, or raw", isError: true };
     }
     const filterType = cellType === "all" ? undefined : cellType;
+    const includeMetadata = input.include_metadata;
+    if (includeMetadata !== undefined && typeof includeMetadata !== "boolean") {
+      return { output: "include_metadata must be a boolean", isError: true };
+    }
     const includeOutputs = input.include_outputs;
     if (includeOutputs !== undefined && typeof includeOutputs !== "boolean") {
       return { output: "include_outputs must be a boolean", isError: true };
@@ -73,6 +134,10 @@ export const readNotebookTool: ToolDefinition = {
     const includeExecCount = input.include_execution_count;
     if (includeExecCount !== undefined && typeof includeExecCount !== "boolean") {
       return { output: "include_execution_count must be a boolean", isError: true };
+    }
+    const indexOnly = input.index_only;
+    if (indexOnly !== undefined && typeof indexOnly !== "boolean") {
+      return { output: "index_only must be a boolean", isError: true };
     }
     const { start_cell: start, end_cell: end } = input;
     if (start !== undefined && !isCellBound(start)) {
@@ -98,40 +163,118 @@ export const readNotebookTool: ToolDefinition = {
         }
       }
       const last = Math.min(end ?? nb.cells.length, nb.cells.length);
-      const lines: string[] = [];
+      const parts: string[] = [];
+      let bytes = 0;
+      let newlines = 0;
+      const marker = "\n[Notebook output truncated. Request a narrower cell range.]";
+      const byteLimit = MAX_TOOL_OUTPUT_BYTES - Buffer.byteLength(marker);
+      // N retained newlines plus the marker's newline make N + 2 lines.
+      const newlineLimit = MAX_TOOL_OUTPUT_LINES - 2;
 
-      for (let i = first - 1; i < last; i++) {
-        const cell = nb.cells[i]!;
-        if (filterType && cell.cell_type !== filterType) continue;
-        const src = notebookText(cell.source);
-        lines.push(`--- Cell ${i + 1} [${cell.cell_type}]${includeExecCount === true && cell.cell_type === "code" ? ` (execution count: ${typeof cell.execution_count === "number" ? cell.execution_count : "none"})` : ""} ---`);
-        lines.push(src);
-
-        if (includeOutputs !== false && cell.outputs && cell.outputs.length > 0) {
-          lines.push("  Output:");
-          for (const out of cell.outputs) {
-            if (out.text !== undefined) lines.push("  " + notebookText(out.text));
-            if (out.data?.["text/plain"] !== undefined) {
-              lines.push("  " + notebookText(out.data["text/plain"]));
-            }
+      const options = {
+        filterType,
+        includeOutputs: includeOutputs !== false,
+        includeMetadata: includeMetadata === true,
+        includeExecCount: includeExecCount === true,
+        indexOnly: indexOnly === true,
+        hasRange,
+      };
+      for (const part of notebookParts(nb, first, last, options)) {
+        // Keep the prefix that fits so one oversized chunk (e.g. a string-valued
+        // cell source) still shows its beginning instead of disappearing.
+        let kept = 0;
+        for (const char of part) {
+          const size = utf8Length(char);
+          if (bytes + size > byteLimit || (char === "\n" && newlines >= newlineLimit)) {
+            parts.push(part.slice(0, kept));
+            return { output: parts.join("") + marker, isError: false };
           }
+          bytes += size;
+          if (char === "\n") newlines++;
+          kept += char.length;
         }
-        lines.push("");
+        if (part) parts.push(part);
       }
-
-      if (filterType && lines.length === 0) {
+      if (filterType && parts.length === 0) {
         return { output: `No ${filterType} cells in the selected range.`, isError: false };
       }
-      if (hasRange) lines.push(`(Showing cells ${first}-${last} of ${nb.cells.length}.)`);
-      return { output: lines.join("\n"), isError: false };
+      return { output: parts.join(""), isError: false };
     } catch (err) {
       return { output: `Failed to read notebook: ${err instanceof Error ? err.message : String(err)}`, isError: true };
     }
   },
 };
 
-function notebookText(value: NotebookText): string {
-  return typeof value === "string" ? value : value.join("");
+function* notebookText(value: NotebookText): Generator<string> {
+  if (typeof value === "string") yield value;
+  else yield* value;
+}
+
+interface NotebookPartOptions {
+  filterType?: string;
+  includeOutputs: boolean;
+  includeMetadata: boolean;
+  includeExecCount: boolean;
+  indexOnly: boolean;
+  hasRange: boolean;
+}
+
+function* notebookParts(nb: Notebook, first: number, last: number, options: NotebookPartOptions): Generator<string> {
+  let emitted = false;
+  for (let i = first - 1; i < last; i++) {
+    const cell = nb.cells[i]!;
+    if (options.filterType && cell.cell_type !== options.filterType) continue;
+    if (emitted && !options.indexOnly) yield "\n";
+    emitted = true;
+    if (options.indexOnly) {
+      yield `Cell ${i + 1} [${cell.cell_type}]\n`;
+      continue;
+    }
+    const count = options.includeExecCount && cell.cell_type === "code"
+      ? ` (execution count: ${typeof cell.execution_count === "number" ? cell.execution_count : "none"})`
+      : "";
+    yield `--- Cell ${i + 1} [${cell.cell_type}]${count} ---\n`;
+    yield* notebookText(cell.source);
+    yield "\n";
+    if (options.includeOutputs && cell.outputs?.length) {
+      yield "  Output:\n";
+      for (const out of cell.outputs) {
+        if (out.output_type === "error") {
+          yield `  ${notebookError(out.ename, out.evalue)}\n`;
+          continue;
+        }
+        for (const text of [out.text, out.data?.["text/plain"]]) {
+          if (text === undefined) continue;
+          yield "  ";
+          yield* notebookText(text);
+          yield "\n";
+        }
+      }
+    }
+    if (options.includeMetadata && cell.metadata) {
+      const metadata = boundedCellMetadata(cell.metadata);
+      if (metadata !== "{}") {
+        yield "  Metadata:\n";
+        yield metadata === undefined
+          ? "  [Omitted: metadata exceeds 2000 bytes or nesting limit.]\n"
+          : `  ${metadata}\n`;
+      }
+    }
+  }
+  if (options.hasRange && emitted) yield `\n(Showing cells ${first}-${last} of ${nb.cells.length}.)`;
+}
+
+/** Saved Jupyter error output as `name: message`, tolerating missing or non-string fields. */
+function notebookError(ename: unknown, evalue: unknown): string {
+  const name = typeof ename === "string" ? ename : "";
+  const message = typeof evalue === "string" ? evalue : "";
+  if (name && message) return `${name}: ${message}`;
+  return name || message || "Error (no name or message saved)";
+}
+
+function utf8Length(char: string): number {
+  const code = char.codePointAt(0)!;
+  return code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
 }
 
 export const editNotebookTool: ToolDefinition = {
@@ -145,7 +288,7 @@ export const editNotebookTool: ToolDefinition = {
         path: { type: "string", description: "Path to the .ipynb file" },
         cell: { type: "number", description: "Cell index (1-based)" },
         source: { type: "string", description: "New source content for the cell" },
-        cell_type: { type: "string", enum: ["code", "markdown"], description: "Optional: change cell type" },
+        cell_type: { type: "string", enum: ["code", "markdown", "raw"], description: "Optional: change cell type" },
       },
       required: ["path", "cell", "source"],
     },
@@ -173,9 +316,13 @@ export const editNotebookTool: ToolDefinition = {
         cell.cell_type = String(input.cell_type);
       }
 
-      // Drop cached outputs after code edits so the notebook never shows results from stale source.
+      // Reset execution state on edited code cells and remove code-only fields from markdown cells and cells converted to raw.
       if (cell.cell_type === "code") {
         cell.outputs = [];
+        cell.execution_count = null;
+      } else if (cell.cell_type === "markdown" || input.cell_type === "raw") {
+        delete cell.outputs;
+        delete cell.execution_count;
       }
 
       await writeFile(filePath, JSON.stringify(nb, null, 1), "utf-8");

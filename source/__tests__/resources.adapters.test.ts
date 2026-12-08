@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../config/memory.js", () => ({ loadMemories: vi.fn(), saveMemory: vi.fn(), deleteMemory: vi.fn() }));
-vi.mock("../config/scheduler.js", () => ({ loadScheduledTasks: vi.fn(), addScheduledTask: vi.fn(), removeScheduledTask: vi.fn(), setTaskEnabled: vi.fn() }));
+vi.mock("../config/scheduler.js", async (importOriginal) => ({ ...await importOriginal<typeof import("../config/scheduler.js")>(), loadScheduledTasks: vi.fn(), addScheduledTask: vi.fn(), removeScheduledTask: vi.fn(), setTaskEnabled: vi.fn() }));
 vi.mock("../config/history.js", () => ({ listSessions: vi.fn(), renameSession: vi.fn(), deleteSession: vi.fn() }));
 vi.mock("../skills/loader.js", () => ({ loadAllSkills: vi.fn() }));
 vi.mock("../skills/marketplace.js", () => ({ removeSkill: vi.fn(), installFromPath: vi.fn(), installFromUrl: vi.fn(), fetchMarketplaceIndex: vi.fn() }));

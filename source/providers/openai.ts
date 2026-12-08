@@ -81,71 +81,82 @@ export class OpenAIProvider implements LLMProvider {
     const itemToCallId = new Map<string, string>();
 
     for await (const event of response as AsyncIterable<ResponseStreamEvent>) {
-      switch (event.type) {
+      switch (event.type as string) {
         case "response.output_text.delta":
-          yield { type: "text_delta", text: event.delta };
+          yield { type: "text_delta", text: (event as Extract<ResponseStreamEvent, { type: "response.output_text.delta" }>).delta };
           break;
 
+        case "response.reasoning_text.delta":
         case "response.reasoning_summary_text.delta":
-          yield { type: "thinking_delta", text: event.delta };
-          break;
-
-        case "response.output_item.added":
-          if (event.item.type === "function_call") {
-            const callId = event.item.call_id || `call_${event.output_index}`;
-            if (event.item.id) itemToCallId.set(event.item.id, callId);
-            yield {
-              type: "tool_call_start",
-              toolCallId: callId,
-              toolName: event.item.name,
-            };
+          if (typeof (event as { delta?: unknown }).delta === "string" && (event as { delta: string }).delta) {
+            yield { type: "thinking_delta", text: (event as { delta: string }).delta };
           }
           break;
 
-        case "response.function_call_arguments.delta":
+        case "response.output_item.added": {
+          const added = event as Extract<ResponseStreamEvent, { type: "response.output_item.added" }>;
+          if (added.item.type === "function_call") {
+            const callId = added.item.call_id || `call_${added.output_index}`;
+            if (added.item.id) itemToCallId.set(added.item.id, callId);
+            yield {
+              type: "tool_call_start",
+              toolCallId: callId,
+              toolName: added.item.name,
+            };
+          }
+          break;
+        }
+
+        case "response.function_call_arguments.delta": {
+          const argDelta = event as Extract<ResponseStreamEvent, { type: "response.function_call_arguments.delta" }>;
           yield {
             type: "tool_call_delta",
-            toolCallId: itemToCallId.get(event.item_id) ?? event.item_id,
-            argsJson: event.delta,
+            toolCallId: itemToCallId.get(argDelta.item_id) ?? argDelta.item_id,
+            argsJson: argDelta.delta,
           };
           break;
+        }
 
-        case "response.output_item.done":
-          if (event.item.type === "function_call") {
-            const callId = event.item.call_id || `call_${event.output_index}`;
+        case "response.output_item.done": {
+          const done = event as Extract<ResponseStreamEvent, { type: "response.output_item.done" }>;
+          if (done.item.type === "function_call") {
+            const callId = done.item.call_id || `call_${done.output_index}`;
             yield {
               type: "tool_call_end",
               toolCallId: callId,
             };
           }
           break;
+        }
 
         case "response.completed":
         case "response.incomplete":
-        case "response.failed":
-          if (event.response.usage) {
+        case "response.failed": {
+          const terminal = event as Extract<ResponseStreamEvent, { type: "response.completed" | "response.incomplete" | "response.failed" }>;
+          if (terminal.response.usage) {
             yield {
               type: "usage",
-              inputTokens: event.response.usage.input_tokens ?? 0,
-              outputTokens: event.response.usage.output_tokens ?? 0,
-              cacheReadTokens: (event.response.usage as any).input_tokens_details?.cached_tokens ?? 0,
+              inputTokens: terminal.response.usage.input_tokens ?? 0,
+              outputTokens: terminal.response.usage.output_tokens ?? 0,
+              cacheReadTokens: (terminal.response.usage as any).input_tokens_details?.cached_tokens ?? 0,
             };
           }
-          if (event.type === "response.failed") {
+          if (terminal.type === "response.failed") {
             yield {
               type: "error",
-              error: new Error(event.response.error?.message
-                ?? (event.response as any).status_details?.error?.message ?? "Response failed"),
+              error: new Error(terminal.response.error?.message
+                ?? (terminal.response as any).status_details?.error?.message ?? "Response failed"),
             };
           } else {
             yield {
               type: "message_end",
-              stopReason: event.type === "response.incomplete"
-                ? event.response.incomplete_details?.reason ?? "incomplete"
-                : event.response.status ?? "completed",
+              stopReason: terminal.type === "response.incomplete"
+                ? terminal.response.incomplete_details?.reason ?? "incomplete"
+                : terminal.response.status ?? "completed",
             };
           }
           return;
+        }
       }
     }
   }
@@ -168,11 +179,10 @@ export class OpenAIProvider implements LLMProvider {
       ))
       ? mapOpenAIEffort(params.effort)
       : undefined;
-    let systemPrompt = nativeEffort
+    if (lunaToolMode) nativeEffort = "none";
+    let systemPrompt = nativeEffort && nativeEffort !== "none"
       ? params.systemPrompt
       : applyEffortPrompt(params.systemPrompt, params.effort ?? "medium");
-
-    if (lunaToolMode) nativeEffort = "none";
 
     const createStream = (effort: typeof nativeEffort, prompt: string | undefined) =>
       this.client.chat.completions.create({
@@ -228,8 +238,28 @@ export class OpenAIProvider implements LLMProvider {
         yield { type: "text_delta", text: delta.content };
       }
 
-      const reasoning = (delta as any)?.reasoning;
-      if (typeof reasoning === "string" && reasoning) {
+      const rawDelta = delta as {
+        reasoning?: unknown;
+        reasoning_content?: unknown;
+        reasoning_details?: Array<{ type?: unknown; text?: unknown; summary?: unknown }>;
+      } | undefined;
+      const supportsReasoningContent = this.name === "deepseek" || this.name === "openrouter" || this.name === "nvidia";
+      let reasoning = typeof rawDelta?.reasoning === "string" && rawDelta.reasoning
+        ? rawDelta.reasoning
+        : supportsReasoningContent && typeof rawDelta?.reasoning_content === "string" && rawDelta.reasoning_content
+          ? rawDelta.reasoning_content
+          : undefined;
+      if (!reasoning && this.name === "openrouter" && Array.isArray(rawDelta?.reasoning_details)) {
+        const joined = rawDelta.reasoning_details
+          .map((detail) => typeof detail?.text === "string" && detail.text
+            ? detail.text
+            : typeof detail?.summary === "string" && detail.summary
+              ? detail.summary
+              : "")
+          .join("");
+        if (joined) reasoning = joined;
+      }
+      if (reasoning) {
         yield { type: "thinking_delta", text: reasoning };
       }
 

@@ -9,7 +9,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 
 import { readdir, readFile } from "node:fs/promises";
-import { overviewTool } from "../tools/overview.js";
+import { formatTree, overviewTool } from "../tools/overview.js";
 
 let directory: string;
 let path: string;
@@ -245,5 +245,51 @@ describe("hidden overview entries", () => {
       output: "Invalid include_hidden: expected a boolean.", isError: true,
     });
     expect(readdir).not.toHaveBeenCalled();
+  });
+});
+
+describe("platform-aware tree grouping", () => {
+  it("groups Windows backslash relative paths under their directories in symbol and structure-only modes", () => {
+    const withSymbols = formatTree(
+      [
+        { path: "root.ts", symbols: ["rootSymbol()"] },
+        { path: "src\\child.ts", symbols: ["ChildSymbol (class)"] },
+        { path: "src\\deep\\leaf.ts", symbols: ["leaf()"] },
+      ],
+      "\\",
+    );
+    expect(withSymbols).toBe(
+      [
+        "./",
+        "  root.ts — rootSymbol()",
+        "src/",
+        "  child.ts — ChildSymbol (class)",
+        "src/deep/",
+        "  leaf.ts — leaf()",
+      ].join("\n"),
+    );
+
+    const structureOnly = formatTree(
+      [
+        { path: "root.ts", symbols: [] },
+        { path: "src\\child.ts", symbols: [] },
+        { path: "src\\deep\\leaf.ts", symbols: [] },
+      ],
+      "\\",
+    );
+    expect(structureOnly).toBe(
+      ["./", "  root.ts", "src/", "  child.ts", "src/deep/", "  leaf.ts"].join("\n"),
+    );
+  });
+
+  it("keeps literal backslashes in Unix filenames under their actual directory", () => {
+    const unixTree = formatTree(
+      [
+        { path: "a\\b.ts", symbols: ["ok()"] },
+        { path: "src/weird\\file.ts", symbols: [] },
+      ],
+      "/",
+    );
+    expect(unixTree).toBe(["./", "  a\\b.ts — ok()", "src/", "  weird\\file.ts"].join("\n"));
   });
 });
