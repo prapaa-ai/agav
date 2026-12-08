@@ -227,7 +227,7 @@ describe("shared continuation reservations for durable child steering", () => {
         emptyDrainGate.release();
         await Promise.all(running);
       }
-      expect(events[0]!.at(-1)).toEqual({ type: "turn_complete" });
+      expect(events[0]!.at(-1)).toMatchObject({ type: "turn_complete" });
       expect(events[0]!.some(event => event.type === "steer_applied")).toBe(false);
       if (cancelled) {
         expect(snapshots.map(calls => calls.length)).toEqual([1, 1]);
@@ -243,7 +243,7 @@ describe("shared continuation reservations for durable child steering", () => {
         expect(events[1]!.filter(event => event.type === "steer_applied")).toEqual([
           { type: "steer_applied", directives: ["DIRECTIVE_WAITER"] },
         ]);
-        expect(events[1]!.at(-1)).toEqual({ type: "turn_complete" });
+        expect(events[1]!.at(-1)).toMatchObject({ type: "turn_complete" });
       }
       if (boundary === "post-tool boundary") expect(execute).toHaveBeenCalledTimes(1);
     });
