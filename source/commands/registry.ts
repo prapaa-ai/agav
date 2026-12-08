@@ -124,7 +124,7 @@ export class CommandRegistry {
     // Workflow JSON and quoted paths must retain their literal whitespace.
     const commandTail = input.slice(1 + name.length)
     const rawArgs = commandTail.trim()
-    const literal = name === "workflows" || (name === "help" && /^--search(?:\s|$)/.test(rawArgs))
+    const literal = name === "workflows" || name === "loop" || (name === "help" && /^--search(?:\s|$)/.test(rawArgs))
     const args = literal ? rawArgs : parts.slice(1).join(" ")
 
     const command = this.commands.get(name)

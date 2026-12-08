@@ -139,18 +139,22 @@ export const loopCommand: SlashCommand = {
       return { type: "message", text: `Loop stopped after ${ticks} ticks.` };
     }
 
-    const parts = trimmed.split(/\s+/);
+    // Split off only the leading interval token so the prompt keeps its
+    // internal whitespace and line breaks.
+    const firstToken = trimmed.split(/\s/, 1)[0]!;
+    const remainder = trimmed.slice(firstToken.length).trimStart();
+    const hasPrompt = remainder.length > 0;
     let intervalMs: number;
     let prompt: string;
 
-    const parsed = parseInterval(parts[0]!);
-    if (parts.length > 1 && parsed.kind === "zero") {
+    const parsed = parseInterval(firstToken);
+    if (hasPrompt && parsed.kind === "zero") {
       return {
         type: "message",
         text: "Loop interval must be greater than 0 (e.g. 30s, 5m, 1h).",
       };
     }
-    if (parts.length > 1 && parsed.kind === "valid") {
+    if (hasPrompt && parsed.kind === "valid") {
       if (parsed.ms > MAX_LOOP_INTERVAL_MS) {
         return {
           type: "message",
@@ -158,7 +162,7 @@ export const loopCommand: SlashCommand = {
         };
       }
       intervalMs = parsed.ms;
-      prompt = parts.slice(1).join(" ");
+      prompt = remainder;
     } else {
       intervalMs = 10 * 60_000;
       prompt = trimmed;
