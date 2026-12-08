@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import { createElement } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import render from "../ink/render.js";
-import { useAgent } from "../hooks/use-agent.js";
+import { messagesToDisplay, useAgent } from "../hooks/use-agent.js";
 import type { LLMProvider } from "../providers/types.js";
 import type { Plan } from "../agent/planner.js";
 import { clearSteers, drainSteers } from "../commands/steer.js";
@@ -180,9 +180,12 @@ describe("useAgent per-submission iteration budget", () => {
       await vi.waitFor(() => expect(ui.agent().messages.some(message => message.isError && message.content.includes("maximum iterations"))).toBe(true));
       const recorded = JSON.parse(JSON.stringify(ui.agent().conversation.getMessages()));
       const continuation = recorded.find((message: any) => message.sourceText?.startsWith("Do Step 1 only:"));
-      expect(continuation.internal).toBe(true);
+      expect(continuation.autoContinuation).toBe(true);
+      expect(continuation.internal).toBeUndefined();
       expect(continuation.content[0].text).toContain("Do Step 1 only:");
       expect(ui.agent().messages.some(message => message.content === "▸ Plan step 1")).toBe(true);
+      // Rebuilding the transcript (resume, reattach, refresh) keeps the marker.
+      expect(messagesToDisplay(recorded).some(message => message.role === "user" && message.content === "▸ Plan step 1")).toBe(true);
       const context = { conversation: { getMessages: () => recorded } } as any;
       await copyCommand.execute("prompt", context);
       expect(writeClipboard).toHaveBeenCalledWith(process.stdout, prompt);

@@ -169,7 +169,7 @@ export class ConversationState {
     displayText?: string,
     sourceText?: string,
     invocationReason?: InvocationReason,
-    internal = false,
+    autoContinuation = false,
   ): void {
     const content: ContentBlock[] = [{ type: "text", text }];
     if (extraBlocks) {
@@ -181,7 +181,7 @@ export class ConversationState {
       ...(displayText ? { displayText } : {}),
       ...(sourceText ? { sourceText } : {}),
       ...(invocationReason ? { invocationReason } : {}),
-      ...(internal ? { internal: true } : {}),
+      ...(autoContinuation ? { autoContinuation: true } : {}),
     });
     this.invalidateTokenCache();
   }

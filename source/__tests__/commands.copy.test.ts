@@ -62,6 +62,20 @@ describe("commands/copy", () => {
     ]);
   });
 
+  it("skips automatic plan continuations without skipping prompts that merely start with \"Do Step\"", async () => {
+    const context = createContext([
+      { role: "user", sourceText: "Do Step 1 carefully, please", content: [{ type: "text", text: "Do Step 1 carefully, please" }] },
+      { role: "assistant", content: [{ type: "text", text: "done" }] },
+      {
+        role: "user", autoContinuation: true, displayText: "▸ Plan step 2", sourceText: "Do Step 2 only: Verify",
+        content: [{ type: "text", text: "Do Step 2 only: Verify" }],
+      },
+    ] as Message[]);
+    await copyCommand.execute("prompt", context);
+    expect(writeClipboardMock).toHaveBeenLastCalledWith(process.stdout, "Do Step 1 carefully, please");
+    expect((await copyCommand.execute("prompt 2", context) as any).text).toContain("only 1 user prompt");
+  });
+
   it("rejects invalid and unavailable prompt indexes without copying", async () => {
     const context = createContext([{ role: "user", sourceText: "hello", content: [{ type: "text", text: "hello" }] }] as Message[]);
     for (const index of ["0", "-1", "1.5", "2e0", "1 extra", "9007199254740992"]) {

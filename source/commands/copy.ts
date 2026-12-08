@@ -39,7 +39,8 @@ export const copyCommand: SlashCommand = {
         return { type: "message", text: "Invalid prompt number. Expected a positive integer." };
       }
       const prompts = messages.flatMap((msg) => {
-        if (msg.role !== "user" || isInternalUserMessage(msg)) return [];
+        // Automatic plan continuations stay visible in the transcript but were not typed by the user.
+        if (msg.role !== "user" || isInternalUserMessage(msg) || msg.autoContinuation) return [];
         const modern = [msg.sourceText, msg.displayText];
         let text = modern.find((value) => typeof value === "string" && value.trim());
         if (text === undefined && !modern.some((value) => typeof value === "string")) {
