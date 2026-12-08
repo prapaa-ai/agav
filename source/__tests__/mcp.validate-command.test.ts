@@ -33,6 +33,15 @@ describe("validateMCPCommand", () => {
     }
   });
 
+  it("names a rejected argument's position and characters, never its value", () => {
+    const secret = "postgresql://admin:s3cr%40t@db.internal/app";
+    let message = "";
+    try { validateMCPCommand("npx", ["-y", "@modelcontextprotocol/server-postgres", secret]); } catch (error) { message = (error as Error).message; }
+    expect(message).toBe('MCP server argument 3 contains unsafe characters: "%"');
+    expect(message).not.toContain("s3cr");
+    expect(() => validateMCPCommand("server", ["--api-key", "sk-live-abc!def$123"])).toThrow('MCP server argument 2 contains unsafe characters: "!" "$"');
+  });
+
   it("allows single quotes in paths (not a cmd.exe metacharacter)", () => {
     expect(() => validateMCPCommand("C:\\Users\\O'Brien\\node.exe", [])).not.toThrow();
     expect(() => validateMCPCommand("node", ["--name=O'Reilly"])).not.toThrow();

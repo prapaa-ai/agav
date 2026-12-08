@@ -22,7 +22,7 @@ const ESTIMATE_NOTE = [
 export const usageCommand: SlashCommand = {
   name: "usage",
   description: "Show where this session's tokens went",
-  autoSubmit: true,
+  argumentHint: "[--json]",
   usage: "Usage: /usage [--json]\n\nShows the session's recorded token totals and an estimate of cumulative\ninput by component (system prompt, skills, memory, tool schemas,\nconversation and tool results) across its model requests.\nFor what occupies the context window right now, use /context.",
   async execute(args: string, context): Promise<CommandResult> {
     const output = args.trim();

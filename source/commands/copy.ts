@@ -1,5 +1,6 @@
 import { marked, type Tokens } from "marked";
 import type { SlashCommand, CommandResult, CommandContext } from "./types.js";
+import { isInternalUserMessage } from "../agent/internal-prompts.js";
 import { writeClipboard } from "../ink/termio/clipboard.js";
 
 /** Marked also emits indented and unclosed code tokens; only copy complete fences. */
@@ -21,14 +22,41 @@ function completeFencedBlocks(text: string): string[] {
 /** Handles the /copy command. */
 export const copyCommand: SlashCommand = {
   name: "copy",
-  description: "Copy an assistant response to the clipboard",
-  argumentHint: "[N | code [N] [--response M]]",
-  usage: "Usage: /copy [N | code [N] [--response M]]\n\n"
+  description: "Copy an assistant response or user prompt to the clipboard",
+  argumentHint: "[N | prompt [N] | code [N] [--response M]]",
+  usage: "Usage: /copy [N | prompt [N] | code [N] [--response M]]\n\n"
     + "Use /copy [N] to copy the Nth-most-recent assistant response (default: latest).\n"
+    + "Use /copy prompt [N] to copy the Nth-most-recent user prompt (default: latest).\n"
     + "Use /copy code [N] to copy the Nth complete fenced code block in the latest response (default: first).\n"
     + "Add --response M to take the block from the Mth-most-recent response, numbered as in /copy M.",
   async execute(args: string, context: CommandContext): Promise<CommandResult> {
     const messages = context.conversation.getMessages();
+    const input = args.trim();
+    if (/^prompt(?:\s|$)/.test(input)) {
+      const index = input.slice("prompt".length).trim();
+      const n = index ? Number(index) : 1;
+      if ((index && !/^\d+$/.test(index)) || !Number.isSafeInteger(n) || n < 1) {
+        return { type: "message", text: "Invalid prompt number. Expected a positive integer." };
+      }
+      const prompts = messages.flatMap((msg) => {
+        // Automatic plan continuations stay visible in the transcript but were not typed by the user.
+        if (msg.role !== "user" || isInternalUserMessage(msg) || msg.autoContinuation) return [];
+        const modern = [msg.sourceText, msg.displayText];
+        let text = modern.find((value) => typeof value === "string" && value.trim());
+        if (text === undefined && !modern.some((value) => typeof value === "string")) {
+          text = msg.content.filter((block) => block.type === "text").map((block) => block.text).join("\n");
+        }
+        if (!text) return [];
+        return text.trim() ? [text] : [];
+      });
+      if (n > prompts.length) {
+        return { type: "message", text: prompts.length === 0
+          ? "Nothing to copy (no user prompts found)."
+          : `Nothing to copy (only ${prompts.length} user prompt${prompts.length === 1 ? "" : "s"} available).` };
+      }
+      writeClipboard(process.stdout, prompts[prompts.length - n]);
+      return { type: "message", text: n === 1 ? "Copied last prompt to clipboard." : `Copied prompt - ${n} to clipboard.` };
+    }
     // Only count assistant turns that have at least one non-blank text block.
     // Tool-only turns have no copyable text and should not consume an index slot:
     // without this, /copy 2 would land on a tool-only turn and report "no text"
@@ -40,7 +68,6 @@ export const copyCommand: SlashCommand = {
     );
 
     const noMessages: CommandResult = { type: "message", text: "Nothing to copy (no assistant messages found)." };
-    const input = args.trim();
     const copyingCode = /^code(?:\s|$)/.test(input);
     // /copy code reports a bad block or response number even when there is no history.
     if (assistantMessages.length === 0 && !copyingCode) {

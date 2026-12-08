@@ -258,5 +258,72 @@ describe("cli/skills-cli", () => {
       expect((await listWith(["--bogus"])).code).toBe(1);
       expect((await listWith(["--origin", "project", "extra"])).code).toBe(1);
     });
+
+    describe("--json", () => {
+      it("prints one array of slug, origin and enabled", async () => {
+        const result = await listWith(["--json"]);
+        expect(result.code).toBe(0);
+        const rows = JSON.parse(result.out) as Array<Record<string, unknown>>;
+        expect(Array.isArray(rows)).toBe(true);
+        for (const row of rows) {
+          expect(Object.keys(row).sort()).toEqual(["enabled", "origin", "slug"]);
+        }
+        expect(rows).toContainEqual({ slug: "my-global", origin: "global", enabled: true });
+        expect(rows).toContainEqual({ slug: "my-project", origin: "project", enabled: true });
+        expect(rows).toContainEqual({ slug: target, origin: "bundled", enabled: false });
+      });
+
+      it("composes with --origin in either order", async () => {
+        const first = await listWith(["--json", "--origin", "project"]);
+        expect(JSON.parse(first.out)).toEqual([{ slug: "my-project", origin: "project", enabled: true }]);
+        const second = await listWith(["--origin=global", "--json"]);
+        expect(JSON.parse(second.out)).toEqual([{ slug: "my-global", origin: "global", enabled: true }]);
+        const bundled = await listWith(["--json", "--origin", "bundled"]);
+        const rows = JSON.parse(bundled.out) as Array<{ origin: string }>;
+        expect(rows.length).toBeGreaterThan(0);
+        expect(rows.every((r) => r.origin === "bundled")).toBe(true);
+      });
+
+      it("reports enabled state changes", async () => {
+        await runSkillsCommand("disable", ["my-global"]);
+        const result = await listWith(["--json", "--origin", "global"]);
+        expect(JSON.parse(result.out)).toEqual([{ slug: "my-global", origin: "global", enabled: false }]);
+      });
+
+      it("prints [] when the selected origin is empty", async () => {
+        await rm(join(process.cwd(), ".agav"), { recursive: true, force: true });
+        const result = await listWith(["--json", "--origin", "project"]);
+        expect(result.code).toBe(0);
+        expect(JSON.parse(result.out)).toEqual([]);
+        expect(result.out).not.toContain("No project skills");
+      });
+
+      it("keeps text output unchanged without --json", async () => {
+        const text = await listWith(["--origin", "project"]);
+        expect(text.out).toContain("Installed skills (project):");
+        expect(text.out).toContain("  • my-project [enabled]");
+        expect(text.out).toContain("Does my-project things");
+        expect(() => JSON.parse(text.out)).toThrow();
+      });
+
+      it("does not include descriptions or skill contents", async () => {
+        const result = await listWith(["--json"]);
+        expect(result.out).not.toContain("Does my-project things");
+        expect(result.out).not.toContain("Body.");
+      });
+
+      it("still rejects an invalid origin with a nonzero exit and no stdout", async () => {
+        const result = await listWith(["--json", "--origin", "team"]);
+        expect(result.code).toBe(1);
+        expect(result.out).toBe("");
+      });
+
+      it("is only accepted by list", async () => {
+        const cap = captureConsole();
+        const code = await runSkillsCommand("info", ["--json"]);
+        cap.restore();
+        expect(code).toBe(1);
+      });
+    });
   });
 });

@@ -13,6 +13,7 @@ export const undoCommand: SlashCommand = {
   name: "undo",
   description: "Revert the last file change",
   autoSubmit: true,
+  argumentChoices: ["list"],
   usage: USAGE,
   async execute(args: string): Promise<CommandResult> {
     const target = args.trim()

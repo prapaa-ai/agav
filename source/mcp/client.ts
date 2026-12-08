@@ -745,9 +745,11 @@ export function validateMCPCommand(command: string, args: string[]): void {
   if (SHELL_METACHAR.test(command)) {
     throw new Error(`MCP server command contains unsafe characters: ${command}`);
   }
-  for (const arg of args) {
+  args.forEach((arg, index) => {
     if (SHELL_METACHAR.test(arg)) {
-      throw new Error(`MCP server argument contains unsafe characters: ${arg}`);
+      // Name the position and the characters, never the value: arguments can hold credentials.
+      const found = [...new Set([...arg].filter(char => SHELL_METACHAR.test(char)))].map(char => JSON.stringify(char)).join(" ");
+      throw new Error(`MCP server argument ${index + 1} contains unsafe characters: ${found}`);
     }
-  }
+  });
 }

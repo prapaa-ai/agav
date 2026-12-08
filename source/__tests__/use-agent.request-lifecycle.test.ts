@@ -208,4 +208,23 @@ describe("useAgent request lifecycle with the real loop", () => {
       await ui.until(() => ui.calls.length === 3);
     } finally { await ui.stop(); }
   });
+
+  it("adds a key hint after a 401 provider error and leaves other errors unchanged", async () => {
+    const ui = await mount();
+    try {
+      ui.stream.mockImplementationOnce(async function* () {
+        throw Object.assign(new Error('401 {"error":"invalid x-api-key sk-ant-secret"}'), { status: 401 });
+      });
+      ui.stream.mockImplementationOnce(async function* () {
+        throw Object.assign(new Error("500 Internal Server Error"), { status: 500 });
+      });
+      expect(await ui.agent().submit("first")).toBe(true);
+      await ui.until(() => !ui.agent().isLoading && ui.agent().messages.some(message => message.isError));
+      expect(await ui.agent().submit("second")).toBe(true);
+      await ui.until(() => !ui.agent().isLoading && ui.agent().messages.filter(message => message.isError).length === 2);
+      const errors = ui.agent().messages.filter(message => message.isError).map(message => message.content);
+      expect(errors[0]).toBe('Error: 401 {"error":"invalid x-api-key sk-ant-secret"}\nCheck ANTHROPIC_API_KEY or anthropicApiKey in config, or run /model to switch provider');
+      expect(errors[1]).toBe("Error: 500 Internal Server Error");
+    } finally { await ui.stop(); }
+  });
 });
