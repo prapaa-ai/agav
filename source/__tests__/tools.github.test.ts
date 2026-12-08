@@ -147,3 +147,180 @@ describe("GitHub list state filtering", () => {
     expect(execFile).not.toHaveBeenCalled();
   });
 });
+
+describe("GitHub list limit", () => {
+  beforeEach(() => {
+    vi.mocked(execFile).mockReset();
+    vi.mocked(execFile).mockImplementation((...args: unknown[]) => {
+      (args.at(-1) as (error: null, stdout: string, stderr: string) => void)(null, "ok", "");
+      return {} as ReturnType<typeof execFile>;
+    });
+  });
+
+  it.each([
+    ["list_prs", "pr", 1],
+    ["list_prs", "pr", 100],
+    ["list_issues", "issue", 1],
+    ["list_issues", "issue", 50],
+  ])("passes --limit $2 for $0 and composes with state and repo", async (operation, cmd, limit) => {
+    const res = await githubTool.execute({ operation, limit, state: "closed", repo: "owner/repo" });
+    expect(res).toEqual({ output: "ok", isError: false });
+    expect(ghCalls()).toEqual([
+      ["auth", "status"],
+      [cmd, "list", "--state", "closed", "--limit", String(limit), "--repo", "owner/repo"],
+    ]);
+  });
+
+  it.each([
+    ["list_prs", "pr"],
+    ["list_issues", "issue"],
+  ])("omits --limit for %s when limit is not provided", async (operation, cmd) => {
+    const res = await githubTool.execute({ operation });
+    expect(res.isError).toBe(false);
+    expect(ghCalls()).toEqual([
+      ["auth", "status"],
+      [cmd, "list"],
+    ]);
+  });
+
+  it.each([
+    { operation: "list_issues", limit: 0 },
+    { operation: "list_issues", limit: -5 },
+    { operation: "list_issues", limit: 101 },
+    { operation: "list_prs", limit: 1.5 },
+    { operation: "list_prs", limit: "10" },
+    { operation: "list_prs", limit: null },
+    { operation: "list_prs", limit: Number.NaN },
+    { operation: "view_pr", limit: 5, number: 1 },
+    { operation: "create_issue", limit: 5, title: "Title" },
+    { operation: "comment_pr", limit: 5, number: 1, body: "hi" },
+  ])("rejects invalid or unsupported limit input %j before invoking gh", async (input) => {
+    const res = await githubTool.execute(input);
+    expect(res.isError).toBe(true);
+    expect(execFile).not.toHaveBeenCalled();
+  });
+});
+
+describe("GitHub list label filtering", () => {
+  beforeEach(() => {
+    vi.mocked(execFile).mockReset();
+    vi.mocked(execFile).mockImplementation((...args: unknown[]) => {
+      (args.at(-1) as (error: null, stdout: string, stderr: string) => void)(null, "ok", "");
+      return {} as ReturnType<typeof execFile>;
+    });
+  });
+
+  it.each([
+    ["list_prs", "pr"],
+    ["list_issues", "issue"],
+  ])("passes --label as one argument for %s and composes with state, limit and repo", async (operation, cmd) => {
+    const res = await githubTool.execute({ operation, label: "good first issue", state: "closed", limit: 5, repo: "owner/repo" });
+    expect(res).toEqual({ output: "ok", isError: false });
+    expect(ghCalls()).toEqual([
+      ["auth", "status"],
+      [cmd, "list", "--state", "closed", "--limit", "5", "--label", "good first issue", "--repo", "owner/repo"],
+    ]);
+  });
+
+  it.each([
+    ["list_prs", "pr"],
+    ["list_issues", "issue"],
+  ])("trims surrounding spaces from the label for %s", async (operation, cmd) => {
+    const res = await githubTool.execute({ operation, label: " bug " });
+    expect(res.isError).toBe(false);
+    expect(ghCalls()).toEqual([
+      ["auth", "status"],
+      [cmd, "list", "--label", "bug"],
+    ]);
+  });
+
+  it.each([
+    ["list_prs", "pr"],
+    ["list_issues", "issue"],
+  ])("omits --label for %s when label is not provided", async (operation, cmd) => {
+    const res = await githubTool.execute({ operation });
+    expect(res.isError).toBe(false);
+    expect(ghCalls()).toEqual([
+      ["auth", "status"],
+      [cmd, "list"],
+    ]);
+  });
+
+  it.each([
+    { operation: "list_issues", label: "" },
+    { operation: "list_issues", label: "   " },
+    { operation: "list_prs", label: 123 },
+    { operation: "list_prs", label: null },
+    { operation: "list_prs", label: ["bug"] },
+    { operation: "list_issues", label: "bug,enhancement" },
+    { operation: "list_prs", label: 'say "hi"' },
+    { operation: "view_pr", label: "bug", number: 1 },
+    { operation: "create_issue", label: "bug", title: "Title" },
+    { operation: "comment_issue", label: "bug", number: 1, body: "hi" },
+  ])("rejects invalid or unsupported label input %j before invoking gh", async (input) => {
+    const res = await githubTool.execute(input);
+    expect(res.isError).toBe(true);
+    expect(execFile).not.toHaveBeenCalled();
+  });
+});
+
+describe("GitHub list author filtering", () => {
+  beforeEach(() => {
+    vi.mocked(execFile).mockReset();
+    vi.mocked(execFile).mockImplementation((...args: unknown[]) => {
+      (args.at(-1) as (error: null, stdout: string, stderr: string) => void)(null, "ok", "");
+      return {} as ReturnType<typeof execFile>;
+    });
+  });
+
+  it.each([
+    ["list_prs", "pr"],
+    ["list_issues", "issue"],
+  ])("passes --author as one argument for %s and composes with state, limit, label and repo", async (operation, cmd) => {
+    const res = await githubTool.execute({ operation, author: "octocat", label: "bug", state: "closed", limit: 5, repo: "owner/repo" });
+    expect(res).toEqual({ output: "ok", isError: false });
+    expect(ghCalls()).toEqual([
+      ["auth", "status"],
+      [cmd, "list", "--state", "closed", "--limit", "5", "--label", "bug", "--author", "octocat", "--repo", "owner/repo"],
+    ]);
+  });
+
+  it.each([
+    ["list_prs", "pr"],
+    ["list_issues", "issue"],
+  ])("accepts @me and trims surrounding spaces for %s", async (operation, cmd) => {
+    const res = await githubTool.execute({ operation, author: " @me " });
+    expect(res.isError).toBe(false);
+    expect(ghCalls()).toEqual([
+      ["auth", "status"],
+      [cmd, "list", "--author", "@me"],
+    ]);
+  });
+
+  it.each([
+    ["list_prs", "pr"],
+    ["list_issues", "issue"],
+  ])("omits --author for %s when author is not provided", async (operation, cmd) => {
+    const res = await githubTool.execute({ operation });
+    expect(res.isError).toBe(false);
+    expect(ghCalls()).toEqual([
+      ["auth", "status"],
+      [cmd, "list"],
+    ]);
+  });
+
+  it.each([
+    { operation: "list_issues", author: "" },
+    { operation: "list_issues", author: "   " },
+    { operation: "list_prs", author: 123 },
+    { operation: "list_prs", author: null },
+    { operation: "list_prs", author: ["octocat"] },
+    { operation: "view_pr", author: "octocat", number: 1 },
+    { operation: "create_issue", author: "octocat", title: "Title" },
+    { operation: "comment_issue", author: "octocat", number: 1, body: "hi" },
+  ])("rejects invalid or unsupported author input %j before invoking gh", async (input) => {
+    const res = await githubTool.execute(input);
+    expect(res.isError).toBe(true);
+    expect(execFile).not.toHaveBeenCalled();
+  });
+});

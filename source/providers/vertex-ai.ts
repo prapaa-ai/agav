@@ -1,7 +1,24 @@
-import { ClaudeThinkingBlocks, claudeThinkingPrefix, toClaudeThinkingBlock } from "./claude-thinking.js";
-import { createSign } from "node:crypto";
+import { ClaudeThinkingBlocks, claudeThinkingConfig, claudeThinkingPrefix, toClaudeThinkingBlock } from "./claude-thinking.js";
+import { createSign, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { applyEffortPrompt, mapAnthropicEffort, mapOpenAIEffort, supportsNativeEffort } from "./effort.js";
+import {
+  applyEffortPrompt,
+  mapAnthropicEffort,
+  mapGeminiThinkingLevel,
+  mapOpenAIEffort,
+  supportsNativeEffort,
+  usesGeminiThinkingLevel,
+} from "./effort.js";
+import {
+  addThoughtSignatureSentinels,
+  interactionGenerationConfig,
+  isMissingThoughtSignatureError,
+  legacyGeminiApiForced,
+  parseInteractionStream,
+  toInteractionInput,
+  toInteractionTools,
+  type InteractionStep,
+} from "./gemini-interactions.js";
 import type { ContentBlock, LLMProvider, Message, StreamEvent, StreamParams, ToolSchema } from "./types.js";
 
 const CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform";
@@ -172,6 +189,20 @@ function vertexModelName(model: string): string {
   return model.includes("/") ? model : `google/${model}`;
 }
 
+/** Interactions takes the bare Gemini id, e.g. "gemini-3.8-flash". */
+function vertexInteractionsModelName(model: string): string {
+  return vertexModelName(model)
+    .replace(/^publishers\/google\/models\//, "")
+    .replace(/^google\//, "");
+}
+
+/** Interactions is served only from the global endpoint and the us/eu multi-regions. */
+const INTERACTIONS_LOCATIONS = new Set([DEFAULT_VERTEX_LOCATION, "us", "eu"]);
+
+function vertexInteractionsUrl(projectId: string, location: string): string {
+  return `${vertexHost(location)}/v1/projects/${encodeURIComponent(projectId)}/locations/${encodeURIComponent(location)}/interactions`;
+}
+
 function isClaudeModel(model: string): boolean {
   return /(?:^|\/)claude-/i.test(model);
 }
@@ -185,6 +216,31 @@ function vertexClaudeModelName(model: string): string {
 
 function vertexClaudeUrl(projectId: string, model: string, location: string): string {
   return `${vertexHost(location)}/v1/projects/${encodeURIComponent(projectId)}/locations/${encodeURIComponent(location)}/publishers/anthropic/models/${encodeURIComponent(vertexClaudeModelName(model))}:streamRawPredict`;
+}
+
+function vertexThinkingConfig(
+  model: string,
+  effort?: import("../config/config.js").EffortLevel,
+): Record<string, unknown> | undefined {
+  const normalized = vertexModelName(model).toLowerCase();
+  // Gemini 3+ and 4+ use thinking_level (thinking_budget causes 400 errors on Gemini 4+).
+  if (usesGeminiThinkingLevel(normalized)) {
+    return {
+      include_thoughts: true,
+      ...(effort ? { thinking_level: mapGeminiThinkingLevel(normalized, effort) } : {}),
+    };
+  }
+  // Gemini 2.5 uses thinking_budget (thinking_level is rejected on 2.5).
+  if (/(?:^|\/)gemini-2\.5(?:-|$)/.test(normalized)) {
+    const config: Record<string, unknown> = { include_thoughts: true };
+    if (effort) {
+      if (effort === "minimal" || effort === "low") config.thinking_budget = 1024;
+      else if (effort === "medium") config.thinking_budget = 8192;
+      else config.thinking_budget = 24576;
+    }
+    return config;
+  }
+  return undefined;
 }
 
 function extractThoughtSignature(value: any): string | undefined {
@@ -218,6 +274,8 @@ export class VertexAIProvider implements LLMProvider {
   readonly name = "vertex-ai";
   private readonly auth: VertexAIAuth;
   private readonly location: string;
+  // Models the Interactions endpoint reported as unknown; they stay on chat/completions.
+  private readonly chatCompletionsModels = new Set<string>();
 
   constructor(credentialsPath: string, location?: string) {
     this.auth = new VertexAIAuth(credentialsPath);
@@ -236,13 +294,87 @@ export class VertexAIProvider implements LLMProvider {
     if (!/(?:^|\/)gemini-/i.test(params.model)) {
       throw new Error(`Unsupported Vertex AI model "${params.model}". Agav supports Gemini and Claude models through Vertex AI.`);
     }
+    if (this.usesInteractions(params.model)) {
+      yield* this.streamGeminiInteractions(params);
+      return;
+    }
     yield* this.streamGemini(params);
+  }
+
+  /**
+   * Gemini 3+ on an Interactions location uses the Interactions API. Gemini
+   * 2.x needs thinking_budget, which Interactions does not offer, and
+   * single-region locations do not serve it, so those keep the OpenAI-compatible
+   * chat/completions endpoint, as does AGAV_GEMINI_API=generate-content.
+   */
+  private usesInteractions(model: string): boolean {
+    return !legacyGeminiApiForced()
+      && INTERACTIONS_LOCATIONS.has(this.location)
+      && usesGeminiThinkingLevel(vertexModelName(model))
+      && !this.chatCompletionsModels.has(vertexInteractionsModelName(model));
+  }
+
+  private async *streamGeminiInteractions(params: StreamParams): AsyncIterable<StreamEvent> {
+    const projectId = await this.auth.getProjectId();
+    const accessToken = await this.auth.getAccessToken();
+    const model = vertexInteractionsModelName(params.model);
+    const input = toInteractionInput(params.messages);
+    const tools = toInteractionTools(params.tools);
+    // Stateless (store: false): Agav owns history, and nothing is retained server-side.
+    // Stable field order keeps the prefix byte-identical for implicit caching.
+    const buildBody = (steps: InteractionStep[]): Record<string, unknown> => ({
+      model,
+      ...(params.systemPrompt ? { system_instruction: params.systemPrompt } : {}),
+      ...(tools ? { tools } : {}),
+      input: steps,
+      generation_config: interactionGenerationConfig(model, params.effort, params.maxTokens),
+      store: false,
+      stream: true,
+    });
+    const send = (steps: InteractionStep[]) => fetch(vertexInteractionsUrl(projectId, this.location), {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(buildBody(steps)),
+      signal: params.signal,
+    });
+
+    let response = await send(input);
+    if (response.status === 404) {
+      // Not served by Interactions: fall back before anything has been emitted.
+      await response.text().catch(() => "");
+      this.chatCompletionsModels.add(model);
+      yield* this.streamGemini(params);
+      return;
+    }
+    if (!response.ok && response.status === 400) {
+      const detail = await response.text().catch(() => "");
+      if (!isMissingThoughtSignatureError(detail)) throw new Error(`Vertex AI API error ${response.status}: ${detail}`);
+      const repaired = addThoughtSignatureSentinels(input);
+      if (repaired.length === input.length) throw new Error(`Vertex AI API error ${response.status}: ${detail}`);
+      response = await send(repaired);
+    }
+    if (!response.ok) {
+      const detail = await response.text().catch(() => "");
+      throw new Error(`Vertex AI API error ${response.status}: ${detail}`);
+    }
+    if (!response.body) throw new Error("Vertex AI response did not include a body");
+
+    yield { type: "message_start" };
+    // Server call ids are only unique within one interaction; Agav ids must be unique across history.
+    yield* parseInteractionStream(response.body, {
+      mintCallId: () => `vertex_call_${randomUUID()}`,
+      errorPrefix: "Vertex AI API error",
+    });
   }
 
   private async *streamGemini(params: StreamParams): AsyncIterable<StreamEvent> {
     const projectId = await this.auth.getProjectId();
     const accessToken = await this.auth.getAccessToken();
     const systemPrompt = params.systemPrompt;
+    const thinkingConfig = vertexThinkingConfig(params.model, params.effort);
     const body: Record<string, unknown> = {
       model: vertexModelName(params.model),
       messages: this.toMessages(params.messages, systemPrompt, true),
@@ -251,7 +383,11 @@ export class VertexAIProvider implements LLMProvider {
       max_tokens: params.maxTokens ?? 16384,
       stream: true,
       stream_options: { include_usage: true },
-      ...(params.effort ? { reasoning_effort: params.effort === "max" ? "high" : mapOpenAIEffort(params.effort) } : {}),
+      // Vertex AI OpenAI-compat endpoint suppresses thoughts when reasoning_effort is set;
+      // use extra_body.google.thinking_config with include_thoughts: true instead.
+      ...(thinkingConfig
+        ? { extra_body: { google: { thinking_config: thinkingConfig } } }
+        : params.effort ? { reasoning_effort: params.effort === "max" ? "high" : mapOpenAIEffort(params.effort) } : {}),
     };
 
     // Vertex AI implicit prompt caching is enabled automatically. Keeping the
@@ -314,7 +450,10 @@ export class VertexAIProvider implements LLMProvider {
       const messageSignature = extractThoughtSignature(delta) ?? extractThoughtSignature(choice);
       const thought = delta.reasoning_content ?? delta.reasoning;
       if (typeof thought === "string" && thought) yield { type: "thinking_delta", text: thought };
-      if (typeof delta.content === "string" && delta.content) yield { type: "text_delta", text: delta.content };
+      const isGoogleThought = delta.extra_content?.google?.thought === true || delta.extraContent?.google?.thought === true;
+      if (typeof delta.content === "string" && delta.content) {
+        yield { type: isGoogleThought ? "thinking_delta" : "text_delta", text: delta.content };
+      }
       // A message-level signature carries no index of its own. Attribute it to
       // a tool call in the same delta when there is one, otherwise to the call
       // that is currently streaming — assuming index 0 misfiles the signature
@@ -387,6 +526,7 @@ export class VertexAIProvider implements LLMProvider {
     const systemPrompt = nativeEffort
       ? params.systemPrompt
       : applyEffortPrompt(params.systemPrompt, params.effort ?? "medium");
+    const thinking = claudeThinkingConfig(model);
     const tools = params.tools?.map((tool, index, all) => ({
       name: tool.name,
       description: tool.description,
@@ -401,6 +541,7 @@ export class VertexAIProvider implements LLMProvider {
       ...(systemPrompt ? { system: [{ type: "text", text: systemPrompt, cache_control: { type: "ephemeral" } }] } : {}),
       ...(tools?.length ? { tools } : {}),
       ...(nativeEffort ? { output_config: { effort: nativeEffort } } : {}),
+      ...(thinking ? { thinking } : {}),
     };
     const response = await fetch(vertexClaudeUrl(projectId, model, this.location), {
       method: "POST",

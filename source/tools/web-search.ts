@@ -30,6 +30,10 @@ export const webSearchTool: ToolDefinition = {
   },
 
   async execute(input): Promise<ToolResult> {
+    const query = input.query;
+    if (typeof query !== "string" || !query.trim()) {
+      return { output: "A non-empty search query is required.", isError: true };
+    }
     const requestedLimit = input.max_results;
     if (requestedLimit !== undefined && (
       typeof requestedLimit !== "number" ||
@@ -40,7 +44,6 @@ export const webSearchTool: ToolDefinition = {
       return { output: `max_results must be an integer between 1 and ${MAX_RESULTS}`, isError: true };
     }
     const limit = requestedLimit ?? DEFAULT_MAX_RESULTS;
-    const query = String(input.query);
 
     try {
       const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`;
@@ -91,21 +94,29 @@ function parseResults(html: string): SearchResult[] {
   const results: SearchResult[] = [];
 
   const linkRegex = /<a[^>]+class="result__a"[^>]*href="([^"]*)"[^>]*>(.*?)<\/a>/gs;
-  const snippetRegex = /<a[^>]+class="result__snippet"[^>]*>(.*?)<\/a>/gs;
+  const snippetRegex = /<a[^>]+class="result__snippet"[^>]*>(.*?)<\/a>/s;
 
   const links = [...html.matchAll(linkRegex)];
-  const snippets = [...html.matchAll(snippetRegex)];
 
   for (let i = 0; i < links.length; i++) {
     const link = links[i]!;
     let url = link[1] ?? "";
     const title = stripTags(link[2] ?? "");
-    const snippet = stripTags(snippets[i]?.[1] ?? "");
+    // Only look for a snippet between this result's link and the next one,
+    // so a result without a snippet never borrows a later result's text.
+    const start = link.index! + link[0].length;
+    const end = links[i + 1]?.index ?? html.length;
+    const snippet = stripTags(html.slice(start, end).match(snippetRegex)?.[1] ?? "");
 
     // DuckDuckGo wraps URLs in a redirect
     const uddg = url.match(/uddg=([^&]+)/);
     if (uddg) {
-      url = decodeURIComponent(uddg[1]!);
+      try {
+        url = decodeURIComponent(uddg[1]!);
+      } catch {
+        // One undecodable redirect should not discard the other results.
+        continue;
+      }
     }
 
     if (title && url) {

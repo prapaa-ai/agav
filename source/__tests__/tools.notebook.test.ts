@@ -70,6 +70,46 @@ describe("read_notebook", () => {
     expect(mockWrite).not.toHaveBeenCalled();
   });
 
+  it("shows saved exception output in order without running anything", async () => {
+    mockRead.mockResolvedValue(JSON.stringify({
+      ...notebook,
+      cells: [
+        notebook.cells[0],
+        {
+          cell_type: "code",
+          source: ["print('before')\n", "1 / 0"],
+          outputs: [
+            { output_type: "stream", name: "stdout", text: ["before\n"] },
+            {
+              output_type: "error",
+              ename: "ZeroDivisionError",
+              evalue: "division by zero",
+              traceback: ["\u001b[0;31mZeroDivisionError\u001b[0m Traceback (most recent call last)"],
+            },
+          ],
+        },
+        { cell_type: "code", source: ["raise"], outputs: [{ output_type: "error", ename: "RuntimeError", evalue: "" }] },
+        { cell_type: "code", source: ["raise"], outputs: [{ output_type: "error", evalue: "only a message" }] },
+        { cell_type: "code", source: ["raise"], outputs: [{ output_type: "error", ename: 7, evalue: null }] },
+      ],
+    }));
+
+    const result = await readNotebookTool.execute({ path });
+    expect(result.isError).toBe(false);
+    expect(result.output).toContain("--- Cell 2 [code] ---\nprint('before')\n1 / 0\n  Output:\n  before\n\n  ZeroDivisionError: division by zero\n");
+    expect(result.output).toContain("--- Cell 3 [code] ---\nraise\n  Output:\n  RuntimeError\n");
+    expect(result.output).toContain("--- Cell 4 [code] ---\nraise\n  Output:\n  only a message\n");
+    expect(result.output).toContain("--- Cell 5 [code] ---\nraise\n  Output:\n  Error (no name or message saved)\n");
+    expect(result.output).not.toContain("Traceback");
+
+    const ranged = await readNotebookTool.execute({ path, start_cell: 2, end_cell: 2, cell_type: "code" });
+    expect(ranged.output).toContain("ZeroDivisionError: division by zero");
+    expect(ranged.output).not.toContain("RuntimeError");
+    expect((await readNotebookTool.execute({ path, include_outputs: false })).output).not.toMatch(/Output:|ZeroDivisionError/);
+    expect((await readNotebookTool.execute({ path, cell_type: "markdown" })).output).not.toContain("ZeroDivisionError");
+    expect(mockWrite).not.toHaveBeenCalled();
+  });
+
   it("omits cached outputs while preserving source, original indices, and the file", async () => {
     const result = await readNotebookTool.execute({ path, include_outputs: false });
     expect(result.isError).toBe(false);
@@ -434,6 +474,27 @@ describe("edit_notebook execution state", () => {
     expect(updated.cells[2]).toEqual(statefulNotebook.cells[2]);
     expect(updated.metadata).toEqual(statefulNotebook.metadata);
   });
+
+  it.each([
+    { from: "code", cell: 2, metadata: { collapsed: false } },
+    { from: "markdown", cell: 1, metadata: { section: "intro" } },
+  ])("converts a $from cell to raw, keeping metadata and dropping code-only fields", async ({ cell, metadata }) => {
+    mockRead.mockResolvedValueOnce(JSON.stringify(statefulNotebook));
+
+    const result = await editNotebookTool.execute({ path, cell, source: "---\ntitle: x", cell_type: "raw" });
+
+    expect(result.isError).toBe(false);
+    const updated = writtenNotebook();
+    expect(updated.cells[cell - 1]).toEqual({ cell_type: "raw", metadata, source: ["---\n", "title: x"] });
+    updated.cells.forEach((other: unknown, i: number) => {
+      if (i !== cell - 1) expect(other).toEqual(statefulNotebook.cells[i]);
+    });
+  });
+
+  it("offers raw as a cell_type", () => {
+    const { cell_type } = editNotebookTool.schema.inputSchema.properties as Record<string, { enum?: string[] }>;
+    expect(cell_type!.enum).toEqual(["code", "markdown", "raw"]);
+  });
 });
 
 describe("read_notebook oversized cell content", () => {
@@ -476,5 +537,110 @@ describe("read_notebook combined options", () => {
       output: '--- Cell 2 [code] (execution count: 3) ---\nvalue\n  Metadata:\n  {"tags":["keep"]}\n',
       isError: false,
     });
+  });
+});
+
+describe("read_notebook index_only", () => {
+  const indexNotebook = {
+    ...notebook,
+    cells: [
+      { cell_type: "markdown", source: ["# Notes\n"], metadata: { section: "intro" } },
+      {
+        cell_type: "code",
+        execution_count: 7,
+        metadata: { tags: ["important"] },
+        source: ["print(value)\n", "value"],
+        outputs: [{ output_type: "stream", text: ["printed value\n"] }],
+      },
+      { cell_type: "raw", source: ["Raw directive"] },
+      { cell_type: "code", source: ["x = 1"], execution_count: null },
+    ],
+  };
+
+  it("exposes index_only in the schema and preserves default reads with false", async () => {
+    expect(readNotebookTool.schema.inputSchema).toMatchObject({
+      properties: { index_only: { type: "boolean" } },
+    });
+    expect(await readNotebookTool.execute({ path, index_only: false })).toEqual(
+      await readNotebookTool.execute({ path }),
+    );
+  });
+
+  it("lists cell numbers and types without sources, outputs, metadata, or execution counts", async () => {
+    mockRead.mockResolvedValueOnce(JSON.stringify(indexNotebook));
+
+    const result = await readNotebookTool.execute({
+      path,
+      index_only: true,
+      include_outputs: true,
+      include_metadata: true,
+      include_execution_count: true,
+    });
+
+    expect(result).toEqual({
+      output: "Cell 1 [markdown]\nCell 2 [code]\nCell 3 [raw]\nCell 4 [code]\n",
+      isError: false,
+    });
+    expect(result.output).not.toMatch(/# Notes|print\(value\)|printed value|Metadata|execution count/);
+  });
+
+  it("honors range and cell_type filters with original one-based cell numbers", async () => {
+    mockRead.mockResolvedValueOnce(JSON.stringify(indexNotebook));
+
+    expect(await readNotebookTool.execute({
+      path,
+      index_only: true,
+      start_cell: 2,
+      end_cell: 4,
+      cell_type: "code",
+    })).toEqual({
+      output: "Cell 2 [code]\nCell 4 [code]\n\n(Showing cells 2-4 of 4.)",
+      isError: false,
+    });
+  });
+
+  it("preserves empty, out-of-range, and empty filtered range messages", async () => {
+    mockRead.mockResolvedValueOnce(JSON.stringify({ ...notebook, cells: [] }));
+    expect(await readNotebookTool.execute({ path, index_only: true })).toEqual({ output: "", isError: false });
+
+    mockRead.mockResolvedValueOnce(JSON.stringify({ ...notebook, cells: [] }));
+    expect((await readNotebookTool.execute({ path, index_only: true, end_cell: 2 })).output).toMatch(/no cells/i);
+
+    mockRead.mockResolvedValueOnce(JSON.stringify(indexNotebook));
+    const beyond = await readNotebookTool.execute({ path, index_only: true, start_cell: 6 });
+    expect(beyond.isError).toBe(true);
+    expect(beyond.output).toMatch(/6.*4/);
+
+    mockRead.mockResolvedValueOnce(JSON.stringify(indexNotebook));
+    expect(await readNotebookTool.execute({
+      path,
+      index_only: true,
+      cell_type: "raw",
+      start_cell: 1,
+      end_cell: 2,
+    })).toEqual({
+      output: "No raw cells in the selected range.",
+      isError: false,
+    });
+  });
+
+  it.each(["true", 1, null])("rejects non-boolean index_only value %s before reading", async (value) => {
+    const result = await readNotebookTool.execute({ path, index_only: value });
+    expect(result).toEqual({ output: "index_only must be a boolean", isError: true });
+    expect(mockRead).not.toHaveBeenCalled();
+  });
+
+  it("respects the output line and byte cap on very large notebooks", async () => {
+    const cells = Array.from({ length: 2_500 }, (_, idx) => ({
+      cell_type: idx % 2 === 0 ? "code" : "markdown",
+      source: [`# cell ${idx + 1}`],
+    }));
+    mockRead.mockResolvedValueOnce(JSON.stringify({ cells }));
+
+    const result = await readNotebookTool.execute({ path, index_only: true });
+    expect(result.isError).toBe(false);
+    expect(result.output).toContain("[Notebook output truncated. Request a narrower cell range.]");
+    expect(Buffer.byteLength(result.output)).toBeLessThanOrEqual(MAX_TOOL_OUTPUT_BYTES);
+    expect(result.output.split("\n").length).toBeLessThanOrEqual(MAX_TOOL_OUTPUT_LINES);
   });
 });

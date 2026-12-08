@@ -1,4 +1,5 @@
 import type { SlashCommand, CommandResult, CommandContext } from "./types.js"
+import { findClosest } from "../utils/suggestions.js"
 import { createHelpCommand } from "./help.js"
 import { clearCommand, newCommand } from "./clear.js"
 import { nameCommand } from "./name.js"
@@ -26,6 +27,7 @@ import { skillsCommand } from "../skills/commands.js"
 import { steerCommand } from "./steer.js"
 import { changelogCommand } from "./changelog.js"
 import { contextCommand } from "./context.js"
+import { usageCommand } from "./usage.js"
 import { statusCommand } from "./status.js"
 import { agentsCommand } from "./agents.js"
 import { agentLockCommand } from "./agent-lock.js"
@@ -77,6 +79,7 @@ export class CommandRegistry {
     this.register(steerCommand)
     this.register(changelogCommand)
     this.register(contextCommand)
+    this.register(usageCommand)
     this.register(statusCommand)
     this.register(agentsCommand)
     this.register(agentLockCommand)
@@ -126,9 +129,13 @@ export class CommandRegistry {
 
     const command = this.commands.get(name)
     if (!command) {
+      const maxDistance = Math.min(3, Math.max(1, Math.floor(name.length / 2)))
+      const suggestion = findClosest(name, this.commands.keys(), maxDistance)
       return {
         type: "message",
-        text: `Unknown command: /${name}. Type /help for available commands.`,
+        text: suggestion
+          ? `Unknown command: /${name}. Did you mean /${suggestion}?`
+          : `Unknown command: /${name}. Type /help for available commands.`,
       }
     }
 
@@ -136,7 +143,7 @@ export class CommandRegistry {
       return command.execute(input.slice(1 + name.length).trim(), context)
     }
 
-    if (name === "schedule" && /^update(?:\s|$)/i.test(rawArgs)) {
+    if (name === "schedule" && /^(?:add|update)(?:\s|$)/i.test(rawArgs)) {
       return command.execute(commandTail.trimStart(), context)
     }
 

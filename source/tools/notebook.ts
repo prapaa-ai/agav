@@ -54,7 +54,13 @@ interface NotebookCell {
   source: NotebookText;
   metadata?: Record<string, unknown>;
   execution_count?: number | null;
-  outputs?: Array<{ text?: NotebookText; output_type?: string; data?: Record<string, NotebookText> }>;
+  outputs?: Array<{
+    text?: NotebookText;
+    output_type?: string;
+    data?: Record<string, NotebookText>;
+    ename?: unknown;
+    evalue?: unknown;
+  }>;
 }
 
 interface Notebook {
@@ -101,6 +107,11 @@ export const readNotebookTool: ToolDefinition = {
           description:
             "Annotate code cells with their saved execution count, or a no-count label when null (default: false).",
         },
+        index_only: {
+          type: "boolean",
+          description:
+            "List matching one-based cell numbers and types without rendering sources, outputs, metadata, or execution counts (default: false).",
+        },
       },
       required: ["path"],
     },
@@ -123,6 +134,10 @@ export const readNotebookTool: ToolDefinition = {
     const includeExecCount = input.include_execution_count;
     if (includeExecCount !== undefined && typeof includeExecCount !== "boolean") {
       return { output: "include_execution_count must be a boolean", isError: true };
+    }
+    const indexOnly = input.index_only;
+    if (indexOnly !== undefined && typeof indexOnly !== "boolean") {
+      return { output: "index_only must be a boolean", isError: true };
     }
     const { start_cell: start, end_cell: end } = input;
     if (start !== undefined && !isCellBound(start)) {
@@ -161,6 +176,7 @@ export const readNotebookTool: ToolDefinition = {
         includeOutputs: includeOutputs !== false,
         includeMetadata: includeMetadata === true,
         includeExecCount: includeExecCount === true,
+        indexOnly: indexOnly === true,
         hasRange,
       };
       for (const part of notebookParts(nb, first, last, options)) {
@@ -199,6 +215,7 @@ interface NotebookPartOptions {
   includeOutputs: boolean;
   includeMetadata: boolean;
   includeExecCount: boolean;
+  indexOnly: boolean;
   hasRange: boolean;
 }
 
@@ -207,8 +224,12 @@ function* notebookParts(nb: Notebook, first: number, last: number, options: Note
   for (let i = first - 1; i < last; i++) {
     const cell = nb.cells[i]!;
     if (options.filterType && cell.cell_type !== options.filterType) continue;
-    if (emitted) yield "\n";
+    if (emitted && !options.indexOnly) yield "\n";
     emitted = true;
+    if (options.indexOnly) {
+      yield `Cell ${i + 1} [${cell.cell_type}]\n`;
+      continue;
+    }
     const count = options.includeExecCount && cell.cell_type === "code"
       ? ` (execution count: ${typeof cell.execution_count === "number" ? cell.execution_count : "none"})`
       : "";
@@ -218,6 +239,10 @@ function* notebookParts(nb: Notebook, first: number, last: number, options: Note
     if (options.includeOutputs && cell.outputs?.length) {
       yield "  Output:\n";
       for (const out of cell.outputs) {
+        if (out.output_type === "error") {
+          yield `  ${notebookError(out.ename, out.evalue)}\n`;
+          continue;
+        }
         for (const text of [out.text, out.data?.["text/plain"]]) {
           if (text === undefined) continue;
           yield "  ";
@@ -239,6 +264,14 @@ function* notebookParts(nb: Notebook, first: number, last: number, options: Note
   if (options.hasRange && emitted) yield `\n(Showing cells ${first}-${last} of ${nb.cells.length}.)`;
 }
 
+/** Saved Jupyter error output as `name: message`, tolerating missing or non-string fields. */
+function notebookError(ename: unknown, evalue: unknown): string {
+  const name = typeof ename === "string" ? ename : "";
+  const message = typeof evalue === "string" ? evalue : "";
+  if (name && message) return `${name}: ${message}`;
+  return name || message || "Error (no name or message saved)";
+}
+
 function utf8Length(char: string): number {
   const code = char.codePointAt(0)!;
   return code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
@@ -255,7 +288,7 @@ export const editNotebookTool: ToolDefinition = {
         path: { type: "string", description: "Path to the .ipynb file" },
         cell: { type: "number", description: "Cell index (1-based)" },
         source: { type: "string", description: "New source content for the cell" },
-        cell_type: { type: "string", enum: ["code", "markdown"], description: "Optional: change cell type" },
+        cell_type: { type: "string", enum: ["code", "markdown", "raw"], description: "Optional: change cell type" },
       },
       required: ["path", "cell", "source"],
     },
@@ -283,11 +316,11 @@ export const editNotebookTool: ToolDefinition = {
         cell.cell_type = String(input.cell_type);
       }
 
-      // Reset execution state on edited code cells and remove code-only fields on markdown cells.
+      // Reset execution state on edited code cells and remove code-only fields from markdown cells and cells converted to raw.
       if (cell.cell_type === "code") {
         cell.outputs = [];
         cell.execution_count = null;
-      } else if (cell.cell_type === "markdown") {
+      } else if (cell.cell_type === "markdown" || input.cell_type === "raw") {
         delete cell.outputs;
         delete cell.execution_count;
       }

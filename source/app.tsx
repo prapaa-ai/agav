@@ -24,6 +24,7 @@ import SubagentDisplay from "./components/subagent-display.js";
 import { makeAgentProgressTracker } from "./agent/subagent-progress.js";
 import type { SubagentProgress } from "./agent/subagent-types.js";
 import type { AgavConfig } from "./config/config.js";
+import { saveSessionDraft } from "./config/history.js";
 import { orgPolicyError, resolveResumePermissionMode } from "./config/startup.js";
 import type { LLMProvider } from "./providers/types.js";
 import { createProvider } from "./providers/registry.js";
@@ -42,6 +43,7 @@ import { CustomizeTUI } from "./components/customize-tui.js";
 import { LoginTUI } from "./components/login-tui.js";
 import { openExternal } from "./utils/open-external.js";
 import type { StatusBarSegments } from "./components/status-bar.js";
+import { formatOutputSpeed } from "./utils/output-speed.js";
 
 import { normalizeStatusBarLayout, isDefaultStatusBarLayout, type StatusBarLayout } from "./config/status-bar-layout.js";
 import { ResourceManager } from "./components/resource-manager.js";
@@ -51,17 +53,22 @@ import {
   type Attachment,
   createTextAttachment,
   createImageAttachmentFromData,
+  attachDroppedImages,
 } from "./utils/attachments.js";
 import { getAttachment, clearAttachmentRegistry, compactImageAttachments, unregisterAttachment, wasEvicted } from "./utils/attachment-registry.js";
 import { getRandomHint } from "./utils/hints.js";
 import { getClipboardImage, type ClipboardImage } from "./utils/clipboard-image.js";
 import { getClipboardText } from "./utils/clipboard-text.js";
 import { useClipboardImageDetector } from "./hooks/use-paste-handler.js";
-import { KeybindingResolver, GLOBAL_ACTIONS, formatKeybinding, formatKeybindings, normalizeKeyEvent, type Keybindings } from "./config/keybindings.js";
+import { KeybindingResolver, GLOBAL_ACTIONS, formatKeybinding, formatKeybindings, formatUsableKeybinding, normalizeKeyEvent, type Keybindings } from "./config/keybindings.js";
 import { getLoopStatus, stopActiveLoop } from "./commands/loop.js";
 import { loadScheduledTasks, cronMatches, markTaskRun } from "./config/scheduler.js";
 import { getSharedCoordinator, reconcileWorkflowRunsOnStartup, startScheduleTicker, stopScheduleTicker } from "./background-jobs-integration.js";
 import { getSandboxName, isSandboxRequired, runInSandbox } from "./utils/sandbox.js";
+import { getCurrentBranchLabel } from "./utils/git.js";
+import { resolvedCwd } from "./utils/fs.js";
+import { formatWorkspaceSegment } from "./utils/workspace-label.js";
+import { basename } from "node:path";
 import { expandFileMentions } from "./utils/file-mentions.js";
 import { terminalRelativePaths } from "./utils/display-path.js";
 import { openTarget } from "./utils/open-target.js";
@@ -79,10 +86,13 @@ interface Props {
   resumeMessages?: Message[];
   resumeSessionId?: string;
   resumeTokenUsage?: import("./config/history.js").SessionTokenUsage;
+  resumeUsageAttribution?: import("./utils/usage-attribution.js").UsageAttribution;
   resumeCompacted?: boolean;
+  resumeExportContext?: import("./agent/conversation.js").SessionExportContext;
   resumeSessionName?: string;
   resumeRuntime?: import("./config/history.js").SessionRecord["runtime"];
   resumePermissionMode?: AgavConfig["permissionMode"];
+  resumeDraft?: string;
   repoBranch?: string;
   /** Whether the terminal negotiated an enhanced keyboard protocol (Shift+Enter is legible). */
   enhancedKeyboard?: boolean;
@@ -94,12 +104,6 @@ interface Props {
   detachedSessionRef?: { current: string | null };
 }
 
-const BANNER: DisplayMessage = {
-  id: "banner",
-  role: "banner",
-  content: "",
-};
-
 interface QueuedRequest {
   id: number;
   text: string;
@@ -108,6 +112,8 @@ interface QueuedRequest {
 }
 
 let sysMessageId = 0;
+/** How long the "Press Ctrl+C again to exit" notice waits for the second press. */
+const EXIT_CONFIRM_MS = 3000;
 
 // One ToolConfirm per confirmation request, so no editor or selection state carries over to the next
 // prompt. Keyed on the request object: two queued requests can carry the same tool and input.
@@ -120,9 +126,15 @@ function confirmationKey(confirmation: object): number {
 }
 
 /** Render the interactive terminal UI and coordinate command, tool, and subagent views. */
-export default function App({ config: initialConfig, keybindings, resumeMessages, resumeSessionId, resumeTokenUsage, resumeCompacted, resumeSessionName, resumePermissionMode, resumeRuntime, repoBranch, enhancedKeyboard = false, showChangelogOnLaunch = false, startupWarning, shutdownRef, detachedSessionRef }: Props) {
+export default function App({ config: initialConfig, keybindings, resumeMessages, resumeSessionId, resumeTokenUsage, resumeUsageAttribution, resumeCompacted, resumeExportContext, resumeSessionName, resumePermissionMode, resumeDraft, resumeRuntime, repoBranch, enhancedKeyboard = false, showChangelogOnLaunch = false, startupWarning, shutdownRef, detachedSessionRef }: Props) {
 
   const [input, setInput] = useState("");
+  // Hand a restored draft to the composer after mount: a value the prompt did not
+  // emit is adopted with the caret at its end.
+  useEffect(() => { if (resumeDraft) setInput(resumeDraft); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const inputRef = useRef(input);
+  inputRef.current = input;
+  const hasSavedDraftRef = useRef(Boolean(resumeDraft?.trim()));
   const readPromptRef = useRef<(() => string) | null>(null);
   const insertLabelRef = useRef<((label: string) => void) | null>(null);
 
@@ -149,6 +161,13 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
   const [config, setConfig] = useState(() => ({
     ...initialConfig,
     permissionMode: resolveResumePermissionMode(initialConfig, { savedPermissionMode: resumePermissionMode }),
+  }));
+  // The banner reflects the launch configuration; later changes show in the footer.
+  const [banner] = useState<DisplayMessage>(() => ({
+    id: "banner",
+    role: "banner",
+    content: `${initialConfig.provider}/${initialConfig.model}`,
+    projectDir: resolvedCwd(),
   }));
   const modelSelectionVersion = useRef(0);
   const activeProvider = useMemo<LLMProvider | null>(() => {
@@ -311,6 +330,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     loadedPlugins,
     mcpServers,
     getMCPAuthenticationRequired,
+    getMCPServerStatuses,
     authenticateMCPServer,
     logoutMCPServer,
     mcpPromptCommands,
@@ -338,8 +358,11 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     conversation,
     toolRegistry,
     saveNow,
+    saveDraft,
     refreshDisplay,
     addTokenUsage,
+    getUsageAttribution,
+    addUsageAttribution,
     loadSession,
     activateSession,
     renameSession,
@@ -347,11 +370,23 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     sessionName,
     turnStartTime,
     lastTurnDurationMs,
+    outputTokensPerSecond,
     isGenerationPaused,
     togglePause,
     interveneWhilePaused,
     iterationsBudget
-  } = useAgent(activeProvider, config, resumeMessages, resumeSessionId, resumeTokenUsage, resumeCompacted, resumeSessionName, resumeRuntime, resumePermissionMode);
+  } = useAgent(activeProvider, config, resumeMessages, resumeSessionId, resumeTokenUsage, resumeCompacted, resumeSessionName, resumeRuntime, resumePermissionMode, resumeUsageAttribution, resumeExportContext);
+
+  // Footer workspace segment: refreshed whenever a turn finishes (and once at
+  // mount), so a branch switch made during the session shows up.
+  const [branchLabel, setBranchLabel] = useState<string | null>(repoBranch && repoBranch !== "HEAD" ? repoBranch : null);
+  useEffect(() => {
+    if (isLoading) return;
+    let cancelled = false;
+    void getCurrentBranchLabel().then((label) => { if (!cancelled) setBranchLabel(label); });
+    return () => { cancelled = true; };
+  }, [isLoading]);
+  const workspaceLabel = formatWorkspaceSegment(basename(process.cwd()), branchLabel);
 
   const [systemMessages, setSystemMessages] = useState<DisplayMessage[]>([]);
   const [feedback, setFeedback] = useState<SessionNotice[]>([]);
@@ -397,6 +432,25 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     if (isError) reportNotice(text, "error");
     else setSystemMessages([{ id: `sys-${++sysMessageId}`, role: "system", content: text }]);
   }, [reportNotice]);
+
+  // An idle Ctrl+C over an unsent draft asks for a second press first: drafts are not saved to prompt history.
+  const exitConfirmRef = useRef<{ id: string; timer: ReturnType<typeof setTimeout> } | null>(null);
+  const clearExitConfirm = useCallback(() => {
+    const pending = exitConfirmRef.current;
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    exitConfirmRef.current = null;
+    setSystemMessages((prev) => prev.filter((message) => message.id !== pending.id));
+  }, []);
+  const armExitConfirm = useCallback(() => {
+    const id = `sys-${++sysMessageId}`;
+    const timer = setTimeout(clearExitConfirm, EXIT_CONFIRM_MS);
+    exitConfirmRef.current = { id, timer };
+    setSystemMessages([{ id, role: "system", content: "Press Ctrl+C again to exit" }]);
+  }, [clearExitConfirm]);
+  useEffect(() => () => {
+    if (exitConfirmRef.current) clearTimeout(exitConfirmRef.current.timer);
+  }, []);
 
   const voiceDraftVersion = useRef(0);
   const replaceVoicePromptRef = useRef<((text: string, preserveCursor?: boolean) => void) | null>(null);
@@ -475,6 +529,12 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
   }, [voice.cancel]);
   // A session switch invalidates pending dictation; cleanup also runs on unmount.
   useEffect(() => () => { voicePendingSend.current = null; voice.cancel(); }, [sessionId, voice.cancel]);
+  useEffect(() => {
+    if (!input.trim() && hasSavedDraftRef.current) {
+      hasSavedDraftRef.current = false;
+      void saveDraft(null);
+    }
+  }, [input, saveDraft]);
   /**
    * Exit cleanly. Aborts any in-flight agent turn (streaming/tool call) and
    * stops the repeating prompt loop before tearing down Ink, so `/exit` works
@@ -484,23 +544,34 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     voice.cancel();
     updateQueue([]);
     shellAbortRef.current?.abort();
+    const draftToSave = readPromptRef.current?.() ?? inputRef.current;
+    if (draftToSave.trim()) hasSavedDraftRef.current = true;
+    const draftSave = saveDraft(draftToSave);
     // Explicit detach leaves the worker alone. Ordinary exit/interrupt requests a
     // generation-bound cancellation and waits for its durable publication before exit.
     const cancellation = detachedSessionRef?.current ? undefined : cancel();
     stopActiveLoop();
-    void Promise.resolve(cancellation).then(settleWorkflow).then(() => exitInk());
-  }, [cancel, exitInk, updateQueue, voice.cancel, settleWorkflow]);
+    void Promise.all([Promise.resolve(cancellation), draftSave]).then(settleWorkflow).then(() => exitInk());
+  }, [cancel, exitInk, updateQueue, voice.cancel, settleWorkflow, saveDraft]);
 
   React.useLayoutEffect(() => {
     if (shutdownRef) shutdownRef.current = async () => {
+      const draftToSave = readPromptRef.current?.() ?? inputRef.current;
+      if (draftToSave.trim()) hasSavedDraftRef.current = true;
+      await saveDraft(draftToSave);
       if (!detachedSessionRef?.current) await cancel();
       await settleWorkflow();
     };
-  }, [shutdownRef, detachedSessionRef, cancel, settleWorkflow]);
+  }, [shutdownRef, detachedSessionRef, cancel, settleWorkflow, saveDraft]);
 
   const detachCurrentSession = useCallback(async () => {
     const id = await detachSession();
     if (detachedSessionRef) detachedSessionRef.current = id;
+    const draftToSave = readPromptRef.current?.() ?? inputRef.current;
+    if (id) {
+      if (draftToSave.trim()) hasSavedDraftRef.current = true;
+      await saveSessionDraft(id, draftToSave).catch(() => {});
+    }
     return id;
   }, [detachSession, detachedSessionRef]);
 
@@ -760,9 +831,23 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     insertLabelRef.current?.(text);
   }, []);
 
+  /** A paste that is only image file paths (e.g. a dragged-in screenshot) attaches as image tiles. */
+  const handleImagePaths = useCallback((paths: string[], rawText: string) => {
+    composerEditVersionRef.current++;
+    void attachDroppedImages(paths).then((result) => {
+      if (result.status === "attached") {
+        updateAttachments((prev) => [...prev, ...result.attachments]);
+        insertLabelRef.current?.(result.attachments.map((a) => a.label).join(" "));
+        return;
+      }
+      insertLabelRef.current?.(rawText);
+      if (result.notice) reportNotice(result.notice, "warning");
+    });
+  }, [updateAttachments, reportNotice]);
+
   // Disable paste capture while any picker (wizard, model selector, etc.) is active
   // so paste events don't silently land in the hidden InputPrompt buffer
-  useClipboardImageDetector(handleClipboardImage, !voice.phase && !pickerActive && !queueActive && !pendingConfirmation && !pendingContextWindowRequest, handleLargePaste, handleShortPaste);
+  useClipboardImageDetector(handleClipboardImage, !voice.phase && !pickerActive && !queueActive && !pendingConfirmation && !pendingContextWindowRequest, handleLargePaste, handleShortPaste, handleImagePaths);
 
   /** Run a side query independently so it never delays the active agent turn. */
   const runPsQuery = useCallback(async (query: { text: string; blocks: ContentBlock[] }) => {
@@ -1005,6 +1090,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
   /** Reserve a few global shortcuts for cancellation and tool/subagent inspection. */
   useInput((rawChar, rawKey) => {
     if (workflowsTUI) return; // The full-screen workflow view owns the keyboard.
+    if (exitConfirmRef.current && !(rawKey.ctrl && rawChar === "c")) clearExitConfirm();
     // Resolve before confirmation/queue guards: detaching must never answer consent.
     const normalized = normalizeKeyEvent(rawChar, rawKey);
     const detachMatch = detachResolverRef.current.feed(normalized.input, normalized.key);
@@ -1099,6 +1185,11 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     // Ink no longer exits on Ctrl+C (main passes exitOnCtrlC: false so workflows can settle),
     // so an idle Ctrl+C must take the same clean exit path explicitly.
     if (rawKey.ctrl && rawChar === "c") {
+      if (!exitConfirmRef.current && !isLoading && !requestPendingRef.current && (readPromptRef.current?.() ?? input).length > 0) {
+        armExitConfirm();
+        return;
+      }
+      clearExitConfirm();
       exit();
       return;
     }
@@ -1500,6 +1591,8 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
               refreshDisplay();
             },
             loadSession: (session) => {
+              const outgoingDraft = readPromptRef.current?.() ?? inputRef.current;
+              void saveDraft(outgoingDraft);
               updateQueue([]);
               setQueueBlocked(false);
               const permissionMode = resolveResumePermissionMode(
@@ -1512,8 +1605,16 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
               setPreview(null);
               loadSession({ ...session, permissionMode });
               setConfig((prev) => ({ ...prev, permissionMode }));
+              const restoredDraft = session.draft ?? "";
+              hasSavedDraftRef.current = Boolean(restoredDraft.trim());
+              updateAttachments([]);
+              lastPasteRef.current = null;
+              setInput(restoredDraft);
+              replaceVoicePromptRef.current?.(restoredDraft);
             },
             activateSession: (...args) => {
+              const outgoingDraft = readPromptRef.current?.() ?? inputRef.current;
+              void saveDraft(outgoingDraft);
               updateQueue([]);
               setQueueBlocked(false);
               setFeedback([]);
@@ -1530,6 +1631,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
             steer: (directive) => steer(directive, focusedSubagent?.id),
             steerTargetId: focusedSubagent?.id,
             getMCPAuthenticationRequired,
+            getMCPServerStatuses,
             authenticateMCPServer,
             logoutMCPServer,
             getDebugState: () => ({
@@ -1538,11 +1640,13 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
               mcpServers,
               mcpResources: mcpResourceCount,
               mcpPrompts: mcpPromptCount,
+              usageAttribution: getUsageAttribution(),
             }),
             submit,
             handleSubmit,
             toolRegistry,
             addTokenUsage,
+            addUsageAttribution,
             setRunningSkill: (name) => {
               setSkillProgress([]);
               setRunningSkillName(name);
@@ -1634,7 +1738,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
           if (result) {
             switch (result.type) {
               case "message": {
-                const message: DisplayMessage = { id: `sys-${++sysMessageId}`, role: "system", content: result.text, skipPathFormatting: (result as { preservePaths?: boolean }).preservePaths };
+                const message: DisplayMessage = { id: `sys-${++sysMessageId}`, role: "system", content: result.text, skipPathFormatting: (result as { preservePaths?: boolean }).preservePaths, plainText: result.plainText };
                 if (/^\/(steer|plan)(?:\s|$)/i.test(trimmed)) {
                   addDisplayMessage(message);
                 } else {
@@ -1723,7 +1827,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
         }
       }
     },
-    [steer, focusedSubagent, detachCurrentSession, config, conversation, clearMessages, refreshPlan, exit, submit, addDisplayMessage, updateAttachments, isLoading, isWorkerAttached, pendingConfirmation, isGenerationPaused, interveneWhilePaused, tokenUsage, loadedPlugins, mcpServers, getMCPAuthenticationRequired, authenticateMCPServer, logoutMCPServer, mcpResourceCount, mcpPromptCount, runPsQuery, refreshDisplay, loadSession, activateSession, renameSession, sessionId, updateQueue, showStatusLine, reportNotice, notices, showQueuedCommandNotice, voice.start, voice.isActive, stdout.isTTY, stdin.isTTY, createWorkflowJobDeps],
+    [steer, focusedSubagent, detachCurrentSession, config, conversation, clearMessages, refreshPlan, exit, submit, addDisplayMessage, updateAttachments, isLoading, isWorkerAttached, pendingConfirmation, isGenerationPaused, interveneWhilePaused, tokenUsage, loadedPlugins, mcpServers, getMCPAuthenticationRequired, getMCPServerStatuses, authenticateMCPServer, logoutMCPServer, mcpResourceCount, mcpPromptCount, runPsQuery, refreshDisplay, loadSession, activateSession, renameSession, sessionId, updateQueue, showStatusLine, reportNotice, notices, showQueuedCommandNotice, voice.start, voice.isActive, stdout.isTTY, stdin.isTTY, createWorkflowJobDeps],
   );
 
   // Explicit Enter sends the snapshot only after the helper has released ownership.
@@ -1756,8 +1860,8 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     pickerActive, queueActive, queueBlocked, queuedRequests, requestCompletion, handleSubmit, updateQueue, showStatusLine, voice.phase, voice.isActive]);
 
   const allMessages = useMemo(() => {
-    return [BANNER, ...messages];
-  }, [messages]);
+    return [banner, ...messages];
+  }, [banner, messages]);
 
   // Explicit new user turns follow the tail; asynchronous replies and notices
   // should not pull the reader away from older messages.
@@ -1894,11 +1998,12 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
               const progress = done === total
                 ? <Text color="green">{`  ✓ All ${total} steps complete`}</Text>
                 : <Text dimColor>{`  ${done}/${total} complete`}</Text>;
-              if (showPlanDetail) return progress;
+              const planDetailKey = formatKeybinding(keybindings, "togglePlanDetail");
+              if (showPlanDetail || !planDetailKey) return progress;
               return (
                 <>
                   {progress}
-                  <Text dimColor italic>{`  ${formatKeybinding(keybindings, "togglePlanDetail")}: full plan`}</Text>
+                  <Text dimColor italic>{`  ${planDetailKey}: full plan`}</Text>
                 </>
               );
             })()}
@@ -1910,7 +2015,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
             {systemMessages.map((msg) => {
               const displayContent = msg.skipPathFormatting ? msg.content : terminalRelativePaths(msg.content);
               const hasMarkdown = /^#{1,3}\s|^\*\*|\*\*$|^- \*\*|```/.test(displayContent);
-              if (hasMarkdown && displayContent.length > 200) {
+              if (!msg.plainText && hasMarkdown && displayContent.length > 200) {
                 return (
                   <Box key={msg.id} flexDirection="column">
                     <Text dimColor>{renderMarkdown(displayContent)}</Text>
@@ -1983,7 +2088,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
               {toolCalls
                 .filter((tc) => tc.toolName !== "subagent")
                 .map((tc, i) => (
-                  <ToolCallDisplay key={`${tc.toolName}-${i}`} toolCall={tc} />
+                  <ToolCallDisplay key={`${tc.toolName}-${i}`} toolCall={tc} paused={isGenerationPaused || !!pendingConfirmation} />
                 ))}
               {subagentStates.map((sa, i) => {
                 const isSelected = i === selectedSubagentIdx;
@@ -2009,7 +2114,14 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
                 }
                 return null;
               })()}
-              <StreamingResponse text={streamingText} thinkingText={thinkingText} isLoading={!pendingConfirmation} showThinking={showThinking} isPaused={isGenerationPaused} />
+              <StreamingResponse
+                text={streamingText}
+                thinkingText={thinkingText}
+                isLoading={!pendingConfirmation}
+                showThinking={showThinking}
+                isPaused={isGenerationPaused}
+                thinkingShortcut={formatUsableKeybinding(keybindings, "toggleThinking", enhancedKeyboard)}
+              />
               {hasSubagents && (
                 <Box marginTop={1} paddingLeft={2} flexWrap="wrap" key={subagentSurface.revision}>
                   <Text dimColor>{"↑↓: select · "}</Text>
@@ -2117,7 +2229,9 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
               messages: `${messages.filter((m) => m.role === "user").length} msgs`,
               usage: tokenUsage.inputTokens + tokenUsage.outputTokens > 0 ? "… tokens" : "0 tokens",
               duration: lastTurnDurationMs != null ? "⏱ …" : "",
+              speed: formatOutputSpeed(outputTokensPerSecond),
               sandbox: `sandbox: ${getSandboxName()}`,
+              workspace: workspaceLabel,
               session: (sessionName ?? (sessionId ? sessionId.slice(0, 8) : ""))
                 ? `session: ${sessionName ?? sessionId!.slice(0, 8)}`
                 : "",
@@ -2229,6 +2343,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
                 category: c.description.startsWith("[agent]") ? "agent" as const : "command" as const,
                 argumentHint: c.argumentHint,
                 autoSubmit: c.autoSubmit,
+                argumentChoices: c.argumentChoices,
               })),
             ]}
             keybindings={keybindings}
@@ -2261,9 +2376,11 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
           loopStatus={(() => { const ls = getLoopStatus(); return ls ? `⟳ Loop: "${ls.prompt}" every ${ls.interval} (tick #${ls.tickCount})` : undefined; })()}
           workflowStatus={workflowBadge}
           sandboxBackend={`sandbox: ${getSandboxName()}`}
+          workspace={workspaceLabel}
           branchName={sessionName ?? sessionId?.slice(0, 8)}
           turnStartTime={turnStartTime}
           lastTurnDurationMs={lastTurnDurationMs}
+          outputSpeed={outputTokensPerSecond}
           isLoading={isLoading}
           agentLock={agentLockState ?? undefined}
           layout={config.statusBar}

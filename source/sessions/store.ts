@@ -1,3 +1,4 @@
+import type { TranscriptCheckpoint } from "../config/session-transcript.js";
 import { promises as fs } from "node:fs";
 import { join, isAbsolute, resolve } from "node:path";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -5,10 +6,11 @@ import { setTimeout as delay } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
 import { getAgavDir, type PermissionMode, type EffortLevel, type AgavConfig } from "../config/config.js";
 import type { SessionTokenUsage } from "../config/history.js";
-import type { Message } from "../providers/types.js";
+import type { Message, ToolSchema } from "../providers/types.js";
 import { createExclusive, readJsonIfExists, writeAtomic } from "../background-jobs/storage/atomic-file.js";
 import { BackgroundJobError } from "../background-jobs/types.js";
 import { withJobLock } from "../background-jobs/storage/single-writer-lock.js";
+import { includesRecordedUsage } from "../utils/usage-attribution.js";
 
 export type SessionRuntimeStatus = "starting" | "running" | "needs-approval" | "completed" | "failed" | "interrupted" | "cancelled";
 export interface SessionSteer {
@@ -19,7 +21,7 @@ export interface SessionSteer {
   error?: string;
 }
 /** Only selected runtime settings belong here, never a Config object containing credentials. */
-export interface SessionRuntimeRecord {
+export interface SessionRuntimeRecord extends TranscriptCheckpoint {
   version: 1;
   id: string;
   generation: string;
@@ -37,6 +39,10 @@ export interface SessionRuntimeRecord {
   /** Non-secret provider routing selected by the ongoing session. Headers/credentials are reloaded. */
   connection?: Pick<AgavConfig, "openaiApi" | "openaiBaseURL" | "ollamaEndpoint" | "ollamaHost" | "ollamaPort" | "vertexAILocation">;
   systemPrompt?: string;
+  /** Component spans of `systemPrompt` for `/usage` attribution. */
+  systemPromptSegments?: import("../utils/usage-attribution.js").PromptSegment[];
+  /** Effective tool schemas sent to the provider (for SFT/distillation export). */
+  tools?: ToolSchema[];
   allowedTools?: string[];
   hooks?: AgavConfig["hooks"];
   iterationsBudget?: { remaining: number; total: number };
@@ -49,6 +55,8 @@ export interface SessionRuntimeRecord {
   title?: string;
   name?: string;
   tokenUsage?: SessionTokenUsage;
+  /** `/usage` estimates paired with `tokenUsage`; numbers only. */
+  usageAttribution?: import("../utils/usage-attribution.js").UsageAttribution;
   status: SessionRuntimeStatus;
   createdAt: string;
   updatedAt: string;
@@ -146,7 +154,13 @@ export class SessionRuntimeStore {
         record.createdAt = previous.createdAt;
         record.title ??= previous.title;
         record.name ??= previous.name;
-        record.tokenUsage ??= previous.tokenUsage;
+        // A continuation keeps its totals and their attribution together. The
+        // launching client's pair (which may add local requests, such as
+        // planning) replaces the previous one only if it includes all of it.
+        if (record.tokenUsage === undefined || !includesRecordedUsage(record, previous)) {
+          record.tokenUsage = previous.tokenUsage;
+          record.usageAttribution = previous.usageAttribution;
+        }
         await writeAtomic(this.path(record.id), JSON.stringify(record, null, 2) + "\n");
       } else if (!await createExclusive(this.path(record.id), JSON.stringify(record, null, 2) + "\n")) {
         throw new Error(`Session runtime already exists: ${record.id}`);

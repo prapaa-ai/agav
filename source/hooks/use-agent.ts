@@ -4,16 +4,17 @@ import type { DisplayMessage } from "../components/message-list.js";
 import type { ToolCallInfo } from "../components/tool-call-display.js";
 import type { LLMProvider, ContentBlock, InvocationReason, Message } from "../providers/types.js";
 import type { AgavConfig } from "../config/config.js";
-import { ConversationState } from "../agent/conversation.js";
+import { ConversationState, type SessionExportContext } from "../agent/conversation.js";
 import { runAgentLoop } from "../agent/loop.js";
 import { clampPermissionMode } from "../config/org-config.js";
 import { isInternalUserMessage } from "../agent/internal-prompts.js";
 import { createToolRegistry } from "../tools/registry-factory.js";
 import type { ToolRegistry } from "../tools/registry.js";
-import { saveSession, type SessionRecord } from "../config/history.js";
+import { saveSession, saveSessionDraft, type SessionRecord } from "../config/history.js";
 import { saveSessionState } from "../config/session-state.js";
 import { reserveAttachmentIds } from "../utils/attachments.js";
 import { clearAttachmentRegistry } from "../utils/attachment-registry.js";
+import { addRequestAttribution, attributeRequest, hasRecordedUsage, includesRecordedUsage, offsetPromptSegments, restoreUsageAttribution, type PromptSegment, type UsageAttribution, type UsageComponents } from "../utils/usage-attribution.js";
 import {
   shouldAutoPlan,
   savePlan,
@@ -29,7 +30,8 @@ import {
 } from "../agent/planner.js";
 import { MCPAuthenticationRequiredError } from "../mcp/oauth.js";
 import { formatMCPAuthenticationWarning } from "../mcp/auth-status.js";
-import { MCPManager } from "../mcp/manager.js";
+import { MCPManager, isMCPServerConfig, redactMCPConfigSecrets } from "../mcp/manager.js";
+import type { MCPServerStatus } from "../mcp/manager.js";
 import { createPromptCommand } from "../mcp/prompt-command.js";
 import type { SlashCommand } from "../commands/types.js";
 import { loadPlugins } from "../plugins/loader.js";
@@ -37,6 +39,7 @@ import { createSubagentTool } from "../tools/subagent.js";
 import { ConfirmationQueue } from "../agent/confirmation-queue.js";
 import type { SubagentProgress } from "../agent/subagent-types.js";
 import { expandFileMentions } from "../utils/file-mentions.js";
+import { outputTokensPerSecond } from "../utils/output-speed.js";
 import { loadSkills, getCachedSkills } from "../skills/loader.js";
 import { createSkillTool } from "../skills/tool.js";
 import { makeAgentProgressTracker } from "../agent/subagent-progress.js";
@@ -141,6 +144,7 @@ interface UseAgentReturn {
   loadedPlugins: string[];
   mcpServers: string[];
   getMCPAuthenticationRequired: () => string[];
+  getMCPServerStatuses: () => MCPServerStatus[];
   logoutMCPServer: (name: string) => Promise<void>;
   authenticateMCPServer: (name: string) => Promise<void>;
   mcpPromptCommands: SlashCommand[];
@@ -180,8 +184,13 @@ interface UseAgentReturn {
   conversation: ConversationState;
   toolRegistry: ToolRegistry;
   saveNow: (extraUsage?: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number }) => void;
+  saveDraft: (draft: string | null) => Promise<void>;
   refreshDisplay: () => void;
   addTokenUsage: (usage: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number }) => void;
+  /** `/usage`: estimated cumulative input by component for this session, if any request was attributed. */
+  getUsageAttribution: () => UsageAttribution | undefined;
+  /** Record one request's estimate (requests made outside the agent loop, e.g. `/compact`). */
+  addUsageAttribution: (components: UsageComponents) => void;
   loadSession: (session: SessionRecord) => void;
   activateSession: (id: string, name?: string) => void;
   renameSession: (name: string) => void;
@@ -193,6 +202,7 @@ interface UseAgentReturn {
   transcriptRevision: number;
   turnStartTime: number | null;
   lastTurnDurationMs: number | null;
+  outputTokensPerSecond: number | null;
   iterationsBudget?: { remaining: number; total: number };
 }
 
@@ -207,6 +217,8 @@ export function useAgent(
   resumeSessionName?: string,
   resumeRuntime?: SessionRecord["runtime"],
   resumePermissionMode?: AgavConfig["permissionMode"],
+  resumeUsageAttribution?: UsageAttribution,
+  resumeExportContext?: SessionExportContext,
 ): UseAgentReturn {
   const { resetDisplay } = useApp();
   const [messages, setMessages] = useState<DisplayMessage[]>([]);
@@ -216,6 +228,7 @@ export function useAgent(
   const [turnStartTime, setTurnStartTime] = useState<number | null>(null);
   const turnStartTimeRef = useRef<number | null>(null);
   const [lastTurnDurationMs, setLastTurnDurationMs] = useState<number | null>(null);
+  const [outputSpeed, setOutputSpeed] = useState<number | null>(null);
   /** Set turn start time in both state (for UI) and ref (for synchronous reads). */
   const updateTurnStart = useCallback((ts: number | null) => {
     turnStartTimeRef.current = ts;
@@ -235,7 +248,20 @@ export function useAgent(
   const [pendingConfirmation, setPendingConfirmation] = useState<PendingConfirmation | null>(null);
   const [pendingContextWindowRequest, setPendingContextWindowRequest] = useState<PendingContextWindowRequest | null>(null);
   const pendingContextWindowRequestRef = useRef<PendingContextWindowRequest | null>(null);
-  const [tokenUsage, setTokenUsage] = useState<TokenUsage>(resumeTokenUsage ?? { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
+  const [tokenUsage, setTokenUsageState] = useState<TokenUsage>(resumeTokenUsage ?? { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
+  // Mirrors `tokenUsage` synchronously, so a worker launched right after a local
+  // request (planning) starts from totals that already include it.
+  const tokenUsageRef = useRef<TokenUsage>(tokenUsage);
+  const setTokenUsage = useCallback((next: TokenUsage | ((prev: TokenUsage) => TokenUsage)) => {
+    tokenUsageRef.current = typeof next === "function" ? next(tokenUsageRef.current) : next;
+    setTokenUsageState(tokenUsageRef.current);
+  }, []);
+  // Read on demand by `/usage` and when saving; changing it needs no re-render.
+  const usageAttributionRef = useRef<UsageAttribution | undefined>(restoreUsageAttribution(resumeUsageAttribution, resumeTokenUsage));
+  const addUsageAttribution = useCallback((components: UsageComponents) => {
+    usageAttributionRef.current = addRequestAttribution(usageAttributionRef.current, components);
+  }, []);
+  const getUsageAttribution = useCallback(() => usageAttributionRef.current, []);
   const [loadedPlugins, setLoadedPlugins] = useState<string[]>([]);
   const sessionIdRef = useRef<string | null>(resumeSessionId ?? null);
   const [sessionId, setSessionId] = useState<string | undefined>(resumeSessionId);
@@ -303,13 +329,13 @@ export function useAgent(
 
   const subagentToolRef = useRef<{ cancelSubagent: (id: string) => void } | null>(null);
   const confirmationQueueRef = useRef(new ConfirmationQueue());
-  const conversationRef = useRef(new ConversationState());
+  const conversationRef = useRef(new ConversationState(true));
   conversationRef.current.setModel(config.model);
   const previousExecutionRef = useRef<string | undefined>(resumeRuntime?.generation);
   const attachedTranscriptRef = useRef("");
   const attachment = useSessionAttachment({
     initialId: resumeSessionId, initialRuntime: resumeRuntime,
-    onSnapshot: ({ record }) => {
+    onSnapshot: ({ record, transcriptPrefix }) => {
       // Polling observes worker policy, but must not undo a resolved CLI choice
       // or a newer /permission decision for the next turn.
       if (!localPermissionOverrideRef.current) {
@@ -320,14 +346,18 @@ export function useAgent(
       setStreamingText(record.streamingText ?? "");
       setThinkingText(record.thinkingText ?? "");
       currentIterationsBudgetRef.current = record.iterationsBudget ?? null;
-      const transcript = JSON.stringify(record.messages);
+      const transcript = JSON.stringify([record.generation, record.messages, record.transcriptHead, record.transcriptTailStart,
+        record.transcriptComplete, record.compacted, record.systemPrompt, record.tools]);
       if (attachedTranscriptRef.current !== transcript) {
         attachedTranscriptRef.current = transcript;
-        conversationRef.current.setMessages(record.messages, record.compacted);
+        conversationRef.current.setMessages(record.messages, record.compacted, { ...record, transcriptPrefix });
         setMessages(messagesToDisplay(record.messages));
         setTranscriptRevision(revision => revision + 1);
       }
-      if (record.tokenUsage) setTokenUsage(record.tokenUsage);
+      if (record.tokenUsage) {
+        setTokenUsage(record.tokenUsage);
+        usageAttributionRef.current = restoreUsageAttribution(record.usageAttribution, record.tokenUsage);
+      }
       if (record.error) setError(record.error);
     },
     onError: error => setError(error.message),
@@ -358,9 +388,9 @@ export function useAgent(
 
   // Rehydrate both the LLM conversation and visible transcript when resuming a saved session.
   useEffect(() => {
-    if (resumeMessages && resumeMessages.length > 0 && !resumedRef.current) {
+    if (resumeMessages && !resumedRef.current) {
       resumedRef.current = true;
-      conversationRef.current.setMessages(resumeMessages, resumeCompacted);
+      conversationRef.current.setMessages(resumeMessages, resumeCompacted, resumeExportContext);
       // Only transcript-facing fields contain attachment tiles. Inspecting all
       // content blocks could reserve an arbitrary `<<... #n>>` sequence found
       // inside attached file content.
@@ -378,6 +408,7 @@ export function useAgent(
   const abortRef = useRef<AbortController | null>(null);
 
   const isPausedRef = useRef(false);
+  const pausedDuringResponseRef = useRef(false);
   const pausePromiseRef = useRef<{ promise: Promise<void>; resolve: () => void } | null>(null);
   const [isGenerationPaused, setIsGenerationPaused] = useState(false);
 
@@ -390,6 +421,7 @@ export function useAgent(
       pausePromiseRef.current = null;
     } else {
       isPausedRef.current = true;
+      pausedDuringResponseRef.current = true;
       setIsGenerationPaused(true);
       let r!: () => void;
       const p = new Promise<void>((resolve) => { r = resolve; });
@@ -529,6 +561,7 @@ export function useAgent(
             cacheReadTokens: prev.cacheReadTokens + usage.cacheReadTokens,
             cacheWriteTokens: prev.cacheWriteTokens + usage.cacheWriteTokens,
           })),
+          onUsageAttribution: addUsageAttribution,
           getSignal: () => abortRef.current?.signal,
           createProgressTracker: (title, task) => makeAgentProgressTracker(
             nextId(), title, task, setSubagentStates,
@@ -551,18 +584,15 @@ export function useAgent(
       if (config.mcpServers) {
         await Promise.all(Object.entries(config.mcpServers).map(async ([name, serverConfig]) => {
           // Skip non-server entries: schema metadata keys (description, eg, etc.)
-          // and malformed values. A valid server config must have either `command`
-          // (stdio) or `url` (remote) — anything else is not a real server entry.
-          if (typeof serverConfig !== "object" || serverConfig === null
-            || !("command" in serverConfig || "url" in serverConfig)) {
-            return;
-          }
+          // and malformed values.
+          if (!isMCPServerConfig(serverConfig)) return;
           try {
             await mcpManagerRef.current.startServer(name, serverConfig);
             syncMcpState();
           } catch (err) {
             if (err instanceof MCPAuthenticationRequiredError) return;
-            const warning = `MCP server ${name} failed to start: ${err instanceof Error ? err.message : String(err)}`;
+            // Same redaction as `/mcp`, so no configured secret reaches the startup notice.
+            const warning = `MCP server ${name} failed to start: ${redactMCPConfigSecrets(err instanceof Error ? err.message : String(err), serverConfig)}`;
             setMcpStartupWarnings(previous => previous.includes(warning) ? previous : [...previous, warning]);
           }
         }));
@@ -644,7 +674,7 @@ export function useAgent(
     invalidateContinuation();
     sessionRevisionRef.current++;
     setMessages([]);
-    conversationRef.current = new ConversationState();
+    conversationRef.current = new ConversationState(true);
     conversationRef.current.setModel(configRef.current.model);
     setError(null);
     sessionIdRef.current = null;
@@ -656,6 +686,7 @@ export function useAgent(
     sessionPermissionModeRef.current = undefined;
     localPermissionOverrideRef.current = false;
     setTokenUsage({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
+    usageAttributionRef.current = undefined;
     resetPlanContinue();
     // Back to the draft slot, and drop whatever the last unsaved session left
     // there so the new session does not inherit a plan it never made.
@@ -784,6 +815,27 @@ export function useAgent(
     }));
   }, []);
 
+  // Usage added here after a worker finished (`/compact`, skills) must reach its
+  // record, or resuming would drop it. Writes numbers only, never this transcript.
+  const saveCompletedWorkerUsage = useCallback((extraUsage?: TokenUsage) => {
+    const { attached, live, snapshot } = attachmentRef.current;
+    const record = snapshot?.record;
+    if (!attached || live || !record) return;
+    const current = tokenUsageRef.current;
+    const tokenUsage = extraUsage ? {
+      inputTokens: current.inputTokens + extraUsage.inputTokens,
+      outputTokens: current.outputTokens + extraUsage.outputTokens,
+      cacheReadTokens: current.cacheReadTokens + extraUsage.cacheReadTokens,
+      cacheWriteTokens: current.cacheWriteTokens + extraUsage.cacheWriteTokens,
+    } : current;
+    const local = { tokenUsage, usageAttribution: usageAttributionRef.current };
+    // Unchanged since the worker's final snapshot: nothing to write.
+    if (includesRecordedUsage(record, local) && includesRecordedUsage(local, record)) return;
+    void import("../config/history.js").then(({ saveSessionUsage }) =>
+      saveSessionUsage(record.id, record.generation, tokenUsage, local.usageAttribution),
+    ).catch(error => setError(error instanceof Error ? error.message : String(error)));
+  }, []);
+
   const saveNow = useCallback((extraUsage?: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number }) => {
     // The worker is the sole transcript writer; a presentation exit must not overwrite it.
     if (attachmentRef.current.attached) {
@@ -794,6 +846,7 @@ export function useAgent(
           saveSessionPermissionMode(record.id, record.generation, mode),
         ).catch(error => setError(error instanceof Error ? error.message : String(error)));
       }
+      saveCompletedWorkerUsage(extraUsage);
       return;
     }
     setTokenUsage((currentUsage) => {
@@ -815,6 +868,9 @@ export function useAgent(
         sessionNameRef.current,
         undefined,
         getEffectivePermissionMode(),
+        undefined,
+        usageAttributionRef.current,
+        conversationRef.current.getExportContext(),
       ).then((id) => {
         sessionIdRef.current = id;
         setSessionId(id);
@@ -824,6 +880,12 @@ export function useAgent(
     });
   }, [config.model, config.provider, attachment.attached]);
   saveNowRef.current = saveNow;
+
+  const saveDraft = useCallback(async (draft: string | null) => {
+    const id = sessionIdRef.current;
+    if (!id) return;
+    await saveSessionDraft(id, draft).catch(() => {});
+  }, []);
 
   // A choice made while the worker was live becomes durable only after it
   // releases policy ownership. Persist metadata, never this UI's transcript.
@@ -838,14 +900,14 @@ export function useAgent(
     attachment.detach();
     invalidateContinuation();
     sessionRevisionRef.current++;
-    conversationRef.current = new ConversationState();
+    conversationRef.current = new ConversationState(true);
     conversationRef.current.setModel(configRef.current.model);
     // Attachment records are process-local. Forget the prior session before
     // reserving this transcript's ids, so its persisted tiles cannot resolve
     // to attachments created under the previous session.
     clearAttachmentRegistry();
     reserveAttachmentIds(session.messages.flatMap((message) => [message.displayText, message.sourceText]).filter((text): text is string => typeof text === "string"));
-    conversationRef.current.setMessages(session.messages, session.compacted);
+    conversationRef.current.setMessages(session.messages, session.compacted, session);
     sessionIdRef.current = session.id;
     previousExecutionRef.current = session.runtime?.generation;
     setSessionId(session.id);
@@ -858,6 +920,7 @@ export function useAgent(
       ? clampPermissionMode(session.permissionMode, configRef.current.orgPermissionFloor)
       : undefined;
     setTokenUsage(session.tokenUsage ?? { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
+    usageAttributionRef.current = restoreUsageAttribution(session.usageAttribution, session.tokenUsage);
     setError(null);
     // Show the plan belonging to the session being loaded — not whichever plan
     // happened to be on screen, and without deleting either one.
@@ -1009,6 +1072,7 @@ export function useAgent(
       setIsLoading(true);
       updateTurnStart(Date.now());
       setLastTurnDurationMs(null);
+      setOutputSpeed(null);
       setStreamingText("");
       setToolCalls([]);
 
@@ -1029,7 +1093,38 @@ export function useAgent(
       (async () => {
         let currentText = "";
         let currentThinking = "";
+        // Output speed of a single model response: it opens on the first
+        // streamed token and closes when that response completes, so tool
+        // execution and approval waits never count toward the rate.
+        let responseFirstTokenAt: number | null = null;
+        let responseOutputTokens = 0;
+        const resetSpeedWindow = () => {
+          responseFirstTokenAt = null;
+          responseOutputTokens = 0;
+          pausedDuringResponseRef.current = false;
+        };
+        resetSpeedWindow();
         let workerLaunch = false;
+        const flushPartialText = (suffix = "") => {
+          const partialText = currentText;
+          currentText = "";
+          currentThinking = "";
+          // A partial response has no end to measure to.
+          resetSpeedWindow();
+          setStreamingText("");
+          setThinkingText("");
+          setToolCalls([]);
+          if (partialText && sessionRevision === sessionRevisionRef.current) {
+            setMessages((prev) => [
+              ...prev,
+              {
+                id: nextId(),
+                role: "assistant",
+                content: partialText + suffix,
+              },
+            ]);
+          }
+        };
 
         try {
           // Split per-turn context by how often it changes. Stable pieces (AGAV.md,
@@ -1039,14 +1134,20 @@ export function useAgent(
           // the tool schemas and the whole conversation from the provider's prefix cache.
           const { refreshStableContext, refreshVolatileContext, formatTurnContext } =
             await import("../utils/system-prompt.js");
+          const stableSegments: PromptSegment[] = [];
           const [stableCtx, { context: volatileCtx }] = await Promise.all([
-            refreshStableContext(mcpManagerRef.current),
+            refreshStableContext(mcpManagerRef.current, stableSegments),
             refreshVolatileContext(trimmed),
           ]);
           abortController.signal.throwIfAborted();
           const effectiveSystemPrompt = stableCtx
             ? (config.systemPrompt ?? "") + "\n\n" + stableCtx
             : config.systemPrompt;
+          // Where memory, the skill catalog and MCP resources sit in the prompt, so
+          // `/usage` never also counts them as the base prompt.
+          const systemPromptSegments = stableCtx
+            ? offsetPromptSegments(stableSegments, (config.systemPrompt ?? "").length + 2)
+            : [];
 
           const turnContextParts: string[] = [];
           if (volatileCtx) turnContextParts.push(volatileCtx);
@@ -1123,9 +1224,12 @@ export function useAgent(
               '{"goal":"...","steps":[{"id":1,"title":"...","description":"...","verifyCommand":"..."}]}';
 
             let planJson = "";
+            const planMessages: import("../providers/types.js").Message[] = [{ role: "user", content: [{ type: "text", text: trimmed }] }];
+            // The planning instruction is Agav's; the user's request is conversation.
+            addUsageAttribution(attributeRequest({ systemPrompt: planPrompt, systemPromptFallback: "other", messages: planMessages }));
             for await (const event of provider.stream({
               model: config.model,
-              messages: [{ role: "user", content: [{ type: "text", text: trimmed }] }],
+              messages: planMessages,
               systemPrompt: planPrompt,
               effort: config.effort,
               maxTokens: config.maxTokens,
@@ -1224,7 +1328,11 @@ export function useAgent(
               const record = await startInteractiveSessionWorker({ ...config, systemPrompt: effectiveSystemPrompt }, turnConversation, {
                 id: sessionIdRef.current ?? undefined,
                 previousGeneration: previousExecutionRef.current,
-                permissionMode: getEffectivePermissionMode(), iterationsBudget,
+                permissionMode: getEffectivePermissionMode(), iterationsBudget, systemPromptSegments,
+                // The session's usage so far, including requests made here before launch
+                // (planning), as a pair; the worker adds its own requests to it.
+                ...(hasRecordedUsage(tokenUsageRef.current) || usageAttributionRef.current
+                  ? { tokenUsage: tokenUsageRef.current, usageAttribution: usageAttributionRef.current } : {}),
                 signal: abortController.signal,
                 onCreated: async created => {
                   abortController.signal.throwIfAborted();
@@ -1301,6 +1409,7 @@ export function useAgent(
             } : undefined,
             requestManualContextWindow,
             providerIdleTimeout: configRef.current.providerIdleTimeout,
+            usageAttribution: { onRequest: addUsageAttribution, systemPromptSegments },
           });
 
           for await (const event of loop) {
@@ -1312,11 +1421,13 @@ export function useAgent(
             if (requestEpoch !== requestEpochRef.current) throw new Error("Stale request");
             switch (event.type) {
               case "thinking":
+                responseFirstTokenAt ??= Date.now();
                 currentThinking += event.text;
                 setThinkingText(currentThinking);
                 break;
 
               case "streaming_text":
+                responseFirstTokenAt ??= Date.now();
                 currentText += event.text;
                 setStreamingText(currentText);
                 break;
@@ -1333,6 +1444,7 @@ export function useAgent(
                 break;
 
               case "tool_call_start":
+                responseFirstTokenAt ??= Date.now();
                 setToolCalls((prev) => [
                   ...prev,
                   {
@@ -1341,6 +1453,7 @@ export function useAgent(
                     input: {},
                     argsJson: "",
                     status: "running",
+                    startedAt: Date.now(),
                   },
                 ]);
                 break;
@@ -1415,6 +1528,12 @@ export function useAgent(
 
               case "assistant_message_complete": {
                 const completedText = event.text;
+                // The response this rate describes has ended. Measuring here,
+                // not at turn end, keeps the speed a property of the model.
+                if (responseFirstTokenAt !== null && !pausedDuringResponseRef.current) {
+                  setOutputSpeed(outputTokensPerSecond(responseOutputTokens, Date.now() - responseFirstTokenAt));
+                }
+                resetSpeedWindow();
                 if (completedText) {
                   setMessages((prev) => [
                     ...prev,
@@ -1434,6 +1553,9 @@ export function useAgent(
               }
 
               case "usage":
+                // Only usage reported while a response was streaming belongs to
+                // its rate; summarize/compaction usage has no streamed window.
+                if (responseFirstTokenAt !== null) responseOutputTokens += event.outputTokens;
                 setTokenUsage((prev) => ({
                   inputTokens: prev.inputTokens + event.inputTokens,
                   outputTokens: prev.outputTokens + event.outputTokens,
@@ -1459,6 +1581,9 @@ export function useAgent(
                     sessionNameRef.current,
                     undefined,
                     getEffectivePermissionMode(),
+                    undefined,
+                    usageAttributionRef.current,
+                    turnConversation.getExportContext(),
                   ).then((id) => {
                     if (abortController.signal.aborted || requestEpoch !== requestEpochRef.current) return;
                     sessionIdRef.current = id;
@@ -1467,6 +1592,8 @@ export function useAgent(
                     // so it is still findable after the session ends.
                     adoptPlanScope(id);
                   }).catch(() => { });
+                  // An in-process turn (an explicit skill) after a worker finished.
+                  saveCompletedWorkerUsage();
                   return currentUsage;
                 });
                 saveSessionState(
@@ -1540,6 +1667,7 @@ export function useAgent(
               }
 
               case "retry":
+                resetSpeedWindow();
                 setMessages((prev) => [...prev, {
                   id: nextId(), role: "system", content: event.message,
                 }]);
@@ -1548,6 +1676,7 @@ export function useAgent(
               case "error": {
                 // Cancellation (including retry backoff) is not a hard UI error.
                 if (abortController.signal.aborted) throw event.error;
+                flushPartialText();
                 const errorMsg = event.error.message || "Unknown error";
                 setError(errorMsg);
                 setMessages((prev) => [
@@ -1578,18 +1707,9 @@ export function useAgent(
             attachmentRef.current = { ...attachmentRef.current, attached: false, live: false };
           }
           if (abortController.signal.aborted) {
-            const partialText = currentText;
-            if (partialText && sessionRevision === sessionRevisionRef.current) {
-              setMessages((prev) => [
-                ...prev,
-                {
-                  id: nextId(),
-                  role: "assistant",
-                  content: partialText + "\n\n*(cancelled)*",
-                },
-              ]);
-            }
+            flushPartialText("\n\n*(cancelled)*");
           } else {
+            flushPartialText();
             const errMsg = err instanceof Error ? err.message : String(err);
             setError(errMsg || "Unknown error");
             setMessages((prev) => [
@@ -1849,6 +1969,9 @@ export function useAgent(
     loadedPlugins,
     mcpServers,
     getMCPAuthenticationRequired: () => mcpManagerRef.current.getAuthenticationRequired(),
+    getMCPServerStatuses: () => Object.entries(configRef.current.mcpServers ?? {})
+      .filter(([, serverConfig]) => isMCPServerConfig(serverConfig))
+      .map(([name]) => mcpManagerRef.current.getServerStatus(name)),
     logoutMCPServer: async (name: string) => {
       const server = Object.hasOwn(configRef.current.mcpServers ?? {}, name) ? configRef.current.mcpServers![name] : undefined;
       if (!server || typeof server !== "object" || !server.url) throw new Error(`MCP server "${name}" is not a configured remote server.`);
@@ -1905,8 +2028,11 @@ export function useAgent(
     conversation: conversationRef.current,
     toolRegistry: toolRegistryRef.current,
     saveNow,
+    saveDraft,
     refreshDisplay,
     addTokenUsage,
+    getUsageAttribution,
+    addUsageAttribution,
     loadSession,
     activateSession,
     renameSession,
@@ -1915,6 +2041,7 @@ export function useAgent(
     transcriptRevision,
     turnStartTime,
     lastTurnDurationMs,
+    outputTokensPerSecond: outputSpeed,
     iterationsBudget: currentIterationsBudgetRef.current ?? undefined,
   };
 }

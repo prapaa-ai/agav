@@ -7,6 +7,7 @@ import {
   removeScheduledTask,
   setTaskEnabled,
   updateScheduledTask,
+  scheduledTaskName,
 } from "../config/scheduler.js"
 
 /**
@@ -20,6 +21,7 @@ export const scheduleCommand: SlashCommand = {
   name: "schedule",
   description: "Manage persistent scheduled tasks",
   argumentHint: "[list|add|remove|enable|disable|update]",
+  argumentChoices: ["list", "add", "remove", "enable", "disable", "update"],
   usage: `Usage: /schedule [action]\n\n  /schedule                           Open manager (list in headless mode)\n  /schedule list                      Show all scheduled tasks\n  /schedule add "0 9 * * *" prompt    Add a cron-scheduled task\n  /schedule remove <id>               Remove a task by ID\n  /schedule enable <id>               Enable a disabled task\n  /schedule disable <id>              Disable a task\n  /schedule update <id> [--cron "<cron>"] [--prompt <text>]  Update a task\n\nCron format: minute hour day-of-month month day-of-week\nTasks persist across sessions in ${agavHomePath("scheduled-tasks.json")}.`,
   /**
    * Handle schedule management actions.
@@ -67,9 +69,8 @@ export const scheduleCommand: SlashCommand = {
 
     /** Create a new scheduled task from a quoted cron expression and prompt. */
     if (action === "add") {
-      const rest = parts.slice(1).join(" ")
       /** Capture a quoted cron expression followed by the prompt text. */
-      const cronMatch = rest.match(/^"([^"]+)"\s+(.+)$/)
+      const cronMatch = args.trim().match(/^add\s+"([^"]+)"\s+([\s\S]+)$/i)
       if (!cronMatch) {
         return {
           type: "message",
@@ -78,8 +79,8 @@ export const scheduleCommand: SlashCommand = {
       }
       const cron = cronMatch[1]!
       const prompt = cronMatch[2]!
-      /** Derive a short display name from the first 40 prompt characters. */
-      const name = prompt.slice(0, 40)
+      /** Derive a compact display name without changing the prompt. */
+      const name = scheduledTaskName(prompt)
       try {
         const task = await addScheduledTask(name, cron, prompt)
         return {
@@ -125,10 +126,14 @@ export const scheduleCommand: SlashCommand = {
       if (!id) {
         return { type: "message", text: "Usage: /schedule remove <id>" }
       }
-      const removed = await removeScheduledTask(id)
-      return {
-        type: "message",
-        text: removed ? `Removed task ${id}.` : `Task ${id} not found.`,
+      try {
+        const removed = await removeScheduledTask(id)
+        return {
+          type: "message",
+          text: removed ? `Removed task ${id}.` : `Task ${id} not found.`,
+        }
+      } catch (error) {
+        return { type: "message", text: error instanceof Error ? error.message : String(error) }
       }
     }
 
@@ -136,10 +141,14 @@ export const scheduleCommand: SlashCommand = {
     if (action === "enable") {
       const id = parts[1]
       if (!id) return { type: "message", text: "Usage: /schedule enable <id>" }
-      const ok = await setTaskEnabled(id, true)
-      return {
-        type: "message",
-        text: ok ? `Enabled task ${id}.` : `Task ${id} not found.`,
+      try {
+        const ok = await setTaskEnabled(id, true)
+        return {
+          type: "message",
+          text: ok ? `Enabled task ${id}.` : `Task ${id} not found.`,
+        }
+      } catch (error) {
+        return { type: "message", text: error instanceof Error ? error.message : String(error) }
       }
     }
 
@@ -147,10 +156,14 @@ export const scheduleCommand: SlashCommand = {
     if (action === "disable") {
       const id = parts[1]
       if (!id) return { type: "message", text: "Usage: /schedule disable <id>" }
-      const ok = await setTaskEnabled(id, false)
-      return {
-        type: "message",
-        text: ok ? `Disabled task ${id}.` : `Task ${id} not found.`,
+      try {
+        const ok = await setTaskEnabled(id, false)
+        return {
+          type: "message",
+          text: ok ? `Disabled task ${id}.` : `Task ${id} not found.`,
+        }
+      } catch (error) {
+        return { type: "message", text: error instanceof Error ? error.message : String(error) }
       }
     }
 

@@ -144,11 +144,19 @@ describe("sessions-cli", () => {
       const before = JSON.stringify(sessions);
       expect(await runSessionsCommand("show", ["abc"])).toBe(0);
       const output = consoleLogMock.mock.calls.flat().join("\n");
-      expect(output).toBe("ID: abc\nTitle: Example\nProvider: test-provider\nModel: test-model\nCreated: 2026-01-02T03:04:05Z\nMessages: 1");
+      expect(output).toBe("ID: abc\nTitle: Example\nProvider: test-provider\nModel: test-model\nCreated: 2026-01-02T03:04:05Z\nLast activity: Unknown\nMessages: 1");
       expect(output).not.toContain("SECRET_TRANSCRIPT");
       expect(output).not.toContain("abc-longer");
       expect(JSON.stringify(sessions)).toBe(before);
       expect(history.deleteSession).not.toHaveBeenCalled();
+    });
+
+    it("shows the last activity separately from the creation time", async () => {
+      vi.mocked(history.listSessions).mockResolvedValue([{ ...sessions[0]!, updatedAt: "2026-04-05T06:07:08Z" }]);
+      expect(await runSessionsCommand("show", ["abc"])).toBe(0);
+      const output = consoleLogMock.mock.calls.flat().join("\n");
+      expect(output).toContain("Created: 2026-01-02T03:04:05Z\nLast activity: 2026-04-05T06:07:08Z\n");
+      expect(output).not.toContain("SECRET_TRANSCRIPT");
     });
 
     it("shows a unique prefix", async () => {
@@ -166,6 +174,7 @@ describe("sessions-cli", () => {
       expect(await runSessionsCommand("show", ["abc"])).toBe(0);
       const output = consoleLogMock.mock.calls.flat().join("\n");
       expect(output).toContain(`Created: ${expected}`);
+      expect(output).toContain(`Last activity: ${expected}`);
       expect(output).not.toContain("SECRET_TRANSCRIPT");
       expect(JSON.stringify(legacy)).toBe(before);
       expect(history.deleteSession).not.toHaveBeenCalled();
@@ -196,6 +205,244 @@ describe("sessions-cli", () => {
       expect(await runSessionsCommand("show", args)).toBe(1);
       expect(consoleErrorMock.mock.calls.flat().join("\n")).toContain(message);
       expect(history.deleteSession).not.toHaveBeenCalled();
+    });
+
+    describe("--json", () => {
+      const parseOutput = () => {
+        expect(consoleLogMock).toHaveBeenCalledTimes(1);
+        return JSON.parse(consoleLogMock.mock.calls[0][0]);
+      };
+
+      it("prints one JSON object with metadata and a numeric message count", async () => {
+        expect(await runSessionsCommand("show", ["abc", "--json"])).toBe(0);
+        expect(consoleLogMock.mock.calls[0][0]).not.toContain("SECRET_TRANSCRIPT");
+        expect(parseOutput()).toEqual({
+          id: "abc",
+          title: "Example",
+          provider: "test-provider",
+          model: "test-model",
+          createdAt: "2026-01-02T03:04:05Z",
+          updatedAt: null,
+          messageCount: 1,
+        });
+        expect(consoleErrorMock).not.toHaveBeenCalled();
+        expect(history.deleteSession).not.toHaveBeenCalled();
+      });
+
+      it("includes the last activity separately from the creation time", async () => {
+        vi.mocked(history.listSessions).mockResolvedValue([{ ...sessions[0]!, updatedAt: "2026-04-05T06:07:08Z" }]);
+        expect(await runSessionsCommand("show", ["abc", "--json"])).toBe(0);
+        expect(parseOutput()).toMatchObject({ createdAt: "2026-01-02T03:04:05Z", updatedAt: "2026-04-05T06:07:08Z" });
+      });
+
+      it("accepts the flag before the ID and resolves a unique prefix", async () => {
+        expect(await runSessionsCommand("show", ["--json", "uni"])).toBe(0);
+        expect(parseOutput()).toMatchObject({ id: "unique-id", messageCount: 0 });
+      });
+
+      it.each([
+        ["2025-01-02T03:04:05Z", "2025-01-02T03:04:05Z"],
+        [undefined, null],
+      ])("falls back for legacy sessions without a creation date", async (updatedAt, expected) => {
+        const legacy = { ...sessions[0]!, createdAt: undefined, updatedAt };
+        vi.mocked(history.listSessions).mockResolvedValue([legacy as unknown as typeof sessions[number]]);
+        expect(await runSessionsCommand("show", ["abc", "--json"])).toBe(0);
+        const metadata = parseOutput();
+        expect(metadata.createdAt).toBe(expected);
+        expect(metadata.updatedAt).toBe(expected);
+      });
+
+      it("keeps exact metadata while escaping terminal controls", async () => {
+        const title = "Safe\u001b[31m title\n\u009bforged";
+        vi.mocked(history.listSessions).mockResolvedValue([{ ...sessions[0]!, title }]);
+        expect(await runSessionsCommand("show", ["abc", "--json"])).toBe(0);
+        const raw = consoleLogMock.mock.calls[0][0] as string;
+        expect(raw).not.toMatch(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/);
+        expect(parseOutput().title).toBe(title);
+      });
+
+      it.each([
+        [["--json"], "No session ID provided"],
+        [["missing", "--json"], "not found"],
+        [["ab", "--json"], "Ambiguous session ID prefix"],
+        [["abc", "extra", "--json"], "Unexpected argument"],
+        [["abc", "--json", "--bogus"], "Unknown option '--bogus'"],
+      ])("preserves errors for %j", async (args, message) => {
+        expect(await runSessionsCommand("show", args)).toBe(1);
+        expect(consoleErrorMock.mock.calls.flat().join("\n")).toContain(message);
+        expect(consoleLogMock).not.toHaveBeenCalled();
+      });
+    });
+  });
+
+  it.each(["delete", "rm"])("rejects --json for %s without deleting", async (command) => {
+    vi.mocked(history.listSessions).mockResolvedValue([
+      { id: "session-abc-123", title: "Test", createdAt: "", model: "", provider: "", messages: [] },
+    ]);
+    expect(await runSessionsCommand(command, ["session-abc-123", "--json"])).toBe(1);
+    expect(consoleErrorMock).toHaveBeenCalledWith(expect.stringContaining("Unknown option '--json'"));
+    expect(history.deleteSession).not.toHaveBeenCalled();
+  });
+
+  describe("export", () => {
+    const exportSessions: history.SessionRecord[] = [
+      {
+        id: "sess-111",
+        title: "First",
+        provider: "anthropic",
+        model: "claude-sonnet-4-5",
+        createdAt: "2026-01-02T03:04:05Z",
+        systemPrompt: "You are Agav.",
+        tools: [{
+          name: "read_file",
+          description: "Read file",
+          inputSchema: { type: "object", properties: { path: { type: "string" } } },
+        }],
+        messages: [
+          { role: "user", content: [{ type: "text", text: "Read a.ts with sk-abcdefgh123456789" }] },
+          {
+            role: "assistant",
+            reasoning: "Need to inspect a.ts",
+            content: [{ type: "tool_use", toolCallId: "t1", toolName: "read_file", toolInput: { path: "a.ts" } }],
+          },
+          { role: "user", content: [{ type: "tool_result", toolCallId: "t1", toolResult: "ok" }] },
+          { role: "assistant", reasoning: "Done", content: [{ type: "text", text: "All good" }] },
+        ],
+      },
+      {
+        id: "sess-222",
+        title: "Second",
+        provider: "openai",
+        model: "gpt-5",
+        createdAt: "2026-01-03T03:04:05Z",
+        messages: [
+          { role: "user", content: [{ type: "text", text: "Hello" }] },
+          { role: "assistant", reasoning: "Simple greeting", content: [{ type: "text", text: "Hi!" }] },
+        ],
+      },
+      {
+        id: "empty-333",
+        title: "Empty",
+        provider: "ollama",
+        model: "qwen3",
+        createdAt: "2026-01-04T03:04:05Z",
+        messages: [],
+      },
+    ];
+
+    it("exports a single session by unique prefix to stdout as OpenAI tool-calling JSONL", async () => {
+      vi.mocked(history.listSessions).mockResolvedValue(exportSessions);
+      const stdoutChunks: string[] = [];
+      const stdoutSpy = vi.spyOn(process.stdout, "write").mockImplementation((chunk, _encoding, callback) => {
+        stdoutChunks.push(String(chunk));
+        if (typeof callback === "function") callback();
+        return true;
+      });
+      try {
+        expect(await runSessionsCommand("export", ["sess-1"])).toBe(0);
+      } finally {
+        stdoutSpy.mockRestore();
+      }
+      const lines = stdoutChunks.join("").trim().split("\n");
+      expect(lines).toHaveLength(1);
+      const row = JSON.parse(lines[0]!);
+      expect(row.tools).toHaveLength(1);
+      expect(row.messages[0]).toEqual({ role: "system", content: "You are Agav." });
+      expect(row.messages[2]).toMatchObject({
+        role: "assistant",
+        reasoning_content: "Need to inspect a.ts",
+        content: null,
+        tool_calls: [{ id: "t1", type: "function", function: { name: "read_file", arguments: '{"path":"a.ts"}' } }],
+      });
+      expect(row.messages[3]).toEqual({ role: "tool", tool_call_id: "t1", name: "read_file", content: "ok" });
+    });
+
+    it("does not report success until stdout flushes the strict OpenAI export", async () => {
+      vi.mocked(history.listSessions).mockResolvedValue(exportSessions);
+      let flush: (() => void) | undefined;
+      let output = "";
+      const spy = vi.spyOn(process.stdout, "write").mockImplementation((chunk, _encoding, callback) => {
+        output = String(chunk);
+        flush = callback;
+        return false;
+      });
+      try {
+        let done = false;
+        const pending = runSessionsCommand("export", ["sess-111", "--format=openai"]).then(code => { done = true; return code; });
+        await vi.waitFor(() => expect(flush).toBeDefined());
+        expect(done).toBe(false);
+        flush!();
+        expect(await pending).toBe(0);
+        expect(output).not.toContain("reasoning_content");
+        expect(JSON.parse(output).messages[3]).toEqual({ role: "tool", tool_call_id: "t1", content: "ok" });
+      } finally { spy.mockRestore(); }
+    });
+
+    it("batch-exports all non-empty sessions with --all, --output, and --sanitize", async () => {
+      const { mkdtemp, readFile, rm } = await import("node:fs/promises");
+      const { tmpdir } = await import("node:os");
+      const { join } = await import("node:path");
+      vi.mocked(history.listSessions).mockResolvedValue(exportSessions);
+      const dir = await mkdtemp(join(tmpdir(), "agav-sessions-export-"));
+      const outPath = join(dir, "dataset.jsonl");
+      try {
+        expect(await runSessionsCommand("export", ["--all", "-o", outPath, "--sanitize"])).toBe(0);
+        expect(consoleLogMock).toHaveBeenCalledWith(`Exported 2 sessions to ${outPath}`);
+        const content = await readFile(outPath, "utf8");
+        expect(content).not.toContain("sk-abcdefgh123456789");
+        const lines = content.trim().split("\n");
+        expect(lines).toHaveLength(2);
+        expect(JSON.parse(lines[0]!).messages[1].content).toContain("***REDACTED***");
+        expect(JSON.parse(lines[1]!).messages[1].reasoning_content).toBe("Simple greeting");
+        expect(consoleErrorMock.mock.calls.flat().join("\n")).not.toContain("reasoning traces");
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("warns on stderr, keeping stdout valid JSONL, when exports lack reasoning traces", async () => {
+      const plain = (id: string) => ({
+        id, title: id, provider: "openai", model: "gpt-4o", createdAt: "2026-01-05T03:04:05Z",
+        messages: [
+          { role: "user", content: [{ type: "text", text: "Hello" }] },
+          { role: "assistant", content: [{ type: "text", text: "Hi!" }] },
+        ],
+      });
+      vi.mocked(history.listSessions).mockResolvedValue([...exportSessions, plain("plain-444"), plain("plain-555")] as any);
+      const stdoutChunks: string[] = [];
+      const stdoutSpy = vi.spyOn(process.stdout, "write").mockImplementation((chunk, _encoding, callback) => {
+        stdoutChunks.push(String(chunk));
+        if (typeof callback === "function") callback();
+        return true;
+      });
+      try {
+        expect(await runSessionsCommand("export", ["plain-444"])).toBe(0);
+        expect(consoleErrorMock.mock.calls.flat().join("\n")).toContain(
+          "Warning: No reasoning traces: reasoning_content is missing from the only assistant turn.",
+        );
+        consoleErrorMock.mockClear();
+        expect(await runSessionsCommand("export", ["--all"])).toBe(0);
+        expect(consoleErrorMock.mock.calls.flat().join("\n")).toContain(
+          "Warning: 2 of 4 exported sessions have no reasoning traces (reasoning_content).",
+        );
+      } finally {
+        stdoutSpy.mockRestore();
+      }
+      for (const line of stdoutChunks.join("").trim().split("\n")) expect(() => JSON.parse(line)).not.toThrow();
+    });
+
+    it.each([
+      [[], "Provide a session ID or --all"],
+      [["--all", "sess-111"], "Cannot combine --all"],
+      [["sess-111", "--format", "csv"], "Unsupported export format"],
+      [["sess-111", "--bogus"], "Unknown option"],
+      [["sess-"], "Ambiguous session ID prefix"],
+      [["missing"], "not found"],
+      [["empty-333"], "no exportable messages"],
+    ])("rejects invalid export arguments %j", async (args, expected) => {
+      vi.mocked(history.listSessions).mockResolvedValue(exportSessions);
+      expect(await runSessionsCommand("export", args)).toBe(1);
+      expect(consoleErrorMock.mock.calls.flat().join("\n")).toContain(expected);
     });
   });
 });
