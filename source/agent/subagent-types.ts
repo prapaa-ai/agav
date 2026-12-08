@@ -12,6 +12,8 @@ export interface SubagentProgress {
   result?: string;
   error?: string;
   startedAt: number;
+  /** Set when the subagent finishes or fails, so its elapsed time stops growing. */
+  endedAt?: number;
   totalToolCalls: number;
   tokenUsage: { inputTokens: number; outputTokens: number; cacheReadTokens: number };
 }
