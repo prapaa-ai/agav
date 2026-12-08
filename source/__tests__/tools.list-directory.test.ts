@@ -118,6 +118,22 @@ describe("list_directory entry type", () => {
     expect(mockRead).not.toHaveBeenCalled();
   });
 
+  it("caps entries after filtering and sorting and reports the omitted count", async () => {
+    expect((await listDirectoryTool.execute({ max_entries: 2 })).output).toBe(
+      "a-dir-link/\nw-file  7B\n... 3 more entries omitted (max_entries: 2)",
+    );
+    expect((await listDirectoryTool.execute({ max_entries: 5 })).output).toBe(
+      "a-dir-link/\nw-file  7B\nx-other  7B\ny-unclassified\nz-dir/",
+    );
+    expect((await listDirectoryTool.execute({ max_entries: 1, type: "files" })).output).toBe("w-file  7B");
+  });
+
+  it.each([0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, null, "2"])("rejects max_entries %s before reading", async (max_entries) => {
+    const result = await listDirectoryTool.execute({ max_entries });
+    expect(result).toEqual({ output: "max_entries must be a positive safe integer", isError: true });
+    expect(mockRead).not.toHaveBeenCalled();
+  });
+
   it("preserves directory read errors", async () => {
     mockRead.mockRejectedValue(new Error("permission denied"));
     const result = await listDirectoryTool.execute({ type: "files", path: "missing" });

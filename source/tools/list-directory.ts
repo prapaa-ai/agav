@@ -29,6 +29,10 @@ export const listDirectoryTool: ToolDefinition = {
           type: "boolean",
           description: "List directories before other entries, each group in alphabetical order (default: false)",
         },
+        max_entries: {
+          type: "number",
+          description: "Maximum number of entries to show, applied after filtering and sorting; the number omitted is reported (default: no limit)",
+        },
       },
       required: [],
     },
@@ -46,6 +50,10 @@ export const listDirectoryTool: ToolDefinition = {
     const directoriesFirst = input.directories_first;
     if (directoriesFirst !== undefined && typeof directoriesFirst !== "boolean") {
       return { output: "directories_first must be a boolean", isError: true };
+    }
+    const maxEntries = input.max_entries;
+    if (maxEntries !== undefined && (typeof maxEntries !== "number" || !Number.isSafeInteger(maxEntries) || maxEntries <= 0)) {
+      return { output: "max_entries must be a positive safe integer", isError: true };
     }
     const filter = type === "files" || type === "directories" ? type : undefined;
     const dirPath = resolve(String(input.path ?? "."));
@@ -77,6 +85,12 @@ export const listDirectoryTool: ToolDefinition = {
 
       if (output.length === 0) {
         return { output: filter ? `No ${filter} found.` : "Directory is empty.", isError: false };
+      }
+
+      if (maxEntries !== undefined && output.length > maxEntries) {
+        const omitted = output.length - maxEntries;
+        output.length = maxEntries;
+        output.push(`... ${omitted} more entries omitted (max_entries: ${maxEntries})`);
       }
 
       return { output: output.join("\n"), isError: false };
