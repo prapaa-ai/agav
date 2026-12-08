@@ -64,7 +64,9 @@ describe("getClipboardImage on Linux", () => {
 
     expect(image?.mediaType).toBe("image/png");
     expect(Buffer.from(image?.base64 ?? "", "base64")).toEqual(TINY_PNG);
-    expect(calls).toEqual(["xclip", "file"]);
+    // The size comes from the PNG header (TINY_PNG is 1x1); no `file` command runs.
+    expect([image?.width, image?.height]).toEqual([1, 1]);
+    expect(calls).toEqual(["xclip"]);
     expect(mockExecFile).toHaveBeenCalledWith(
       "xclip",
       ["-selection", "clipboard", "-target", "image/png", "-out"],
@@ -99,7 +101,7 @@ describe("getClipboardImage on Linux", () => {
     const image = await getClipboardImage();
 
     expect(image).not.toBeNull();
-    expect(calls).toEqual(["wl-paste", "file"]);
+    expect(calls).toEqual(["wl-paste"]);
     expect(mockExecFile).toHaveBeenCalledWith(
       "wl-paste",
       ["--type", "image/png"],
@@ -118,7 +120,7 @@ describe("getClipboardImage on Linux", () => {
 
     expect(image).not.toBeNull();
     // Should have tried wl-paste first, then xclip.
-    expect(calls).toEqual(["wl-paste", "xclip", "file"]);
+    expect(calls).toEqual(["wl-paste", "xclip"]);
   });
 
   it("returns null when neither clipboard tool has an image", async () => {
