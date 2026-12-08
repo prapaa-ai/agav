@@ -269,7 +269,7 @@ export function rejectedKeyHint(config: Pick<AgavConfig, "provider" | "openaiGat
   const { provider } = config;
   // An org gateway token, not a personal key, authenticates these requests.
   if (provider === "openai" && config.openaiGatewayAuth) {
-    return "Your organization's gateway token was rejected; it may have expired or been revoked. Run /login to re-enroll";
+    return "Your organization's gateway token was rejected; it may have expired or been revoked. Run /login --auth-code (or /login --device on a headless machine) to re-enroll";
   }
   const { envVar, configKey } = PROVIDER_KEY_SETTINGS[provider];
   return `Check ${envVar} or ${configKey} in config, or run /model to switch provider`;

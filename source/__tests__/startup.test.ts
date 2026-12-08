@@ -806,7 +806,9 @@ describe("rejected API key hint", () => {
 
   it("suggests re-enrolling instead of a personal key when the org gateway authenticates", () => {
     const hint = rejectedKeyHint({ provider: "openai", openaiGatewayAuth: true });
-    expect(hint).toContain("/login");
+    expect(hint).toBe(
+      "Your organization's gateway token was rejected; it may have expired or been revoked. Run /login --auth-code (or /login --device on a headless machine) to re-enroll",
+    );
     expect(hint).not.toContain("OPENAI_API_KEY");
     expect(hint).not.toContain("/model");
   });
