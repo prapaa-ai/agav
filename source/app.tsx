@@ -2324,6 +2324,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
                 category: c.description.startsWith("[agent]") ? "agent" as const : "command" as const,
                 argumentHint: c.argumentHint,
                 autoSubmit: c.autoSubmit,
+                argumentChoices: c.argumentChoices,
               })),
             ]}
             keybindings={keybindings}
