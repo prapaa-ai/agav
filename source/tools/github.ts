@@ -65,6 +65,20 @@ export const githubTool: ToolDefinition = {
           enum: ["open", "closed", "merged", "all"],
           description: "Filter state for list_prs (open, closed, merged, all) and list_issues (open, closed, all). Defaults to open.",
         },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: 100,
+          description: "Maximum number of items to return for list_prs and list_issues (1 to 100).",
+        },
+        label: {
+          type: "string",
+          description: "Filter list_prs and list_issues by a single label name, such as \"good first issue\".",
+        },
+        author: {
+          type: "string",
+          description: "Filter list_prs and list_issues by author login, or \"@me\" for the authenticated user.",
+        },
       },
       required: ["operation"],
     },
@@ -84,6 +98,38 @@ export const githubTool: ToolDefinition = {
         return { output: `Invalid state for ${op}: expected ${allowedStates.join(", ")}.`, isError: true };
       }
     }
+    const limit = input.limit;
+    if (limit !== undefined) {
+      if (op !== "list_prs" && op !== "list_issues") {
+        return { output: `limit is only supported for list_prs and list_issues, not ${op}.`, isError: true };
+      }
+      if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+        return { output: "Invalid limit: expected an integer from 1 to 100.", isError: true };
+      }
+    }
+    const label = input.label;
+    if (label !== undefined) {
+      if (op !== "list_prs" && op !== "list_issues") {
+        return { output: `label is only supported for list_prs and list_issues, not ${op}.`, isError: true };
+      }
+      if (typeof label !== "string" || !label.trim()) {
+        return { output: "Invalid label: expected a nonblank string.", isError: true };
+      }
+      if (/[,"]/.test(label)) {
+        return { output: "Invalid label: provide one label name without commas or quotes.", isError: true };
+      }
+    }
+    const labelName = typeof label === "string" ? label.trim() : undefined;
+    const author = input.author;
+    if (author !== undefined) {
+      if (op !== "list_prs" && op !== "list_issues") {
+        return { output: `author is only supported for list_prs and list_issues, not ${op}.`, isError: true };
+      }
+      if (typeof author !== "string" || !author.trim()) {
+        return { output: "Invalid author: expected a nonblank string.", isError: true };
+      }
+    }
+    const authorName = typeof author === "string" ? author.trim() : undefined;
     const repo = input.repo;
     const repoMatch = typeof repo === "string"
       ? /^(?:([a-z0-9]+(?:[.-][a-z0-9]+)*)\/)?[a-z0-9]+(?:-[a-z0-9]+)*\/(?!\.{1,2}$)[a-z0-9_.-]+$/i.exec(repo)
@@ -124,7 +170,11 @@ export const githubTool: ToolDefinition = {
       }
 
       case "list_prs": {
-        const args = typeof state === "string" ? ["pr", "list", "--state", state] : ["pr", "list"];
+        const args = ["pr", "list"];
+        if (typeof state === "string") args.push("--state", state);
+        if (typeof limit === "number") args.push("--limit", String(limit));
+        if (labelName) args.push("--label", labelName);
+        if (authorName) args.push("--author", authorName);
         const emptyMsg = state === "all" ? "No PRs found." : `No ${typeof state === "string" ? state : "open"} PRs.`;
         const result = await runInRepo(args);
         return {
@@ -154,7 +204,11 @@ export const githubTool: ToolDefinition = {
       }
 
       case "list_issues": {
-        const args = typeof state === "string" ? ["issue", "list", "--state", state] : ["issue", "list"];
+        const args = ["issue", "list"];
+        if (typeof state === "string") args.push("--state", state);
+        if (typeof limit === "number") args.push("--limit", String(limit));
+        if (labelName) args.push("--label", labelName);
+        if (authorName) args.push("--author", authorName);
         const emptyMsg = state === "all" ? "No issues found." : `No ${typeof state === "string" ? state : "open"} issues.`;
         const result = await runInRepo(args);
         return {

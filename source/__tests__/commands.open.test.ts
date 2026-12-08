@@ -92,6 +92,40 @@ describe("commands/open", () => {
     expect((result as any).text.toLowerCase()).toContain("not a valid attachment number");
   });
 
+  it("accepts a hash-prefixed id the same as the plain number", async () => {
+    const paste = createTextAttachment("hello world");
+    const context = createContext();
+
+    const hashed = await openCommand.execute(`#${paste.id}`, context);
+    const plain = await openCommand.execute(String(paste.id), context);
+
+    expect((hashed as any).text).toBe((plain as any).text);
+    expect((hashed as any).text).toContain("hello world");
+  });
+
+  it("opens a file attachment by its hash-prefixed id", async () => {
+    const file = createFileAttachment("/abs/src/app.ts", "src/app.ts");
+    openTargetMock.mockResolvedValue({ ok: true, message: "Opened app.ts in VS Code." });
+
+    const context = createContext();
+    const result = await openCommand.execute(`#${file.id}`, context);
+
+    expect(openTargetMock).toHaveBeenCalledWith({ kind: "file", absPath: "/abs/src/app.ts" });
+    expect((result as any).text).toBe("Opened app.ts in VS Code.");
+  });
+
+  it.each(["#", "##1", "#1a", "#0", "# 1"])("rejects malformed hash-prefixed id %j without opening anything", async (arg) => {
+    createFileAttachment("/abs/src/app.ts", "src/app.ts");
+    createImageAttachmentFromData("YWJj", "image/png", 800, 600);
+
+    const context = createContext();
+    const result = await openCommand.execute(arg, context);
+
+    expect((result as any).text.toLowerCase()).toContain("not a valid attachment number");
+    expect(openTargetMock).not.toHaveBeenCalled();
+    expect(spoolImageMock).not.toHaveBeenCalled();
+  });
+
   it("reports a nonexistent attachment id as not found", async () => {
     const context = createContext();
     const result = await openCommand.execute("9999", context);

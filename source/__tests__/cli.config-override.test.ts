@@ -14,7 +14,10 @@ vi.mock("../config/config.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../config/config.js")>(),
   loadConfig: vi.fn(),
 }));
-vi.mock("../cli/workflows-cli.js", () => ({ runWorkflowsCli: vi.fn(async () => 0) }));
+vi.mock("../cli/workflows-cli.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../cli/workflows-cli.js")>(),
+  runWorkflowsCli: vi.fn(async () => 0),
+}));
 vi.mock("../sessions/history.js", () => ({
   listResumableSessions: (...args: Parameters<typeof listSessions>) => listSessions(...args),
   loadResumableSession: (...args: Parameters<typeof loadSession>) => loadSession(...args),
@@ -61,6 +64,19 @@ afterEach(() => {
 });
 
 describe("-c/--config flag parsing", () => {
+  it.each([["1", 1], ["2147483647", 2147483647], ["off", undefined], ["disabled", undefined]] as const)(
+    "parses providerIdleTimeout=%s", (value, expected) => {
+      expect(overridesWith(["-c", `providerIdleTimeout=${value}`]))
+        .toEqual([{ path: ["providerIdleTimeout"], value: expected }]);
+    },
+  );
+  it.each(["0", "-1", "1.5", "2147483648", "Infinity", "NaN", "1e3", "abc", ""])(
+    "rejects invalid providerIdleTimeout=%j before startup", (value) => {
+      expect(() => parseArgs(["-c", `providerIdleTimeout=${value}`])).toThrow(exitError);
+      expect(process.stderr.write).toHaveBeenCalledWith(expect.stringContaining("providerIdleTimeout"));
+      expect(createProvider).not.toHaveBeenCalled();
+    },
+  );
   it.each([
     { argv: ["-c", "effort=low"], expected: { path: ["effort"], value: "low" } },
     { argv: ["--config", "effort=low"], expected: { path: ["effort"], value: "low" } },
@@ -100,6 +116,33 @@ describe("-c/--config flag parsing", () => {
   it.each(["1", "42", "0002", "9007199254740991"])("accepts maxIterations=%j via the shared --max-turns check", (value) => {
     expect(overridesWith(["-c", `maxIterations=${value}`]))
       .toEqual([{ path: ["maxIterations"], value: Number(value) }]);
+  });
+
+  it.each(["1", "2", "9007199254740991"])("accepts maxConcurrentWorkflowRuns=%j", (value) => {
+    expect(overridesWith(["-c", `maxConcurrentWorkflowRuns=${value}`]))
+      .toEqual([{ path: ["maxConcurrentWorkflowRuns"], value: Number(value) }]);
+  });
+
+  it.each(["0", "-1", "1.5", "9007199254740992"])("rejects maxConcurrentWorkflowRuns=%j", (value) => {
+    expect(() => parseArgs(["-c", `maxConcurrentWorkflowRuns=${value}`])).toThrow(exitError);
+    expect(process.stderr.write).toHaveBeenCalledWith(expect.stringContaining("-c maxConcurrentWorkflowRuns expects a positive safe integer"));
+  });
+
+  it.each(["Infinity", "NaN", "abc"])("rejects nonnumeric maxConcurrentWorkflowRuns=%j", (value) => {
+    expect(() => parseArgs(["-c", `maxConcurrentWorkflowRuns=${value}`])).toThrow(exitError);
+    expect(process.stderr.write).toHaveBeenCalledWith(expect.stringContaining("expects a number"));
+  });
+
+  it("preserves zero overrides for unrelated integer keys", () => {
+    expect(overridesWith(["-c", "errorRetries=0", "-c", "maxTokens=0"]))
+      .toEqual([{ path: ["errorRetries"], value: 0 }, { path: ["maxTokens"], value: 0 }]);
+  });
+
+  it("rejects invalid workflow concurrency before loading configuration or creating a provider", async () => {
+    process.argv = ["node", "agav", "-c", "maxConcurrentWorkflowRuns=0", "run", "hello"];
+    await expect(main()).rejects.toThrow(exitError);
+    expect(loadConfig).not.toHaveBeenCalled();
+    expect(createProvider).not.toHaveBeenCalled();
   });
 
   it.each(["0", "-5", "1.5", "1e3", "10abc", "+2", "", "9007199254740992"])(
@@ -410,6 +453,13 @@ describe("-c/--config production CLI behavior", () => {
 });
 
 describe("sandbox network CLI policy", () => {
+  it.each(["--help", "-h"])("dispatches workflow subcommand %s before loading config", async flag => {
+    const { runWorkflowsCli } = await import("../cli/workflows-cli.js");
+    process.argv = ["node", "agav", "workflows", "status", flag];
+    await main();
+    expect(loadConfig).not.toHaveBeenCalled();
+    expect(runWorkflowsCli).toHaveBeenCalledWith(["status", flag]);
+  });
   it.each([
     ["--sandbox-network=deny", "deny"], ["--sandbox-network=allow", "allow"],
     ["--sandbox-no-network", "deny"], ["--sandbox-allow-network", "allow"],

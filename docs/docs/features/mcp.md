@@ -152,6 +152,8 @@ agav mcp auth figma
 
 Standalone CLI sign-in does not require an LLM provider. Restart Agav after using `agav mcp auth <name>`. In an existing Agav session, `/mcp auth <name>` reconnects immediately; success feedback names the connected server and reports how many still require authentication. The startup warning updates as servers connect and disappears when none remain. Failed, denied, or canceled sign-in never reports success. If OAuth succeeds but MCP discovery fails, the error distinguishes those outcomes.
 
+`/mcp` lists every server in your configuration with its state: connected (with its tool count), needs sign-in, still starting, not started (startup has not reached it yet, or it was stopped while starting), or failed to start, with the startup error shortened to one line. It reads what startup already found out and does not reconnect. Neither `/mcp` nor the startup warning shows a header, environment or URL credential value from your configuration, or a credential passed in `args` (a URL's user name, password or query values, or the value of an argument named like a token, key, secret or password).
+
 Startup never launches a new browser login, whether interactive or not; it reuses cached credentials, refreshes tokens when possible, or reports the command needed to sign in. The sign-in timeout defaults to five minutes, separate from normal MCP request timeouts. Ctrl+C cancels standalone CLI sign-in; the normal interrupt/cancel shortcut cancels in-session sign-in. Duplicate sign-in requests for the same server are rejected while one is pending.
 
 OAuth tokens and registered client credentials are encrypted using Agav's existing local encryption utility and stored in private, atomically replaced files under `~/.agav/mcp-auth/`, not in project configuration. This is local encryption, not an operating-system keychain. Cache entries are isolated by server name, URL, authentication settings, and configured headers. Treat this directory as sensitive. Expired tokens are refreshed automatically; revoked credentials may require sign-in again.
@@ -188,6 +190,10 @@ See [Figma's remote MCP setup](https://developers.figma.com/docs/figma-mcp-serve
 - **Prompts** become slash commands. Agav requests the rendered prompt from the owning server and submits its messages to the conversation.
 
 If one server fails to start, Agav continues without it. Run `/debug` to see connected server names and counts for discovered resources and prompts.
+
+To see which servers are configured without connecting to any of them, run `agav mcp list`. It prints each server name in name order with `local` or `remote`, or `No MCP servers configured.`, and never starts a subprocess, opens a connection or begins OAuth. It does not print URLs, commands, environment values or headers.
+
+For scripts, `agav mcp list --json` prints the same servers in the same order as one JSON array of `{"name": ..., "kind": "local" | "remote"}` objects, or `[]` when none are configured.
 
 ## Live refresh
 

@@ -43,7 +43,7 @@ describe("/skills info", () => {
       type: "message",
       text: expect.stringContaining("Name: explain\nDescription: Explain code in plain language"),
     });
-    expect(result).toHaveProperty("text", expect.stringContaining("Version: 1.0.0\nInvocation: both\nOrigin: bundled"));
+    expect(result).toHaveProperty("text", expect.stringContaining("Status: disabled\nVersion: 1.0.0\nInvocation: both\nOrigin: bundled"));
     expect(result).toHaveProperty("text", expect.stringContaining("Tags: understanding, documentation"));
     expect(result).toHaveProperty("text", expect.stringContaining("Allowed tools: read_file, grep_search, find_files, list_directory\nDisallowed tools: none"));
     expect(result).toHaveProperty("text", expect.stringContaining("Usage: No recorded runs\nPath:"));
@@ -67,10 +67,12 @@ describe("/skills info", () => {
     await setSkillEnabled("explain", true);
     expect((await loadSkills()).some((skill) => skill.slug === "explain")).toBe(true);
 
-    expect(await skillsCommand.execute("info explain", context)).toMatchObject({
+    const result = await skillsCommand.execute("info explain", context);
+    expect(result).toMatchObject({
       type: "message",
-      text: expect.stringContaining("Origin: bundled"),
+      text: expect.stringContaining("Status: enabled"),
     });
+    expect(result).toHaveProperty("text", expect.stringContaining("Origin: bundled"));
   });
 
   it.each(["global-helper", "Global Helper"])("finds a global skill by normalized name %s without a cache refresh", async (name) => {
@@ -87,20 +89,38 @@ Explain the requested files.
 
     const result = await skillsCommand.execute(`info ${name}`, context);
     expect(result).toMatchObject({ type: "message", text: expect.stringContaining("Name: global-helper") });
+    expect(result).toHaveProperty("text", expect.stringContaining("Status: enabled"));
     expect(result).toHaveProperty("text", expect.stringContaining("Origin: global"));
     expect(result).toHaveProperty("text", expect.stringContaining("Allowed tools: read_file, grep_search\nDisallowed tools: write_file"));
     expect(result).toHaveProperty("text", expect.stringContaining(`Path: ${join(dir, "SKILL.md")}`));
   });
 
-  it("shows an explicitly disabled project skill", async () => {
+  it("shows disabled status for an explicitly disabled global skill", async () => {
+    const dir = join(agavDir, "skills", "disabled-global");
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, "SKILL.md"), "---\nname: disabled-global\ndescription: A disabled global helper\n---\nHelp.\n");
+    await setSkillEnabled("disabled-global", false);
+
+    const result = await skillsCommand.execute("info disabled-global", context);
+    expect(result).toHaveProperty("text", expect.stringContaining("Status: disabled"));
+    expect(result).toHaveProperty("text", expect.stringContaining("Origin: global"));
+  });
+
+  it("shows enabled and disabled status for a project skill", async () => {
     const dir = join(projectDir, ".agav", "skills", "project-helper");
     await mkdir(dir, { recursive: true });
     await writeFile(join(dir, "SKILL.md"), "---\nname: project-helper\ndescription: A project helper\n---\nExplain the project.\n");
+
+    const enabledResult = await skillsCommand.execute("info project-helper", context);
+    expect(enabledResult).toHaveProperty("text", expect.stringContaining("Status: enabled"));
+    expect(enabledResult).toHaveProperty("text", expect.stringContaining("Origin: project"));
+
     await setSkillEnabled("project-helper", false);
     expect((await loadSkills()).some((skill) => skill.slug === "project-helper")).toBe(false);
 
     const result = await skillsCommand.execute("info project-helper", context);
     expect(result).toMatchObject({ type: "message", text: expect.stringContaining("Name: project-helper") });
+    expect(result).toHaveProperty("text", expect.stringContaining("Status: disabled"));
     expect(result).toHaveProperty("text", expect.stringContaining("Origin: project"));
   });
 

@@ -26,7 +26,7 @@ export const openCommand: SlashCommand = {
       return { type: "message", text: `Attachments:\n${lines.join("\n")}\n\nUse /open <n> to open or preview one.` };
     }
 
-    const id = Number(trimmed);
+    const id = Number(/^#[1-9]\d*$/.test(trimmed) ? trimmed.slice(1) : trimmed);
     if (!Number.isInteger(id)) {
       return { type: "message", text: `"${trimmed}" is not a valid attachment number. Use /open to list them.` };
     }

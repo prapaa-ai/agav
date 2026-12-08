@@ -64,6 +64,30 @@ describe("tools/web_search", () => {
     },
   );
 
+  it.each([
+    ["absent", {}],
+    ["empty", { query: "" }],
+    ["whitespace-only", { query: " \t\n " }],
+    ["a number", { query: 42 }],
+    ["null", { query: null }],
+  ])("returns a validation error before fetching when the query is %s", async (_label, input) => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(""));
+    vi.stubGlobal("fetch", fetchMock);
+    const result = await webSearchTool.execute(input as Record<string, unknown>);
+    expect(result).toEqual({ output: "A non-empty search query is required.", isError: true });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("sends a nonblank query unchanged", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(""));
+    vi.stubGlobal("fetch", fetchMock);
+    await webSearchTool.execute({ query: "  agav cli " });
+    expect(fetchMock).toHaveBeenCalledWith(
+      `https://html.duckduckgo.com/html/?q=${encodeURIComponent("  agav cli ")}`,
+      expect.anything(),
+    );
+  });
+
   it("returns parsed results for a normal response", async () => {
     const html =
       '<a class="result__a" href="https://duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2F&rut=x">Example <b>Site</b></a>' +
@@ -74,5 +98,51 @@ describe("tools/web_search", () => {
       output: "1. Example Site\n   https://example.com/\n   An & example",
       isError: false,
     });
+  });
+
+  it("keeps each snippet with its own result when one has no snippet", async () => {
+    const row = (n: number, snippet?: string) =>
+      `<div class="result"><a class="result__a" href="https://duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2F${n}%3Fa%3D1&rut=x">Item ${n}</a>` +
+      (snippet ? `<a class="result__snippet" href="#">${snippet}</a>` : "") +
+      "</div>";
+    const html = row(1, "First") + row(2) + row(3, "Third") + row(4, "Fourth");
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(html)));
+
+    await expect(search()).resolves.toEqual({
+      output: [
+        "1. Item 1\n   https://example.com/1?a=1\n   First",
+        "2. Item 2\n   https://example.com/2?a=1\n   ",
+        "3. Item 3\n   https://example.com/3?a=1\n   Third",
+        "4. Item 4\n   https://example.com/4?a=1\n   Fourth",
+      ].join("\n\n"),
+      isError: false,
+    });
+
+    const capped = await webSearchTool.execute({ query: "agav", max_results: 3 });
+    expect(capped.output).toBe(
+      "1. Item 1\n   https://example.com/1?a=1\n   First\n\n" +
+        "2. Item 2\n   https://example.com/2?a=1\n   \n\n" +
+        "3. Item 3\n   https://example.com/3?a=1\n   Third",
+    );
+  });
+
+  it("skips a result whose redirect cannot be decoded and keeps the rest", async () => {
+    const row = (n: number, target = `https%3A%2F%2Fexample.com%2F${n}`) =>
+      `<a class="result__a" href="https://duckduckgo.com/l/?uddg=${target}&rut=x">Item ${n}</a>` +
+      `<a class="result__snippet" href="#">Snippet ${n}</a>`;
+    const html = row(1) + row(2, "https%3A%2F%2Fexample.com%2F%E0%A4%A") + row(3) + row(4);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(html)));
+
+    await expect(webSearchTool.execute({ query: "agav", max_results: 2 })).resolves.toEqual({
+      output: "1. Item 1\n   https://example.com/1\n   Snippet 1\n\n2. Item 3\n   https://example.com/3\n   Snippet 3",
+      isError: false,
+    });
+  });
+
+  it("reports no results when every redirect is undecodable", async () => {
+    const html = '<a class="result__a" href="https://duckduckgo.com/l/?uddg=%ZZ&rut=x">Broken</a>';
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(html)));
+
+    await expect(search()).resolves.toEqual({ output: "No results found.", isError: false });
   });
 });

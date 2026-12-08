@@ -161,7 +161,8 @@ export function assertRunId(id: string): void {
 }
 export function definitionHash(def: WorkflowDefinition): string { return createHash("sha256").update(JSON.stringify(def)).digest("hex"); }
 const NODE_STATUSES = new Set<string>(["pending", "running", "waiting_approval", "passed", "failed", "cancelled", "timed_out", "skipped"]);
-const RUN_STATUSES = new Set<string>(["pending", "queued", "running", "passed", "failed", "timed_out", "waiting_approval", "cancelling", "cancelled", "interrupted"]);
+export const RUN_STATUS_VALUES: readonly RunStatus[] = ["pending", "queued", "running", "passed", "failed", "timed_out", "waiting_approval", "cancelling", "cancelled", "interrupted"];
+const RUN_STATUSES = new Set<string>(RUN_STATUS_VALUES);
 async function syncDir(path: string): Promise<void> {
   const dir = await fs.open(path, "r").catch(() => undefined);
   try { await dir?.sync().catch(() => {}); } finally { await dir?.close(); }

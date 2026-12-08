@@ -166,6 +166,33 @@ describe("shared resource manager", () => {
     } finally { ui.instance.unmount(); }
   });
 
+  it("jumps to the first and last filtered resources with Home and End", async () => {
+    const ui = await mount();
+    try {
+      await ui.key("\x1b[F");
+      expect(ui.frame()).toContain("→ Item 11");
+      expect(ui.output()).toContain("Page 2/2");
+      await ui.key("\x1b[H");
+      expect(ui.frame()).toContain("→ Item 0");
+      expect(ui.output()).toContain("Page 1/2");
+      await ui.key("s");
+      await ui.key("Item 1");
+      await ui.key("\r");
+      await ui.key("\x1b[F");
+      expect(ui.frame()).toContain("→ Item 11");
+      await ui.key("\x1b[H");
+      expect(ui.frame()).toContain("→ Item 1 [enabled]");
+      await ui.key("\x1b");
+      await ui.key("s");
+      await ui.key("zzz");
+      await ui.key("\r");
+      expect(ui.frame()).toContain("No resources found.");
+      await ui.key("\x1b[F");
+      await ui.key("\x1b[H");
+      expect(ui.frame()).toContain("No resources found.");
+    } finally { ui.instance.unmount(); }
+  });
+
   it("appends bracketed paste to search, resets the page, and clears before exiting", async () => {
     const ui = await mount();
     try {
@@ -265,6 +292,32 @@ describe("shared resource manager", () => {
       await ui.key("y");
       expect(ui.adapter.remove).toHaveBeenCalledWith("0");
       expect(ui.output()).toContain("Deleted.");
+    } finally { ui.instance.unmount(); }
+  });
+
+  it("returns to the originating view when deletion is cancelled", async () => {
+    const entry = { id: "long", title: "Long", description: "desc", detail: ["DETAIL HEADER", ...Array.from({ length: 40 }, (_, i) => `Detail row ${i}`), "DETAIL END"].join("\n"), removable: true };
+    const ui = await mount({ list: vi.fn(async () => [entry]), get: vi.fn(async () => entry) });
+    try {
+      await ui.key("s");
+      await ui.key("Long");
+      await ui.key("\r");
+      await ui.key("d");
+      await ui.key("n");
+      expect(ui.frame()).toContain("Test resources · List");
+      expect(ui.frame()).toContain('matching "Long"');
+      expect(ui.frame()).toContain("→ Long");
+
+      await ui.key("\r");
+      await ui.key("\x1b[B");
+      expect(ui.frame()).not.toContain("DETAIL HEADER");
+      for (const cancel of ["n", "\x1b"]) {
+        await ui.key("d");
+        await ui.key(cancel);
+        expect(ui.frame()).toContain("Test resources · Inspect");
+        expect(ui.frame()).not.toContain("DETAIL HEADER");
+        expect(ui.adapter.remove).not.toHaveBeenCalled();
+      }
     } finally { ui.instance.unmount(); }
   });
 
@@ -410,6 +463,53 @@ describe("shared resource manager", () => {
       const calls = list.mock.calls.length;
       await new Promise((r) => setTimeout(r, 150));
       expect(list.mock.calls.length).toBe(calls);
+    } finally { ui.instance.unmount(); }
+  });
+
+  it("cuts wide descriptions at the row's display width and keeps the selected item in view", async () => {
+    const items = Array.from({ length: 12 }, (_, i) => ({ id: String(i), title: `Item ${i}`, description: "界".repeat(100), detail: "界".repeat(100) }));
+    const ui = await mount({ list: vi.fn(async () => items), get: vi.fn(async (id: string) => items.find((i) => i.id === id)) });
+    try {
+      await ui.resize(80);
+      for (let i = 0; i < 5; i++) await ui.key("\x1b[B");
+      const rows = ui.frame().split("\n");
+      expect(rows.filter((row) => row.includes("界"))).toEqual(Array.from({ length: 6 }, () => "  " + "界".repeat(37)));
+      expect(rows).toContain("→ Item 5");
+      expect(ui.frame()).toContain("Page 1/2");
+      await ui.key("\r");
+      expect(ui.frame()).toContain("Test resources · Inspect");
+      expect(ui.frame().replace(/\s/g, "")).toContain("界".repeat(100));
+    } finally { ui.instance.unmount(); }
+  });
+
+  it.each([
+    ["ZWJ emoji", "👨‍👩‍👧‍👦", 2],
+    ["flag emoji", "🇯🇵", 2],
+    ["skin-tone emoji", "👍🏽", 2],
+    ["combining marks", "e\u0301", 1],
+  ])("never cuts a description inside %s", async (_name, cluster, cells) => {
+    const entry = { id: "a", title: "Item a", description: cluster.repeat(120), detail: "detail" };
+    const ui = await mount({ list: vi.fn(async () => [entry]), get: vi.fn(async () => entry) });
+    try {
+      await ui.resize(81);
+      const row = ui.frame().split("\n").find((line) => line.includes(cluster));
+      expect(row).toBe("  " + cluster.repeat(Math.floor(75 / cells)));
+    } finally { ui.instance.unmount(); }
+  });
+
+  it("keeps short wide descriptions and the ASCII cut unchanged", async () => {
+    const items = [
+      { id: "a", title: "Item a", description: "短い説明 👍", detail: "detail" },
+      { id: "b", title: "Item b", description: "x".repeat(200), detail: "detail" },
+      { id: "c", title: "Item c", description: "界".repeat(37), detail: "detail" },
+    ];
+    const ui = await mount({ list: vi.fn(async () => items), get: vi.fn(async (id: string) => items.find((i) => i.id === id)) });
+    try {
+      await ui.resize(80);
+      const rows = ui.frame().split("\n");
+      expect(rows).toContain("  短い説明 👍");
+      expect(rows).toContain("  " + "x".repeat(74));
+      expect(rows).toContain("  " + "界".repeat(37));
     } finally { ui.instance.unmount(); }
   });
 

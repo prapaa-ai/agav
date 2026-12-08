@@ -60,6 +60,7 @@ export async function writeAgavTrajectory(path: string, data: AgavTrajectoryInpu
     usage: data.usage,
     messages: data.messages.map((m) => ({
       role: m.role,
+      ...(m.reasoning ? { reasoning: m.reasoning } : {}),
       ...(m.sourceText ? { sourceText: m.sourceText } : {}),
       ...(m.displayText ? { displayText: m.displayText } : {}),
       content: m.content.map(sanitizeBlock),

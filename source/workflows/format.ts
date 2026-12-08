@@ -86,7 +86,7 @@ export function formatRunTree(run: WorkflowRun): string {
     const error = cp.error ? ` — ${truncate(cp.error)}` : "";
     if (node.type !== "loop") {
       lines.push(`${indent}${statusGlyph(cp.status)} ${cp.id}: ${cp.status}${attempt}${meta ? ` (${meta})` : ""}${error}`);
-      if (cp.status === "passed" && cp.output !== undefined && node.type !== "approval") lines.push(`${indent}    → ${truncateOutput(cp.output)}`);
+      if (cp.status === "passed" && cp.output !== undefined && node.type !== "approval") lines.push(`${indent}    → ${cp.job?.outputTruncated ? "(stdout tail only) " : ""}${truncateOutput(cp.output)}`);
       continue;
     }
     const iterations = (cp as LoopNodeCheckpoint).iterations ?? [];

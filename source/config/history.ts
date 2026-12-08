@@ -1,13 +1,19 @@
 import { readFile, readdir, unlink, rm } from "node:fs/promises";
 import { join } from "node:path";
 import crypto from "node:crypto";
-import type { Message } from "../providers/types.js";
+import { isDeepStrictEqual } from "node:util";
+import type { SessionExportContext } from "../agent/conversation.js";
+import { checkpointTranscript, deleteTranscript, type TranscriptCheckpoint } from "./session-transcript.js";
+import type { Message, ToolSchema } from "../providers/types.js";
 import { SessionRuntimeStore, assertSessionRuntimeId, type SessionRuntimeRecord, type SessionRuntimeStatus } from "../sessions/store.js";
 import type { PermissionMode } from "./config.js";
 import { getAgavDir } from "./config.js";
 import { isInternalUserMessage } from "../agent/internal-prompts.js";
 import { ensureDir } from "../utils/fs.js";
 import { writeAtomic } from "../background-jobs/storage/atomic-file.js";
+import { includesRecordedUsage, type UsageAttribution } from "../utils/usage-attribution.js";
+import { submissionCarriesApiKey } from "../account/credential-input.js";
+import { attachmentTileScanner } from "../utils/attachments.js";
 
 export interface SessionTokenUsage {
   inputTokens: number;
@@ -16,7 +22,7 @@ export interface SessionTokenUsage {
   cacheWriteTokens: number;
 }
 
-export interface SessionRecord {
+export interface SessionRecord extends SessionExportContext, TranscriptCheckpoint {
   id: string;
   createdAt: string;
   model: string;
@@ -28,6 +34,8 @@ export interface SessionRecord {
   branchMarkers?: true;
   messages: Message[];
   tokenUsage?: SessionTokenUsage;
+  /** `/usage` estimates paired with `tokenUsage`; numbers only, never prompt or tool-result text. */
+  usageAttribution?: UsageAttribution;
   compacted?: boolean;
   runtime?: { generation: string; status: SessionRuntimeStatus; pendingCount: number; cwd: string };
   /**
@@ -50,6 +58,25 @@ export interface SessionRecord {
    * field existed; resume treats that as "use the config default".
    */
   permissionMode?: PermissionMode;
+  /** Effective system prompt used during this session (for SFT/distillation export). */
+  systemPrompt?: string;
+  /** Effective tool schemas sent to the model during this session (for SFT/distillation export). */
+  tools?: ToolSchema[];
+  /** Unsent composer text saved on exit, detach, or session switch; never holds API keys. */
+  draft?: string;
+}
+
+/**
+ * Return a persistable composer draft, or `undefined` if empty or carrying an API key.
+ * Attachment tile placeholders (e.g. `<<Pasted #1 · ...>>`) are stripped because
+ * attachments themselves are not persisted across sessions.
+ */
+export function sanitizeDraft(draft: string | null | undefined): string | undefined {
+  if (!draft) return undefined;
+  if (submissionCarriesApiKey(draft)) return undefined;
+  const cleaned = draft.replace(attachmentTileScanner(), "");
+  if (!cleaned.trim()) return undefined;
+  return cleaned;
 }
 
 /** Resolve the directory where serialized chat sessions are stored on disk. */
@@ -89,6 +116,27 @@ function supportsRuntime(id: string): boolean {
   try { assertSessionRuntimeId(id); return true; } catch { return false; }
 }
 
+/** Reject malformed history without changing the saved file. */
+function isSessionRecord(value: unknown): value is SessionRecord {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  if (typeof record.id !== "string" || !record.id || typeof record.title !== "string" ||
+      typeof record.model !== "string" || typeof record.provider !== "string" || !Array.isArray(record.messages)) return false;
+  if (["name", "parentId", "createdAt", "updatedAt", "cwd", "draft"].some(key =>
+    record[key] !== undefined && typeof record[key] !== "string")) return false;
+  return record.messages.every((message: unknown) => {
+    if (!message || typeof message !== "object" || Array.isArray(message)) return false;
+    const item = message as Record<string, unknown>;
+    return typeof item.role === "string" && Array.isArray(item.content) && item.content.every((block: unknown) => {
+      if (!block || typeof block !== "object" || Array.isArray(block)) return false;
+      const content = block as Record<string, unknown>;
+      return typeof content.type === "string" &&
+        (content.text === undefined || typeof content.text === "string") &&
+        (content.toolResult === undefined || typeof content.toolResult === "string");
+    });
+  });
+}
+
 const terminal = (status: SessionRuntimeStatus) => ["completed", "failed", "interrupted", "cancelled"].includes(status);
 
 /** Serialize history mutation with runtime creation, checkpoints, rename and deletion. */
@@ -110,6 +158,9 @@ export async function saveSession(
   parentId?: string,
   permissionMode?: PermissionMode,
   branchMarkers?: true,
+  usageAttribution?: UsageAttribution,
+  exportContext?: SessionExportContext,
+  draft?: string | null,
 ): Promise<string> {
   const id = existingId ?? generateId();
   return withRuntimeLock(id, async store => {
@@ -122,6 +173,20 @@ export async function saveSession(
     const recordedBranchMarkers = branchMarkers ?? existing?.branchMarkers;
     // An explicit mode wins; otherwise the runtime is authoritative, then saved history.
     const effectivePermissionMode = permissionMode ?? runtime?.permissionMode ?? existing?.permissionMode;
+    const effectiveSystemPrompt = exportContext?.systemPrompt ?? runtime?.systemPrompt ?? existing?.systemPrompt;
+    const effectiveTools = exportContext?.tools ?? runtime?.tools ?? existing?.tools;
+    const effectiveDraft = draft === undefined ? sanitizeDraft(existing?.draft) : sanitizeDraft(draft);
+    let transcript = await checkpointTranscript(id, exportContext);
+    // A metadata-only save may omit the export view. Reuse the checkpoint
+    // only for the same retained messages; never pair it with a different tail.
+    const previous = runtime ?? existing;
+    if (exportContext?.transcriptComplete === undefined && exportContext?.transcriptTailStart === undefined && previous &&
+        (previous.transcriptComplete !== undefined || previous.transcriptTailStart !== undefined)) {
+      transcript = isDeepStrictEqual(messages, previous.messages)
+        ? { transcriptHead: previous.transcriptHead, transcriptTailStart: previous.transcriptTailStart,
+            transcriptComplete: previous.transcriptComplete }
+        : { ...transcript, transcriptComplete: false };
+    }
     const now = new Date().toISOString();
     const record: SessionRecord = {
       id, createdAt: existing?.createdAt ?? existing?.updatedAt ?? runtime?.createdAt ?? now, updatedAt: now, model, provider,
@@ -129,16 +194,22 @@ export async function saveSession(
       ...(sessionName ? { name: sessionName } : {}),
       ...(branchParentId ? { parentId: branchParentId } : {}),
       ...(recordedBranchMarkers ? { branchMarkers: recordedBranchMarkers } : {}),
-      messages, tokenUsage, compacted,
+      messages, tokenUsage, compacted, ...transcript,
+      ...(usageAttribution ? { usageAttribution } : {}),
       ...(effectivePermissionMode ? { permissionMode: effectivePermissionMode } : {}),
+      ...(effectiveSystemPrompt !== undefined ? { systemPrompt: effectiveSystemPrompt } : {}),
+      ...(effectiveTools !== undefined ? { tools: effectiveTools } : {}),
+      ...(effectiveDraft !== undefined ? { draft: effectiveDraft } : {}),
     };
     await writeAtomic(historyPath(id), JSON.stringify(record, null, 2));
     // Local continuations may update a terminal snapshot, never a live owner.
     if (runtime && terminal(runtime.status)) {
       await store!.update(id, runtime.generation, current => {
+        Object.assign(current, transcript);
         current.messages = messages;
         current.compacted = compacted;
         current.tokenUsage = tokenUsage;
+        current.usageAttribution = usageAttribution;
         current.model = model;
         if (["anthropic", "openai", "openrouter", "nvidia", "deepseek", "ollama", "gemini", "vertex-ai"].includes(provider)) {
           current.provider = provider as typeof current.provider;
@@ -146,9 +217,26 @@ export async function saveSession(
         current.title = record.title;
         current.name = sessionName;
         if (effectivePermissionMode) current.permissionMode = effectivePermissionMode;
+        if (effectiveSystemPrompt !== undefined) current.systemPrompt = effectiveSystemPrompt;
+        if (effectiveTools !== undefined) current.tools = effectiveTools;
       });
     }
     return id;
+  });
+}
+
+/** Persist or clear only the unsent composer draft when a history record already exists. */
+export async function saveSessionDraft(id: string, draft: string | null | undefined): Promise<void> {
+  const sanitized = sanitizeDraft(draft);
+  await withRuntimeLock(id, async () => {
+    // Follow renameSession's pattern: the runtime remains authoritative for worker-owned
+    // sessions; only mirror the draft when a history record already exists.
+    const existing = await loadSession(id);
+    if (!existing) return;
+    if (existing.draft === sanitized) return;
+    const { draft: _prev, ...rest } = existing;
+    const updated: SessionRecord = sanitized !== undefined ? { ...rest, draft: sanitized } : rest;
+    await writeAtomic(historyPath(id), JSON.stringify(updated, null, 2));
   });
 }
 
@@ -163,6 +251,26 @@ export async function saveSessionPermissionMode(id: string, generation: string, 
     const { clampPermissionMode } = await import("./org-config.js");
     const updated = await store.update(id, generation, current => {
       current.permissionMode = clampPermissionMode(mode, current.permissionFloor);
+    });
+    await saveSessionRuntime(updated, store);
+  });
+}
+
+/**
+ * Record usage added locally (for example by `/compact` or a skill) after a
+ * worker finished, so resuming does not lose it. Fenced by generation; a live
+ * worker owns its totals, and a pair that does not include the recorded one is
+ * stale and ignored.
+ */
+export async function saveSessionUsage(id: string, generation: string, tokenUsage: SessionTokenUsage, usageAttribution?: UsageAttribution): Promise<void> {
+  const store = new SessionRuntimeStore();
+  await store.lock(id, async () => {
+    const runtime = await store.read(id);
+    if (!runtime || runtime.generation !== generation) throw new Error(`Missing or stale session runtime generation: ${id}`);
+    if (!terminal(runtime.status) || !includesRecordedUsage({ tokenUsage, usageAttribution }, runtime)) return;
+    const updated = await store.update(id, generation, current => {
+      current.tokenUsage = tokenUsage;
+      current.usageAttribution = usageAttribution;
     });
     await saveSessionRuntime(updated, store);
   });
@@ -185,8 +293,11 @@ export async function saveSessionRuntime(record: SessionRuntimeRecord, store = n
       id: record.id, createdAt: existing?.createdAt ?? existing?.updatedAt ?? record.createdAt, updatedAt: record.updatedAt, model: record.model, provider: record.provider,
       title: name ?? extractTitle(record.messages),
       ...(name ? { name } : {}),
+      transcriptHead: record.transcriptHead, transcriptTailStart: record.transcriptTailStart, transcriptComplete: record.transcriptComplete,
       messages: record.messages, compacted: record.compacted, tokenUsage: record.tokenUsage,
+      usageAttribution: record.usageAttribution,
       permissionMode: current.permissionMode,
+      systemPrompt: record.systemPrompt, tools: record.tools,
     };
     await writeAtomic(historyPath(record.id), JSON.stringify(saved, null, 2));
     return record.id;
@@ -204,7 +315,8 @@ export async function listSessions(): Promise<SessionRecord[]> {
       jsonFiles.map(async (file) => {
         try {
           const raw = await readFile(join(dir, file), "utf-8");
-          return JSON.parse(raw) as SessionRecord;
+          const parsed: unknown = JSON.parse(raw);
+          return isSessionRecord(parsed) ? parsed : null;
         } catch {
           return null;
         }
@@ -230,6 +342,7 @@ export async function deleteSession(id: string): Promise<boolean> {
     try { await unlink(historyPath(id)); removedHistory = true; }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
     if (runtime) await rm(store!.directory(id), { recursive: true, force: true });
+    await deleteTranscript(id);
     return removedHistory || runtime !== undefined;
   });
 }
@@ -250,6 +363,7 @@ export async function renameSession(id: string, name: string): Promise<SessionRe
       const pendingCount = (await listPendingApprovals(store!, id)).length;
       return { ...saved, id, createdAt: saved?.createdAt ?? saved?.updatedAt ?? updated.createdAt, model: updated.model, provider: updated.provider,
         title: trimmedName, name: trimmedName, messages: updated.messages, compacted: updated.compacted, tokenUsage: updated.tokenUsage ?? saved?.tokenUsage,
+        usageAttribution: updated.tokenUsage ? updated.usageAttribution : saved?.usageAttribution,
         updatedAt: updated.updatedAt, cwd: updated.cwd,
         runtime: { generation: updated.generation, status: updated.status, pendingCount, cwd: updated.cwd } };
     }
@@ -265,7 +379,8 @@ export async function loadSession(id: string): Promise<SessionRecord | null> {
   try {
     const filePath = historyPath(id);
     const raw = await readFile(filePath, "utf-8");
-    return JSON.parse(raw) as SessionRecord;
+    const parsed: unknown = JSON.parse(raw);
+    return isSessionRecord(parsed) ? parsed : null;
   } catch {
     return null;
   }

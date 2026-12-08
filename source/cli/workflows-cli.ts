@@ -4,7 +4,7 @@ import { cancelRun, decideRunDecision, decisionSummary, resolveDecisionTarget } 
 import { listPendingDecisions } from "../workflows/decisions.js";
 import { loadDefinition, WORKFLOW_TOOLS } from "../workflows/definition.js";
 import { resolveWorkflow } from "../workflows/discovery.js";
-import { WorkflowStore, type WorkflowRun } from "../workflows/store.js";
+import { RUN_STATUS_VALUES, WorkflowStore, type RunStatus, type WorkflowRun } from "../workflows/store.js";
 import type { JobCoordinatorLike } from "../workflows/job-node.js";
 import { launchRun, type RunnerCoordinator } from "../workflows/launch.js";
 import { consentEnvNames, promptWorkflowConsent } from "../workflows/consent-prompt.js";
@@ -21,11 +21,12 @@ import { getSharedCoordinator } from "../background-jobs-integration.js";
 const USAGE = `Usage
   agav workflows validate <name|file>
   agav workflows run <name|file> [--input '{"key":"value"}'] [--wait] [--json]
-  agav workflows list [--json]
+  agav workflows list [--status <state>] [--json]
   agav workflows status <run-id> [--json]
 
 <run-id> is the full UUID or any unique prefix of at least 4 characters (list shows 8).
 --json prints the machine-readable form (status: full checkpoint; list/inbox: arrays).
+list --status shows only runs in one state: ${RUN_STATUS_VALUES.join(", ")}.
 For run --json, stdout contains one launch result; consent and --wait progress use stderr.
 Consent still requires interactive stdin and stderr and explicit approval.
   agav workflows inbox [<run-id>] [--json]
@@ -42,6 +43,11 @@ Enable both backgroundJobsEnabled and workflowsEnabled in ~/.agav/config.json. A
 do not grant tool permissions.
 `;
 const COMMANDS = ["validate", "run", "list", "status", "inbox", "approve", "deny", "resume", "cancel"];
+export function isWorkflowHelp(argv: string[]): boolean {
+  const [command, next] = argv;
+  return !command || ["help", "--help", "-h"].includes(command)
+    || (COMMANDS.includes(command) && (next === "--help" || next === "-h"));
+}
 type Coordinator = RunnerCoordinator & JobCoordinatorLike;
 
 export interface WorkflowCliOptions {
@@ -71,8 +77,8 @@ function parseRunArgs(rest: string[]): { inputs: Record<string, unknown>; wait: 
 }
 
 export async function runWorkflowsCli(argv: string[], options: WorkflowCliOptions = {}): Promise<number> {
-  const [command, ...args] = argv;
-  if (!command || ["help", "--help", "-h"].includes(command)) { process.stdout.write(USAGE); return 0; }
+  const [command, ...allArgs] = argv;
+  if (isWorkflowHelp(argv)) { process.stdout.write(USAGE); return 0; }
   const out = options.stdout ?? process.stdout;
   const err = options.stderr ?? process.stderr;
   const write = (text: string): void => { out.write(text); };
@@ -81,6 +87,19 @@ export async function runWorkflowsCli(argv: string[], options: WorkflowCliOption
     const config = options.config ?? await loadConfig();
     if (config.backgroundJobsEnabled !== true || config.workflowsEnabled !== true) throw new Error("Workflows require backgroundJobsEnabled=true AND workflowsEnabled=true.");
     if (!COMMANDS.includes(command)) throw new Error(`Unsupported workflow command: ${command}`);
+    // `list` takes --status <state> (or --status=<state>) to show only the runs in that state.
+    let statusFilter: RunStatus | undefined;
+    const args: string[] = [];
+    for (let i = 0; i < allArgs.length; i++) {
+      const arg = allArgs[i]!;
+      if (command !== "list" || (arg !== "--status" && !arg.startsWith("--status="))) { args.push(arg); continue; }
+      const value = arg === "--status" ? allArgs[++i] : arg.slice("--status=".length);
+      if (statusFilter !== undefined) throw new Error("--status can be given only once.");
+      if (!value || !(RUN_STATUS_VALUES as readonly string[]).includes(value)) {
+        throw new Error(`--status requires one of: ${RUN_STATUS_VALUES.join(", ")}.`);
+      }
+      statusFilter = value as RunStatus;
+    }
     const json = args.includes("--json") && ["list", "status", "run", "inbox"].includes(command);
     const [operand, ...rest] = command === "run" ? args : args.filter(arg => !(json && arg === "--json"));
     let target = operand;
@@ -106,7 +125,9 @@ export async function runWorkflowsCli(argv: string[], options: WorkflowCliOption
         write((json ? JSON.stringify(run, null, 2) : formatRunTree(run)) + "\n");
         return 0;
       }
-      const runs = await listRuns(store, registry);
+      const allRuns = await listRuns(store, registry);
+      const runs = statusFilter === undefined ? allRuns : allRuns.filter(run => run.status === statusFilter);
+      if (statusFilter !== undefined && runs.length === 0 && !json) { write(`No workflow runs with status ${statusFilter}.\n`); return 0; }
       write(json ? JSON.stringify(runs.map(({ id, status, createdAt, updatedAt, definition }) => ({ id, status, workflow: definition.name, createdAt, updatedAt })), null, 2) + "\n" : runs.length ? runs.map(run => formatRunSummary(run)).join("\n") + "\n" : "No workflow runs.\n");
       return 0;
     }

@@ -4,6 +4,7 @@ import type { SlashCommand, CommandResult, CommandContext } from "./types.js"
 import { type AgavConfig } from "../config/config.js";
 import { providerSetupHints, orgPolicyError } from "../config/startup.js";
 import { fetchVertexAIModels } from "../providers/vertex-ai.js";
+import { contextWindowSwitchWarning } from "./context-usage.js";
 import { parseMouseEvent, type ParsedMouse } from "../ink/parse-mouse.js";
 import { extendSelection, getSelectedText, type SelectionRange } from "../ink/selection.js";
 import { writeClipboard, type ClipboardResult } from "../ink/termio/clipboard.js";
@@ -17,22 +18,38 @@ export interface FetchedModel {
 }
 
 async function fetchAnthropicModels(apiKey: string): Promise<FetchedModel[]> {
+  const models = new Map<string, FetchedModel>();
   try {
-    const res = await fetch("https://api.anthropic.com/v1/models", {
-      headers: {
-        "x-api-key": apiKey,
-        "anthropic-version": "2023-06-01",
-      },
-      signal: AbortSignal.timeout(5000),
-    });
-    if (!res.ok) return [];
-    const data = (await res.json()) as { data?: { id: string; max_input_tokens?: number }[] };
-    return (data.data ?? [])
-      .map((m) => ({ id: m.id, provider: "anthropic", contextWindow: m.max_input_tokens ?? undefined }))
-      .sort((a, b) => a.id.localeCompare(b.id));
+    // One deadline for the whole listing, not one per page.
+    const signal = AbortSignal.timeout(5000);
+    const cursors = new Set<string>();
+    let url = "https://api.anthropic.com/v1/models";
+    while (true) {
+      const res = await fetch(url, {
+        headers: {
+          "x-api-key": apiKey,
+          "anthropic-version": "2023-06-01",
+        },
+        signal,
+      });
+      if (!res.ok) break;
+      const data = (await res.json()) as {
+        data?: { id: string; max_input_tokens?: number }[];
+        has_more?: boolean;
+        last_id?: string | null;
+      };
+      for (const m of data.data ?? []) {
+        models.set(m.id, { id: m.id, provider: "anthropic", contextWindow: m.max_input_tokens ?? undefined });
+      }
+      const cursor = data.has_more ? data.last_id : undefined;
+      if (!cursor || cursors.has(cursor)) break;
+      cursors.add(cursor);
+      url = `https://api.anthropic.com/v1/models?after_id=${encodeURIComponent(cursor)}`;
+    }
   } catch {
-    return [];
+    // Keep whatever earlier pages returned.
   }
+  return [...models.values()].sort((a, b) => a.id.localeCompare(b.id));
 }
 
 /**
@@ -270,13 +287,19 @@ function pickModel(
   currentModel: string,
   currentProvider: string,
   title = "Select Model",
+  // Row to highlight first, when it differs from the active one: `/model <name>`
+  // starts on the requested model, which is not active until the user picks it.
+  initial: { id: string; provider: string } = { id: currentModel, provider: currentProvider },
 ): Promise<FetchedModel | null> {
   const stdin = process.stdin;
   const wasRaw = stdin.isRaw;
   stdin.setRawMode(true);
   stdin.resume();
 
-  let selected = Math.max(0, models.findIndex((m) => m.id === currentModel));
+  // Two providers can offer the same model ID, so the active row is the
+  // provider and model together; without that exact pair, start on the first row.
+  const isActive = (m: FetchedModel) => m.id === currentModel && m.provider === currentProvider;
+  let selected = Math.max(0, models.findIndex((m) => m.id === initial.id && m.provider === initial.provider));
   let filter = "";
   let visibleLines: string[] = [];
   let visibleStart = 0;
@@ -288,9 +311,17 @@ function pickModel(
   let copyNotice: ClipboardResult | "No model to copy" | undefined;
 
   function getFiltered(): FetchedModel[] {
-    if (!filter) return models;
     const lower = filter.toLowerCase();
-    return models.filter((m) => m.id.toLowerCase().includes(lower) || m.provider.toLowerCase().includes(lower));
+    const words = lower.split(/\s+/).filter(Boolean);
+    // Single-word (or whitespace-only) filters keep the original literal substring match.
+    if (words.length <= 1) {
+      return models.filter((m) => m.id.toLowerCase().includes(lower) || m.provider.toLowerCase().includes(lower));
+    }
+    return models.filter((m) => {
+      const id = m.id.toLowerCase();
+      const provider = m.provider.toLowerCase();
+      return words.every((word) => id.includes(word) || provider.includes(word));
+    });
   }
 
   function render(keepWindow = false) {
@@ -320,7 +351,7 @@ function pickModel(
     for (let i = scrollStart; i < scrollEnd; i++) {
       const m = filtered[i]!;
       const isSel = i === selected;
-      const active = m.id === currentModel ? " ◀" : "";
+      const active = isActive(m) ? " ◀" : "";
       const providerTag = m.provider !== currentProvider ? ` [${m.provider}]` : "";
       const contextTag = m.contextWindow ? ` (${formatContextWindow(m.contextWindow)} ctx)` : "";
 
@@ -513,13 +544,13 @@ function pickModel(
 
       anchor = undefined;
       selection = undefined;
-      if (key === "\x1b[A" || key === "k") {
+      if (key === "\x1b[A") {
         selected = Math.max(0, selected - 1);
         render();
         return;
       }
 
-      if (key === "\x1b[B" || key === "j") {
+      if (key === "\x1b[B") {
         selected = Math.min(filtered.length - 1, selected + 1);
         render();
         return;
@@ -534,11 +565,12 @@ function pickModel(
         return;
       }
 
-      if (key.length === 1 && key >= " " && key <= "~") {
-        filter += key;
+      // One read can carry several printable characters; escape sequences are never text.
+      const text = key.startsWith("\x1b") ? "" : key.replace(/[^ -~]/g, "");
+      if (text) {
+        filter += text;
         selected = 0;
         render();
-        return;
       }
     }
 
@@ -565,7 +597,9 @@ export const modelCommand: SlashCommand = {
         context.setPickerActive(true);
         const resumeTerminal = context.suspendTerminal();
         try {
-          match = await pickModel(matches, model, context.config.provider, `Select provider for ${model}`) ?? undefined;
+          // `◀` marks the configured pair; the highlight starts on the requested model.
+          match = await pickModel(matches, context.config.model, context.config.provider, `Select provider for ${model}`,
+            { id: model, provider: context.config.provider }) ?? undefined;
           selectedFromAmbiguousMatches = Boolean(match);
         } finally {
           resumeTerminal();
@@ -600,10 +634,13 @@ export const modelCommand: SlashCommand = {
       if (pairError) return { type: "message", text: `${pairError}${warningSuffix(warnings)}` };
       if (switchProvider) context.setProvider(nextProvider);
       context.setModel(selectedModel);
+      const contextWarning = warningSuffix([await contextWindowSwitchWarning(context, selectedModel, {
+        knownWindow: match?.contextWindow, providerChanged: Boolean(switchProvider),
+      })].filter(Boolean));
       if (switchProvider) {
-        return { type: "message", text: `Model changed to: ${selectedModel} (switched to ${match!.provider})` };
+        return { type: "message", text: `Model changed to: ${selectedModel} (switched to ${match!.provider})${contextWarning}` };
       }
-      return { type: "message", text: `Model changed to: ${selectedModel}` };
+      return { type: "message", text: `Model changed to: ${selectedModel}${contextWarning}` };
     }
 
     context.showStatus("Fetching available models...");
@@ -645,9 +682,13 @@ export const modelCommand: SlashCommand = {
     if (pairError) return { type: "message", text: `${pairError}${warningSuffix(warnings)}` };
     if (switchProvider) context.setProvider(nextProvider);
     context.setModel(picked.id);
+    const contextWarning = await contextWindowSwitchWarning(context, picked.id, {
+      knownWindow: picked.contextWindow, providerChanged: switchProvider,
+    });
+    const allWarnings = contextWarning ? [contextWarning, ...warnings] : warnings;
     if (switchProvider) {
-      return { type: "message", text: `Model changed to: ${picked.id} (switched to ${picked.provider})${warningSuffix(warnings)}` };
+      return { type: "message", text: `Model changed to: ${picked.id} (switched to ${picked.provider})${warningSuffix(allWarnings)}` };
     }
-    return { type: "message", text: `Model changed to: ${picked.id}${warningSuffix(warnings)}` };
+    return { type: "message", text: `Model changed to: ${picked.id}${warningSuffix(allWarnings)}` };
   },
 };
