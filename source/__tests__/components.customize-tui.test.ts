@@ -3,6 +3,7 @@ import { createElement as h } from "react";
 import { describe, expect, it } from "vitest";
 import Ink from "../ink/ink.js";
 import { CustomizeTUI } from "../components/customize-tui.js";
+import type { StatusBarSegments } from "../components/status-bar.js";
 import {
   defaultStatusBarLayout,
   type StatusBarLayout,
@@ -20,7 +21,7 @@ interface Harness {
   exited: StatusBarLayout[];
 }
 
-async function mount(initialLayout?: StatusBarLayout, size = { columns: 100, rows: 40 }): Promise<Harness> {
+async function mount(initialLayout?: StatusBarLayout, size = { columns: 100, rows: 40 }, preview: StatusBarSegments = {}): Promise<Harness> {
   const stdout = new EventEmitter() as NodeJS.WriteStream;
   Object.assign(stdout, {
     isTTY: true, ...size,
@@ -44,6 +45,7 @@ async function mount(initialLayout?: StatusBarLayout, size = { columns: 100, row
         sandbox: "sandbox: seatbelt",
         session: "session: abc12345",
         hint: "Press ? for help",
+        ...preview,
       },
       onChange: (layout) => changes.push(layout),
       onExit: (layout) => exited.push(layout),
@@ -201,8 +203,26 @@ describe("CustomizeTUI", () => {
     expect(h.frame()).not.toContain("Press ? for help");
   });
 
+  it("lists the permission mode segment, moves it and hides it", async () => {
+    const ui = await mount(undefined, undefined, { permission: "auto-accept" });
+    try {
+      await ui.key(ENTER);
+      const previewLine = () => ui.frame().split("\n").find((line) => line.includes("effort: high"))!;
+      expect(previewLine()).toContain("0 tokens · auto-accept · sandbox: seatbelt · session");
+      for (let i = 0; i < 6; i++) await ui.key(DOWN);
+      expect(ui.frame()).toContain("❯ [x] Permission mode");
+      await ui.key("]");
+      expect(previewLine()).toContain("0 tokens · sandbox: seatbelt · auto-accept · session");
+      await ui.key(" ");
+      expect(ui.frame()).toContain("❯ [ ] Permission mode");
+      expect(previewLine()).not.toContain("auto-accept");
+      expect(ui.changes.at(-1)!.map((item) => item.id).slice(6, 8)).toEqual(["sandbox", "permission"]);
+      expect(ui.changes.at(-1)!.find((item) => item.id === "permission")!.enabled).toBe(false);
+    } finally { ui.unmount(); }
+  });
+
   describe("in a short terminal", () => {
-    const LABELS = ["Model", "Reasoning effort", "Message count", "Token usage", "Turn duration", "Output speed", "Sandbox", "Session", "Workspace", "Tips"];
+    const LABELS = ["Model", "Reasoning effort", "Message count", "Token usage", "Turn duration", "Output speed", "Permission mode", "Sandbox", "Session", "Workspace", "Tips"];
     const SAVE_AND_BACK = "Enter Save & close · Esc Back";
     const shownLabels = (frame: string) => LABELS.filter((label) => frame.includes(`] ${label}  —`));
     const frameRows = (frame: string) => frame.replace(/\n+$/, "").split("\n");
@@ -214,13 +234,13 @@ describe("CustomizeTUI", () => {
         const rows = frameRows(ui.frame());
         expect(shownLabels(ui.frame())).toEqual(LABELS);
         expect(ui.frame()).not.toMatch(/[↑↓] \d+ more/);
-        // border, title, gap, 3 preview rows, gap, 10 items, gap, 2 control rows, border
-        expect(rows).toHaveLength(21);
+        // border, title, gap, 3 preview rows, gap, 11 items, gap, 2 control rows, border
+        expect(rows).toHaveLength(22);
         expect(rows[6]).toMatch(/^│ +│$/);
         expect(rows[7]).toContain("❯ [x] Model");
-        expect(rows[16]).toContain("[x] Tips");
-        expect(rows[17]).toMatch(/^│ +│$/);
-        expect(rows[20]).toMatch(/^╰─+╯$/);
+        expect(rows[17]).toContain("[x] Tips");
+        expect(rows[18]).toMatch(/^│ +│$/);
+        expect(rows[21]).toMatch(/^╰─+╯$/);
       } finally { ui.unmount(); }
     });
 
@@ -234,7 +254,7 @@ describe("CustomizeTUI", () => {
         expect(ui.frame()).toContain(SAVE_AND_BACK);
         expect(ui.frame()).toContain("Press ? for help");
         expect(shownLabels(ui.frame())).toEqual(LABELS.slice(0, 4));
-        expect(ui.frame()).toContain("↓ 6 more");
+        expect(ui.frame()).toContain("↓ 7 more");
         expect(ui.frame()).not.toMatch(/↑ \d+ more/);
       } finally { ui.unmount(); }
     });
@@ -247,12 +267,12 @@ describe("CustomizeTUI", () => {
         expect(ui.frame()).toContain("❯ [ ] Output speed");
         expect(shownLabels(ui.frame())).toEqual(LABELS.slice(2, 6));
         expect(ui.frame()).toContain("↑ 2 more");
-        expect(ui.frame()).toContain("↓ 4 more");
+        expect(ui.frame()).toContain("↓ 5 more");
 
-        for (let i = 0; i < 4; i++) await ui.key(DOWN);
+        for (let i = 0; i < 5; i++) await ui.key(DOWN);
         expect(ui.frame()).toContain("❯ [x] Tips");
-        expect(shownLabels(ui.frame())).toEqual(LABELS.slice(6));
-        expect(ui.frame()).toContain("↑ 6 more");
+        expect(shownLabels(ui.frame())).toEqual(LABELS.slice(7));
+        expect(ui.frame()).toContain("↑ 7 more");
         expect(ui.frame()).not.toMatch(/↓ \d+ more/);
         expect(ui.frame()).toContain(SAVE_AND_BACK);
 
@@ -273,7 +293,7 @@ describe("CustomizeTUI", () => {
       const ui = await mount(undefined, { columns: 100, rows: 16 });
       try {
         await ui.key(ENTER);
-        for (let i = 0; i < 9; i++) await ui.key(DOWN);
+        for (let i = 0; i < 10; i++) await ui.key(DOWN);
         await ui.mouse("Session");
         expect(ui.frame()).toContain("❯ [x] Session");
         await ui.mouse("Session", 64); // wheel up to Sandbox
@@ -319,7 +339,7 @@ describe("CustomizeTUI", () => {
       const ui = await mount();
       try {
         await ui.key(ENTER);
-        for (let i = 0; i < 9; i++) await ui.key(DOWN);
+        for (let i = 0; i < 10; i++) await ui.key(DOWN);
         await ui.resize(14);
         expect(frameRows(ui.frame()).length).toBeLessThanOrEqual(13);
         expect(ui.frame()).toContain("❯ [x] Tips");
@@ -334,7 +354,7 @@ describe("CustomizeTUI", () => {
         await ui.resize(40, 100);
         expect(shownLabels(ui.frame())).toEqual(LABELS);
         expect(ui.frame()).not.toMatch(/[↑↓] \d+ more/);
-        expect(frameRows(ui.frame())).toHaveLength(21);
+        expect(frameRows(ui.frame())).toHaveLength(22);
       } finally { ui.unmount(); }
     });
   });
