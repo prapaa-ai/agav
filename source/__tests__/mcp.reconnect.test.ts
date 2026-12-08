@@ -69,7 +69,7 @@ describe("/mcp reconnect", () => {
     let connected = false;
     const startServer = vi.spyOn(MCPManager.prototype, "startServer").mockImplementation(async name => {
       if (name === "local" && !connected) throw new Error("spawn fixture ENOENT");
-      if (name === "secret") throw new Error("spawn fixture --api-key sk-live-12345 ENOENT");
+      if (name === "secret") throw new Error("spawn fixture --api-key sk-abcdefgh12345 ENOENT");
       return name === "local" ? [{ name: "local__list", serverName: "local", description: "list", inputSchema: {} }] : [];
     });
     const authenticateServer = vi.spyOn(MCPManager.prototype, "authenticateServer");
@@ -82,7 +82,7 @@ describe("/mcp reconnect", () => {
     const stdin = new EventEmitter() as NodeJS.ReadStream;
     Object.assign(stdin, { isTTY: true, setRawMode: () => stdin, resume: () => stdin, pause: () => stdin, read: () => null });
     let agent!: ReturnType<typeof useAgent>;
-    const config = { model: "mock", mcpServers: { local: { command: "fixture" }, remote: { url: "https://mcp.example/mcp" }, secret: { command: "fixture", args: ["--api-key", "sk-live-12345"] }, description: "not a server" } } as unknown as AgavConfig;
+    const config = { model: "mock", mcpServers: { local: { command: "fixture" }, remote: { url: "https://mcp.example/mcp" }, secret: { command: "fixture", args: ["--api-key", "sk-abcdefgh12345"] }, description: "not a server" } } as unknown as AgavConfig;
     function App() { agent = useAgent(null, config); return null; }
     const instance = render(createElement(App), { stdout, stdin, patchConsole: false, exitOnCtrlC: false });
     try {
