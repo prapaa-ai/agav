@@ -1,6 +1,44 @@
 import type { SlashCommand, CommandResult } from "./types.js"
 import { listSessions } from "../config/history.js"
+import { resolveUseColor } from "../utils/color.js"
 import { openResourceManager } from "./resource-manager.js"
+
+const MIN_PREFIX_LENGTH = 8
+
+/** Return the shortest ID prefix (at least `minLength`) unique among `allIds`. */
+function uniqueIdPrefix(id: string, allIds: readonly string[], minLength = MIN_PREFIX_LENGTH): string {
+  const start = Math.min(minLength, id.length)
+  for (let len = start; len < id.length; len++) {
+    const prefix = id.slice(0, len)
+    if (!allIds.some((other) => other !== id && other.startsWith(prefix))) {
+      return prefix
+    }
+  }
+  return id
+}
+
+/** Highlight all case-insensitive occurrences of `query` in `text`. */
+function highlightSnippet(text: string, query: string, useColor: boolean): string {
+  const lowerText = text.toLowerCase()
+  const lowerQuery = query.toLowerCase()
+  if (!lowerQuery) return text
+
+  const open = useColor ? "\x1b[7m" : "["
+  const close = useColor ? "\x1b[27m" : "]"
+
+  let out = ""
+  let pos = 0
+  while (pos < text.length) {
+    const idx = lowerText.indexOf(lowerQuery, pos)
+    if (idx === -1) {
+      out += text.slice(pos)
+      break
+    }
+    out += text.slice(pos, idx) + open + text.slice(idx, idx + lowerQuery.length) + close
+    pos = idx + lowerQuery.length
+  }
+  return out
+}
 
 /** Search saved session history for a keyword match. */
 export const searchCommand: SlashCommand = {
@@ -29,6 +67,8 @@ export const searchCommand: SlashCommand = {
       metaMatch: string
     }> = []
 
+    const useColor = resolveUseColor(process.env, process.stderr.isTTY)
+
     for (const session of sessions) {
       let matchCount = 0
       const snippets: string[] = []
@@ -44,11 +84,11 @@ export const searchCommand: SlashCommand = {
             const idx = lower.indexOf(query)
             const start = Math.max(0, idx - 50)
             const end = Math.min(text.length, idx + query.length + 50)
-            const before = text.slice(start, idx).replace(/\n/g, " ")
-            const match = text.slice(idx, idx + query.length)
-            const after = text.slice(idx + query.length, end).replace(/\n/g, " ")
-            const snippet = (start > 0 ? "…" : "") + before + match + after + (end < text.length ? "…" : "")
-            snippets.push(snippet)
+            const rawSnippet =
+              (start > 0 ? "…" : "") +
+              text.slice(start, end).replace(/\n/g, " ") +
+              (end < text.length ? "…" : "")
+            snippets.push(highlightSnippet(rawSnippet, query, useColor))
           }
         }
       }
@@ -86,14 +126,17 @@ export const searchCommand: SlashCommand = {
       return { type: "message", text: `No sessions matching "${query}".` }
     }
 
+    const allIds = sessions.map((s) => s.id)
     const lines = matches.map((m, i) => {
+      const prefix = uniqueIdPrefix(m.id, allIds)
       const header = `  ${i + 1}. ${m.title}`
-      const facts = [`${m.id.slice(0, 8)} · ${m.msgs} msgs · ${m.date}`]
+      const facts = [`${m.msgs} msgs`, m.date]
       if (m.matchCount > 0) facts.push(`${m.matchCount} match${m.matchCount > 1 ? "es" : ""}`)
       if (m.metaMatch) facts.push(m.metaMatch)
       const meta = `     ${facts.join(" · ")}`
       const context = m.snippets.map((s) => `     ${s}`).join("\n")
-      return context ? `${header}\n${meta}\n${context}` : `${header}\n${meta}`
+      const resume = `     /resume ${prefix}`
+      return context ? `${header}\n${meta}\n${context}\n${resume}` : `${header}\n${meta}\n${resume}`
     })
 
     const summary = matches.length === 1
@@ -102,7 +145,8 @@ export const searchCommand: SlashCommand = {
 
     return {
       type: "message",
-      text: `${summary}\n\n${lines.join("\n\n")}\n\n  Tip: /resume to load a session`,
+      text: `${summary}\n\n${lines.join("\n\n")}`,
+      plainText: true,
     }
   },
 }
