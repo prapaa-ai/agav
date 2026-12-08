@@ -7,8 +7,8 @@ import type { LLMProvider, StreamEvent, StreamParams } from "../providers/types.
 
 // Each SDK stamps its own package version into x-stainless-package-version.
 // Keep these equal to the versions resolved in pnpm-lock.yaml.
-const openaiVersion = "7.63.0";
-const anthropicVersion = "1.13.0";
+const openaiVersion = "7.71.0";
+const anthropicVersion = "1.18.0";
 
 // Only the transport is replaced: the installed SDK request builders, SSE
 // decoders and (for messages.stream) MessageStream accumulator all run for real.
