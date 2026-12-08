@@ -190,6 +190,35 @@ describe("built-in test runner", () => {
     const result = await testRunnerTool.execute({ framework: "pytest" });
     expect(result.verification).toMatchObject({ status: "passed", passed: 2 });
   });
+  it("reports pytest's skipped count without counting skips as passes", async () => {
+    childOutput("..sss [100%]\n2 passed, 3 skipped in 0.04s\n");
+    const result = await testRunnerTool.execute({ framework: "pytest" });
+    expect(result.output).toContain("Passed: 2 | Failed: 0 | Skipped: 3");
+    expect(result.verification).toMatchObject({ status: "passed", passed: 2, failed: 0, errors: 0 });
+  });
+  it("reports the skipped count of a skipped-only pytest run, which stays inconclusive", async () => {
+    childOutput("ssss [100%]\n================ 4 skipped in 0.02s ================\n");
+    const result = await testRunnerTool.execute({ framework: "pytest" });
+    expect(result.output).toContain("Skipped: 4");
+    expect(result.verification).toMatchObject({ status: "inconclusive", passed: 0 });
+  });
+  it("leaves the skipped count out when pytest skipped nothing", async () => {
+    childOutput("2 passed in 0.1s");
+    const result = await testRunnerTool.execute({ framework: "pytest" });
+    expect(result.output).not.toContain("Skipped");
+  });
+  it("takes the skipped count only from pytest's final summary, not captured logs", async () => {
+    childOutput("..F [100%]\n---- Captured log call ----\nINFO run: 9 skipped in 0.5s\nFAILED test_x.py::test_a - assert 0\n1 failed, 2 passed in 0.2s\n", Object.assign(new Error("failed"), { code: 1 }));
+    const result = await testRunnerTool.execute({ framework: "pytest" });
+    expect(result.output).toContain("Passed: 2 | Failed: 1");
+    expect(result.output).not.toContain("Skipped:");
+  });
+  it("does not change how other frameworks report skips", async () => {
+    childOutput(" Tests  2 passed | 1 skipped (3)");
+    const result = await testRunnerTool.execute({ framework: "vitest" });
+    expect(result.output).not.toContain("Skipped:");
+    expect(result.verification).toMatchObject({ status: "passed", passed: 2 });
+  });
   it("does not interpret FAIL inside a passing test title as a failure", async () => {
     childOutput(" ✓ example.test.ts > returns FAIL for invalid input\n Tests  1 passed (1)\n");
     const result = await testRunnerTool.execute({ framework: "vitest" });

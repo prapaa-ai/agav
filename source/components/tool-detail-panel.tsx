@@ -1,7 +1,7 @@
 import React from "react";
 import { Box, Text } from "../ink/index.js";
-import { getToolLabel, getToolSummary } from "../utils/tool-labels.js";
-import type { DisplayMessage } from "./message-list.js";
+import { getMcpServerName, getToolLabel, getToolSummary } from "../utils/tool-labels.js";
+import { DiffView, TOOL_DETAIL_RECENT_COUNT, type DisplayMessage } from "./message-list.js";
 import { terminalRelativePaths, terminalToolValue, toolPathValues } from "../utils/display-path.js";
 
 interface Props {
@@ -28,7 +28,7 @@ function formatInput(toolName: string, input?: Record<string, unknown>): string 
 
 /** Shows recent tool outputs in a compact expandable detail panel. */
 export default function ToolDetailPanel({ tools, closeKey }: Props) {
-  const recent = tools.slice(-5);
+  const recent = tools.slice(-TOOL_DETAIL_RECENT_COUNT);
 
   return (
     <Box flexDirection="column" borderStyle="single" borderColor="gray" paddingX={1} marginBottom={1}>
@@ -40,6 +40,7 @@ export default function ToolDetailPanel({ tools, closeKey }: Props) {
       */}
       {recent.map((tool) => {
         const label = tool.toolDisplayName ?? (tool.toolName ? getToolLabel(tool.toolName) : "Tool");
+        const mcpServer = tool.toolName ? getMcpServerName(tool.toolName) : undefined;
         const inputSummary = tool.toolName ? formatInput(tool.toolName, tool.toolInput) : null;
         const lines = terminalRelativePaths(tool.content, toolPathValues(tool.toolInput)).split("\n");
         const maxPreview = 30;
@@ -50,15 +51,22 @@ export default function ToolDetailPanel({ tools, closeKey }: Props) {
           <Box key={tool.id} flexDirection="column" marginTop={1}>
             <Box>
               <Text bold color={tool.isError ? "red" : "yellow"}>{label}</Text>
+              {mcpServer ? <Text dimColor>{` (MCP: ${mcpServer})`}</Text> : null}
               {inputSummary && <Text dimColor> {inputSummary}</Text>}
             </Box>
-            {visible.map((line, i) => (
-              <Text key={i} color={tool.isError ? "red" : undefined} dimColor={!tool.isError}>
-                {line}
-              </Text>
-            ))}
-            {truncated && (
-              <Text dimColor>... {lines.length - maxPreview} more lines</Text>
+            {tool.diffLines && tool.diffLines.length > 0 ? (
+              <DiffView diffLines={tool.diffLines} maxLines={Infinity} />
+            ) : (
+              <>
+                {visible.map((line, i) => (
+                  <Text key={i} color={tool.isError ? "red" : undefined} dimColor={!tool.isError}>
+                    {line}
+                  </Text>
+                ))}
+                {truncated && (
+                  <Text dimColor>... {lines.length - maxPreview} more lines</Text>
+                )}
+              </>
             )}
           </Box>
         );

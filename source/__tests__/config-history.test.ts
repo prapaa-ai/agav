@@ -6,6 +6,7 @@ import * as config from "../config/config.js";
 import { deleteSession, listSessions, loadSession, renameSession, saveSession, saveSessionRuntime } from "../config/history.js";
 import { ConversationState } from "../agent/conversation.js";
 import { branchCommand } from "../commands/branch.js";
+import { historyCommand } from "../commands/history.js";
 import { exportCommand } from "../commands/export.js";
 import type { CommandContext } from "../commands/types.js";
 import { loadResumableSession } from "../sessions/history.js";
@@ -25,6 +26,36 @@ afterEach(async () => { vi.restoreAllMocks(); await rm(root, { recursive: true, 
 const create = () => store.create({ cwd: root, model: "worker-model", provider: "anthropic", permissionMode: "ask", sandboxRequired: false, messages, tokenUsage: tokens });
 
 describe("history persistence", () => {
+  it("skips invalid saved records while preserving healthy legacy history", async () => {
+    const dir = join(root, "history");
+    await mkdir(dir, { recursive: true });
+    const older = { id: "older", title: "Older", model: "model", provider: "openai", messages, createdAt: "2024-01-01" };
+    const newer = { id: "newer", title: "Newer", model: "model", provider: "openai", messages: [], updatedAt: "2025-01-01" };
+    const legacy = { id: "legacy", title: "Legacy", model: "model", provider: "openai", messages: [] };
+    const invalid: unknown[] = [null, [], 1, "record", {}, { ...older, id: 1 }, { ...older, title: null },
+      { ...older, model: 1 }, { ...older, provider: [] }, { ...older, messages: {} },
+      { ...older, messages: [null] }, { ...older, messages: [{ role: "user", content: [null] }] },
+      { ...older, name: 1 }];
+    const entries = [older, newer, legacy, ...invalid];
+    for (const [index, entry] of entries.entries()) {
+      await writeFile(join(dir, `${index}.json`), JSON.stringify(entry));
+    }
+    await writeFile(join(dir, "bad.json"), "not json");
+
+    const listed = await listSessions();
+    expect(listed.filter(s => s.id !== "legacy").map(s => s.id)).toEqual(["newer", "older"]);
+    expect(listed).toContainEqual(legacy);
+    for (let index = 3; index < entries.length; index++) {
+      expect(await loadSession(String(index))).toBeNull();
+      expect(await readFile(join(dir, `${index}.json`), "utf8")).toBe(JSON.stringify(entries[index]));
+    }
+    expect(await loadSession("bad")).toBeNull();
+    expect(await readFile(join(dir, "bad.json"), "utf8")).toBe("not json");
+    expect(await historyCommand.execute("list", {} as CommandContext)).toMatchObject({
+      text: expect.stringContaining("Newer"),
+    });
+  });
+
   it("marks messages in the saved and active fork without changing the parent", async () => {
     const conversation = new ConversationState();
     conversation.addUserMessage("Parent question");
@@ -52,6 +83,27 @@ describe("history persistence", () => {
     expect(conversation.getMessages()).toEqual((await loadSession(id))?.messages);
     expect(await loadSession(parentId)).toMatchObject({ messages: original });
     expect(original.every(message => message.inherited === undefined)).toBe(true);
+  });
+
+  it("keeps sibling branches grouped after their parent is deleted", async () => {
+    const parentId = await saveSession(messages, "model", "openai");
+    const first = await saveSession(messages, "model", "openai", undefined, tokens, false, "first", parentId, undefined, true);
+    const second = await saveSession(messages, "model", "openai", undefined, tokens, false, "second", parentId, undefined, true);
+    const unrelated = await saveSession(messages, "model", "openai", undefined, tokens, false, "unrelated", "other-missing", undefined, true);
+    expect(await deleteSession(parentId)).toBe(true);
+
+    const list = async (currentSessionId: string) =>
+      ((await branchCommand.execute("", { currentSessionId } as CommandContext)) as { text: string }).text;
+    const fromFirst = await list(first);
+    expect(fromFirst).toContain(`* ${first.slice(0, 8)}`);
+    expect(fromFirst).toContain(second.slice(0, 8));
+    expect(fromFirst).not.toContain(unrelated.slice(0, 8));
+    expect(await list(second)).toContain(first.slice(0, 8));
+    const fromUnrelated = await list(unrelated);
+    expect(fromUnrelated).not.toContain(first.slice(0, 8));
+    expect(fromUnrelated).not.toContain(second.slice(0, 8));
+    expect(await loadSession(parentId)).toBeNull();
+    expect(await loadSession(first)).toMatchObject({ parentId });
   });
 
   it("keeps branch markers through continued saves, worker checkpoints and resumed compaction", async () => {
@@ -424,4 +476,57 @@ it("persists signed prefix provenance through saved history and worker checkpoin
   expect(restored.getMessages().flatMap(m => m.content).every(b => b.type === "text")).toBe(true);
   expect(JSON.stringify(restored.getMessages())).toContain("completed action");
   expect(restored.getTranscript()).toEqual(original);
+});
+
+it("persists reasoning traces, systemPrompt, and tool schemas through saved history", async () => {
+  const tools = [{
+    name: "read_file",
+    description: "Read a file",
+    inputSchema: { type: "object", properties: { path: { type: "string" } } },
+  }];
+  const messages: Message[] = [
+    { role: "user", content: [{ type: "text", text: "inspect" }] },
+    { role: "assistant", reasoning: "Full reasoning trace", content: [{ type: "text", text: "done" }] },
+  ];
+  const id = await saveSession(
+    messages, "qwen3:32b", "ollama", undefined, undefined, false,
+    undefined, undefined, undefined, undefined, undefined,
+    { systemPrompt: "You are Agav.", tools },
+  );
+  const loaded = await loadSession(id);
+  expect(loaded?.systemPrompt).toBe("You are Agav.");
+  expect(loaded?.tools).toEqual(tools);
+  expect(loaded?.messages[1]?.reasoning).toBe("Full reasoning trace");
+
+  // Subsequent save without explicit exportContext preserves saved systemPrompt and tools.
+  await saveSession(messages, "qwen3:32b", "ollama", id, undefined, false, "Renamed");
+  const afterRename = await loadSession(id);
+  expect(afterRename?.systemPrompt).toBe("You are Agav.");
+  expect(afterRename?.tools).toEqual(tools);
+});
+
+it("marks the whole archived fork as inherited and resumes only retained provider context", async () => {
+  const conversation = new ConversationState(true);
+  for (let i = 0; i < 12; i++) {
+    conversation.addUserMessage(`original ${i}`);
+    conversation.addAssistantMessage([{ type: "text", text: `answer ${i}` }], `reason ${i}`);
+  }
+  const expected = conversation.getTranscript().map(message => ({ ...message, inherited: true }));
+  await conversation.compactIfNeeded(true);
+  const activateSession = vi.fn();
+  await branchCommand.execute("fork", { conversation, config: { model: "mock", provider: "anthropic" },
+    currentSessionId: "parent", activateSession, getDebugState: () => ({ tokenUsage: tokens }) } as unknown as CommandContext);
+  const id = activateSession.mock.calls[0]![0];
+  expect(conversation.getTranscript()).toEqual(expected);
+  expect(conversation.getMessages().length).toBeLessThan(expected.length);
+  const saved = (await loadResumableSession(id))!;
+  const restored = new ConversationState(true);
+  restored.setMessages(saved.messages, saved.compacted, saved);
+  expect(restored.getMessages()).toEqual(conversation.getMessages());
+  expect(restored.getTranscript()).toEqual(expected);
+  expect(restored.isTranscriptComplete).toBe(true);
+  expect(restored.getSystemPrompt()).toBeUndefined();
+  expect(restored.getTools()).toBeUndefined();
+  restored.addUserMessage("child only");
+  expect(restored.getTranscript().filter(message => !message.inherited)).toHaveLength(1);
 });

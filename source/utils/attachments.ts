@@ -1,8 +1,9 @@
 import { readFile, stat } from "node:fs/promises";
-import { resolve, extname } from "node:path";
+import { resolve, extname, basename } from "node:path";
+import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import type { ContentBlock } from "../providers/types.js";
-import { registerAttachment } from "./attachment-registry.js";
+import { registerAttachment, unregisterAttachment } from "./attachment-registry.js";
 
 export type AttachmentKind = "paste" | "image" | "file";
 
@@ -225,6 +226,99 @@ export function createFileAttachment(absPath: string, relPath: string): Attachme
   };
   registerAttachment(attachment);
   return attachment;
+}
+
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+
+/**
+ * Split a pasted string into shell-style words: single or double quotes group
+ * text, and a backslash escapes a following space, quote, or shell
+ * metacharacter. Any other backslash stays literal so Windows paths such as
+ * `C:\pics\a.png` survive intact. Returns null on an unterminated quote.
+ */
+function splitPastedWords(text: string): string[] | null {
+  const words: string[] = [];
+  let current = "";
+  let inWord = false;
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (quote) {
+      if (ch === quote) quote = null;
+      else current += ch;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      inWord = true;
+    } else if (ch === "\\" && i + 1 < text.length && /[\s'"\\()[\]&;$!#]/.test(text[i + 1]!)) {
+      current += text[++i]!;
+      inWord = true;
+    } else if (/\s/.test(ch)) {
+      if (inWord) words.push(current);
+      current = "";
+      inWord = false;
+    } else {
+      current += ch;
+      inWord = true;
+    }
+  }
+  if (quote) return null;
+  if (inWord) words.push(current);
+  return words;
+}
+
+/**
+ * If a paste consists only of one or more image file paths (quoted, with
+ * backslash-escaped spaces, or as `file://` URLs), return those paths.
+ * Returns null for any other paste. Existence is not checked here.
+ */
+export function parseDroppedImagePaths(text: string): string[] | null {
+  const words = splitPastedWords(text.trim());
+  if (!words || words.length === 0) return null;
+  const paths: string[] = [];
+  for (const word of words) {
+    let path = word;
+    if (/^file:/i.test(word)) {
+      try {
+        path = fileURLToPath(word);
+      } catch {
+        return null;
+      }
+    } else if (/^[a-z][a-z0-9+.-]+:/i.test(word)) {
+      // Other URL schemes (https:, etc.) are not local files.
+      return null;
+    }
+    if (!IMAGE_EXTS.has(extname(path).toLowerCase())) return null;
+    paths.push(path);
+  }
+  return paths;
+}
+
+export type DroppedImageResult =
+  | { status: "attached"; attachments: Attachment[] }
+  | { status: "text"; notice?: string };
+
+/**
+ * Turn every dropped image path into an attachment. If any path cannot be
+ * attached, nothing is kept and the caller should insert the original paste as
+ * text. A too-large image gets a notice; missing or unsupported files do not.
+ */
+export async function attachDroppedImages(paths: string[]): Promise<DroppedImageResult> {
+  const attachments: Attachment[] = [];
+  for (const path of paths) {
+    const attachment = await createImageAttachment(path);
+    if (!attachment) {
+      for (const made of attachments) unregisterAttachment(made.id);
+      const size = await stat(resolve(path)).then((info) => info.size, () => 0);
+      if (size > MAX_IMAGE_BYTES) {
+        return { status: "text", notice: `Image too large to attach (over 20 MB): ${basename(path)}` };
+      }
+      return { status: "text" };
+    }
+    attachments.push(attachment);
+  }
+  return { status: "attached", attachments };
 }
 
 const LARGE_TEXT_THRESHOLD = 500;

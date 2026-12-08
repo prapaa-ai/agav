@@ -247,6 +247,7 @@ describe("runAgentLoop", () => {
       { role: "user", content: [{ type: "text", text: "Hi" }] },
       {
         role: "assistant",
+        reasoning: "considering",
         content: [{ type: "text", text: "Hello world" }],
       },
     ]);

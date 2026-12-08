@@ -24,6 +24,15 @@ export default function SessionNoticeLine({ notices, columns }: { notices: Sessi
   const summary = formatSessionNotice(latest).replace(/\s+/g, " ");
   const hasDetails = notices.length > 1 || visualLen(summary) > columns;
   const label = latest.severity === "error" ? "Error" : "Warning";
-  const text = hasDetails ? `${label} · /notices: ${summary.slice(label.length + 1).trimStart()}` : summary;
+  const hint = `${label} · /notices`;
+  // Truncation cuts the tail, so the summary shrinks first. Once that would
+  // reach the command (or leave "/notices…"), show less instead: the hint alone,
+  // then the bare command, then only the label when the command cannot fit.
+  const spare = columns - visualLen(hint);
+  const text = !hasDetails ? summary
+    : spare >= 2 ? `${hint}: ${summary.slice(label.length + 1).trimStart()}`
+    : spare >= 0 ? hint
+    : columns >= "/notices".length ? "/notices"
+    : label;
   return <Text color={latest.severity === "error" ? "red" : "yellow"} wrap="truncate-end">{text}</Text>;
 }

@@ -7,28 +7,51 @@ import { installFromUrl, installFromPath, removeSkill, clearSkills } from "../sk
 import { setSkillEnabled } from "../skills/skill-registry.js";
 import { slugify } from "../skills/skill-utils.js";
 
+const SKILL_ORIGINS = ["bundled", "global", "project"] as const;
+type SkillOrigin = (typeof SKILL_ORIGINS)[number];
+
 /**
- * List all skills grouped by origin, marking disabled ones.
+ * List all skills grouped by origin, marking disabled ones. With an origin,
+ * list only that group (enabled and disabled entries alike). With `json`,
+ * print one array of `{ slug, origin, enabled }` instead (`[]` when empty).
  */
-async function listSkills(args: string[] = []): Promise<number> {
+async function listSkills(args: string[] = [], origin?: SkillOrigin, json = false): Promise<number> {
   if (args.length > 0) {
     console.error(`\nError: Unexpected argument '${args[0]}'\n`);
     return 1;
   }
   const skills = await loadAllSkills();
 
+  if (json) {
+    const rows = skills
+      .filter((s) => origin === undefined || s.origin === origin)
+      .map((s) => ({ slug: s.slug, origin: s.origin, enabled: !s.disabled }));
+    console.log(JSON.stringify(rows, null, 2));
+    return 0;
+  }
+
   if (skills.length === 0) {
     console.log("\nNo skills installed.\n");
     return 0;
   }
-
-  console.log("\nInstalled skills:\n");
 
   const groups: Array<[string, typeof skills]> = [
     ["Bundled", skills.filter((s) => s.origin === "bundled")],
     ["Global", skills.filter((s) => s.origin === "global")],
     ["Project", skills.filter((s) => s.origin === "project")],
   ];
+
+  if (origin !== undefined) {
+    const [label, group] = groups.find(([name]) => name.toLowerCase() === origin)!;
+    if (group.length === 0) {
+      console.log(`\nNo ${origin} skills installed.\n`);
+      return 0;
+    }
+    console.log(`\nInstalled skills (${origin}):\n`);
+    groups.splice(0, groups.length, [label, group]);
+  } else {
+    console.log("\nInstalled skills:\n");
+  }
 
   for (const [label, group] of groups) {
     if (group.length === 0) continue;
@@ -164,14 +187,66 @@ async function setEnabledCommand(args: string[], enabled: boolean): Promise<numb
 }
 
 /**
+ * Print a skill's details, the same text `/skills info` shows. Disabled skills
+ * are included; nothing is enabled or run.
+ */
+async function skillInfoCommand(args: string[]): Promise<number> {
+  if (args.length === 0) {
+    console.error(`\nError: No skill name provided.\n`);
+    console.error(`Usage: agav skills info <name>\n`);
+    return 1;
+  }
+
+  const name = args.join(" ");
+  // commands.js pulls in the skill executor; only this action needs it.
+  const { describeSkill } = await import("../skills/commands.js");
+  const text = await describeSkill(name);
+  if (!text) {
+    console.error(`\nError: Skill "${name}" not found.\n`);
+    return 1;
+  }
+  console.log(`\n${text}\n`);
+  return 0;
+}
+
+/**
  * Main entry point for skill CLI commands.
  */
 export async function runSkillsCommand(command: string | undefined, args: string[]): Promise<number> {
   // Skills commands do not accept flags before the option separator.
   const separatorIndex = args.indexOf("--");
-  const optionArgs = separatorIndex < 0 ? args : args.slice(0, separatorIndex);
-  if (separatorIndex >= 0) {
-    args = [...optionArgs, ...args.slice(separatorIndex + 1)];
+  let optionArgs = separatorIndex < 0 ? args : args.slice(0, separatorIndex);
+  const operands = separatorIndex < 0 ? [] : args.slice(separatorIndex + 1);
+
+  // `list` takes --origin <bundled|global|project> and --json.
+  let origin: SkillOrigin | undefined;
+  let json = false;
+  if (!command || command === "list") {
+    const remaining: string[] = [];
+    let seenOrigin = false;
+    for (let i = 0; i < optionArgs.length; i++) {
+      const arg = optionArgs[i]!;
+      if (arg === "--json") {
+        json = true;
+        continue;
+      }
+      const inlineValue = arg.startsWith("--origin=") ? arg.slice("--origin=".length) : undefined;
+      if (arg !== "--origin" && inlineValue === undefined) {
+        remaining.push(arg);
+        continue;
+      }
+      const value = inlineValue ?? optionArgs[++i];
+      if (seenOrigin || value === undefined || !(SKILL_ORIGINS as readonly string[]).includes(value)) {
+        console.error(`\nError: --origin requires one of: ${SKILL_ORIGINS.join(", ")}\n`);
+        return 1;
+      }
+      seenOrigin = true;
+      origin = value as SkillOrigin;
+    }
+    optionArgs = remaining;
+  }
+  if (separatorIndex >= 0 || origin !== undefined || json) {
+    args = [...optionArgs, ...operands];
   }
   for (const arg of optionArgs) {
     if (arg.startsWith("-")) {
@@ -181,7 +256,7 @@ export async function runSkillsCommand(command: string | undefined, args: string
   }
 
   if (!command || command === "list") {
-    return await listSkills(args);
+    return await listSkills(args, origin, json);
   }
 
   switch (command) {
@@ -198,9 +273,11 @@ export async function runSkillsCommand(command: string | undefined, args: string
       return await setEnabledCommand(args, true);
     case "disable":
       return await setEnabledCommand(args, false);
+    case "info":
+      return await skillInfoCommand(args);
     default:
       console.error(`\nError: Unknown command '${command}'\n`);
-      console.error("Available commands: list, add, remove, clear, enable, disable\n");
+      console.error("Available commands: list, add, remove, clear, enable, disable, info\n");
       return 1;
   }
 }

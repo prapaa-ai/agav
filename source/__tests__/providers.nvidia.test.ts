@@ -216,6 +216,20 @@ describe("NvidiaProvider streaming chat completions", () => {
     ]);
   });
 
+  it("emits thinking_delta events when delta.reasoning_content is provided", async () => {
+    mockChatStream([
+      { choices: [{ delta: { reasoning_content: "DeepSeek-R1 thought" } }] },
+      { choices: [{ delta: { content: "Answer" }, finish_reason: "stop" }] },
+    ]);
+
+    const provider = new NvidiaProvider("test-key");
+    const events = await collectEvents(provider);
+
+    expect(events.filter((e) => e.type === "thinking_delta")).toEqual([
+      { type: "thinking_delta", text: "DeepSeek-R1 thought" },
+    ]);
+  });
+
   it("emits tool call events and usage metadata correctly", async () => {
     mockChatStream([
       {

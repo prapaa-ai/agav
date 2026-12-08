@@ -73,6 +73,14 @@ interface InputStage { kind: "inputs"; definition: WorkflowDefinition; values: R
 interface ConsentStage { kind: "consent"; prepared: PreparedLaunch }
 type Stage = InputStage | ConsentStage;
 
+const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+function dropLastGrapheme(text: string): string {
+  const segments = [...graphemeSegmenter.segment(text)];
+  if (segments.length === 0) return "";
+  return text.slice(0, segments[segments.length - 1]!.index);
+}
+
 function InputForm({ stage, onChange, onSubmit, onCancel }: {
   stage: InputStage;
   onChange(stage: InputStage): void;
@@ -88,7 +96,7 @@ function InputForm({ stage, onChange, onSubmit, onCancel }: {
     if (key.return) { onSubmit(stage); return; }
     if (key.tab || key.downArrow) { onChange({ ...stage, field: (stage.field + 1) % fields.length }); return; }
     if (key.upArrow) { onChange({ ...stage, field: (stage.field + fields.length - 1) % fields.length }); return; }
-    if ((key.backspace || key.delete) && field) onChange({ ...stage, error: undefined, values: { ...stage.values, [field.name]: (stage.values[field.name] ?? "").slice(0, -1) } });
+    if ((key.backspace || key.delete) && field) onChange({ ...stage, error: undefined, values: { ...stage.values, [field.name]: dropLastGrapheme(stage.values[field.name] ?? "") } });
     else if (input && !key.ctrl && !key.meta) append(input);
   });
   return <Box flexDirection="column">
@@ -114,6 +122,8 @@ export function WorkflowsTUI({ onExit, config, deps: provided, initialTab = "wor
   const pendingRef = useRef<PendingConfirmation | null>(null);
   pendingRef.current = pending;
   const mounted = useRef(true);
+  // Changes whenever an input form opens or is cancelled, so a check started from an older form drops its result.
+  const inputForm = useRef(0);
   const { stdout } = useStdout();
 
   const workflows = useMemo(() => createWorkflowsAdapter(deps), [deps]);
@@ -180,6 +190,7 @@ export function WorkflowsTUI({ onExit, config, deps: provided, initialTab = "wor
   const beginRun = async (definition: WorkflowDefinition, inputs?: Record<string, unknown>): Promise<void> => {
     setNotice("");
     if (inputs === undefined && inputFields(definition).length > 0) {
+      inputForm.current++;
       setStage({ kind: "inputs", definition, values: {}, field: 0 });
       return;
     }
@@ -188,15 +199,23 @@ export function WorkflowsTUI({ onExit, config, deps: provided, initialTab = "wor
   };
 
   const submitInputs = (current: InputStage) => {
+    const form = inputForm.current;
+    const isCurrent = () => mounted.current && form === inputForm.current;
     void (async () => {
       try {
         const inputs = parseInputValues(current.definition, current.values);
         const prepared = await prepareWorkflowLaunch(deps, current.definition, inputs, consentEnvNames());
-        if (mounted.current) setStage({ kind: "consent", prepared });
+        if (isCurrent()) setStage({ kind: "consent", prepared });
       } catch (error) {
-        if (mounted.current) setStage({ ...current, error: error instanceof Error ? error.message : String(error) });
+        if (isCurrent()) setStage({ ...current, error: error instanceof Error ? error.message : String(error) });
       }
     })();
+  };
+
+  const cancelInputs = () => {
+    inputForm.current++;
+    setStage(null);
+    setNotice("Run cancelled.");
   };
 
   const onConsent = (prepared: PreparedLaunch, envNames: string[] | undefined) => {
@@ -253,7 +272,7 @@ export function WorkflowsTUI({ onExit, config, deps: provided, initialTab = "wor
     { key: "D", label: "Deny", hint: "", inDetail: true, run: async (item: Target) => item ? decideWithConfirm(item.values!.runId!, item.values!.decisionId!, false) : undefined },
   );
 
-  if (stage?.kind === "inputs") return <InputForm stage={stage} onChange={setStage} onSubmit={submitInputs} onCancel={() => { setStage(null); setNotice("Run cancelled."); }} />;
+  if (stage?.kind === "inputs") return <InputForm stage={stage} onChange={setStage} onSubmit={submitInputs} onCancel={cancelInputs} />;
   if (stage?.kind === "consent") return <WorkflowConsent request={stage.prepared.request} onDecide={(envNames) => onConsent(stage.prepared, envNames)} />;
 
   const extraRows = 1 + (notice ? 1 : 0) + (copyNotice ? 1 : 0);
