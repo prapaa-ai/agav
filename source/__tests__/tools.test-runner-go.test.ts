@@ -75,4 +75,61 @@ describe("tools/test-runner — parseGoTest", () => {
     expect(byName["TestFoo/B"]).not.toContain("first");
     expect(byName["TestFoo/C"]).toBe("Test failed");
   });
+
+  it("keeps diagnostics of identically named subtests in different packages apart", () => {
+    // `go test -v ./...` prints each package's tests, then that package's result line.
+    const output = [
+      "=== RUN   TestParse",
+      "=== RUN   TestParse/invalid",
+      "    parse_test.go:10: alpha error",
+      "--- FAIL: TestParse (0.00s)",
+      "    --- FAIL: TestParse/invalid (0.00s)",
+      "FAIL",
+      "FAIL\texample.com/alpha\t0.01s",
+      "=== RUN   TestParse",
+      "=== RUN   TestParse/invalid",
+      "    parse_test.go:20: beta error",
+      "--- FAIL: TestParse (0.00s)",
+      "    --- FAIL: TestParse/invalid (0.00s)",
+      "FAIL",
+      "FAIL\texample.com/beta\t0.01s",
+      "FAIL",
+    ].join("\n");
+
+    const results = parseGoTest(output);
+
+    expect(results.passed).toBe(0);
+    expect(results.failed).toBe(2);
+    expect(results.failures.map((f) => f.test)).toEqual([
+      "TestParse", "TestParse/invalid", "TestParse", "TestParse/invalid",
+    ]);
+    const [alphaParent, alphaSub, betaParent, betaSub] = results.failures.map((f) => f.error);
+    expect(alphaSub).toContain("alpha error");
+    expect(alphaSub).not.toContain("beta error");
+    expect(betaSub).toContain("beta error");
+    expect(betaSub).not.toContain("alpha error");
+    expect(alphaParent).toContain("alpha error");
+    expect(betaParent).toContain("beta error");
+  });
+
+  it("never takes another package's output as a failing test's error", () => {
+    // run_tests runs `go test -v ./...`: a passing package, then a test that fails without logging.
+    const output = [
+      "=== RUN   TestA",
+      "--- PASS: TestA (0.00s)",
+      "PASS",
+      "ok  \texample.com/alpha\t0.01s",
+      "=== RUN   TestQuiet",
+      "--- FAIL: TestQuiet (0.00s)",
+      "FAIL",
+      "FAIL\texample.com/beta\t0.01s",
+      "FAIL",
+    ].join("\n");
+
+    const results = parseGoTest(output);
+
+    expect(results.passed).toBe(1);
+    expect(results.failed).toBe(1);
+    expect(results.failures).toEqual([{ test: "TestQuiet", error: "Test failed" }]);
+  });
 });

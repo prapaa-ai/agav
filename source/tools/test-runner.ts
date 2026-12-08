@@ -212,11 +212,23 @@ export function parseGoTest(output: string): TestResults {
   const lines = output.split("\n");
   const isGoStatusLine = (l: string) =>
     /^(?:=== (?:RUN|PAUSE|CONT|NAME)\b|--- (?:PASS|FAIL|SKIP):)/.test(l.trim());
+  // `go test ./...` ends each package's output with its result line, e.g.
+  // "ok  \texample.com/pkg\t0.01s" or "FAIL\texample.com/pkg\t0.01s". A bare
+  // "FAIL" line has no package path, so it does not end a block.
+  const isPackageResultLine = (l: string) => /^(?:ok|FAIL|\?)\s+\S/.test(l);
 
   // Attribute diagnostics to the active test/subtest so failing siblings never borrow each other's errors.
+  // Test names repeat across packages, so diagnostics are keyed by package block as well.
   const diagnosticsByTest = new Map<string, string>();
+  const diagnosticKey = (block: number, test: string) => `${block}\u0000${test}`;
   let activeTest: string | undefined;
+  let block = 0;
   for (const line of lines) {
+    if (isPackageResultLine(line)) {
+      activeTest = undefined;
+      block++;
+      continue;
+    }
     const trimmed = line.trim();
     const runMatch = trimmed.match(/^=== (?:RUN|CONT|NAME)\s+(\S+)/);
     if (runMatch) {
@@ -237,25 +249,32 @@ export function parseGoTest(output: string): TestResults {
       continue;
     }
     if (activeTest && trimmed.length > 0) {
-      diagnosticsByTest.set(activeTest, line);
+      diagnosticsByTest.set(diagnosticKey(block, activeTest), line);
     }
   }
 
+  block = 0;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
+    if (isPackageResultLine(line)) {
+      block++;
+      continue;
+    }
     if (line.startsWith("--- PASS")) passed++;
     if (line.startsWith("--- FAIL")) failed++;
 
     const nameMatch = line.match(/^\s*--- FAIL:\s+(\S+)/);
     if (nameMatch) {
       const testName = nameMatch[1] ?? "unknown";
-      let errLine = diagnosticsByTest.get(testName);
+      let errLine = diagnosticsByTest.get(diagnosticKey(block, testName));
 
       // Only fall back to scanning preceding lines for top-level tests; subtests must not borrow a sibling's diagnostic.
+      // The scan stays inside this package's output block.
       if (!errLine && !testName.includes("/")) {
         let chars = 0;
         for (let j = i - 1; j >= 0 && chars < 200; j--) {
           const candidate = lines[j]!;
+          if (isPackageResultLine(candidate)) break;
           chars += candidate.length + 1;
           if (candidate.trim().length > 0 && !isGoStatusLine(candidate)) {
             errLine = candidate;
