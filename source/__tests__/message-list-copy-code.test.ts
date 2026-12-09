@@ -155,3 +155,39 @@ describe("copy control on fenced code blocks", () => {
     expect(byRow).toEqual({});
   });
 });
+
+describe("locateCodeBlockRows anchoring", () => {
+  const rowsOf = (text: string, width = 58) => {
+    const lines = renderMarkdown(text).split("\n");
+    return { lines, rows: locateCodeBlockRows(text, renderMarkdown(text), width) };
+  };
+
+  it("does not attach the control to prose that ends with the block's first line", () => {
+    const text = "First, run npm install\n\n```sh\nnpm install\n```\n\nThen start it.\n\n```sh\nnpm start\n```\n";
+    const { lines, rows } = rowsOf(text);
+    expect(rows).toHaveLength(2);
+    expect(lines[rows[0].row].trim()).toBe("npm install");
+    expect(lines[rows[0].row]).not.toContain("First");
+    expect(lines[rows[1].row].trim()).toBe("npm start");
+  });
+
+  it("places a block whose first line also appears inside an earlier block", () => {
+    const text = "```\nfoo()\nbar()\n```\n\n```\nbar()\n```\n";
+    const { lines, rows } = rowsOf(text);
+    expect(rows).toHaveLength(2);
+    expect(lines[rows[0].row].trim()).toBe("foo()");
+    expect(rows[1].row).toBe(lines.lastIndexOf(lines.filter((l) => l.trim() === "bar()").at(-1)!));
+  });
+
+  it("matches blocks with a blank line inside", () => {
+    const { lines, rows } = rowsOf("```\na\n\nb\n```\n\n```\nc\n```\n");
+    expect(rows).toHaveLength(2);
+    expect(lines[rows[1].row].trim()).toBe("c");
+  });
+
+  it("is not fooled by prose ending in a closing brace", () => {
+    const { lines, rows } = rowsOf("Ends like this: }\n\n```js\nf({a}\n}\n```\n");
+    expect(rows).toHaveLength(1);
+    expect(lines[rows[0].row].trim()).toBe("f({a}");
+  });
+});
