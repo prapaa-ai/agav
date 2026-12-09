@@ -41,6 +41,8 @@ interface Props {
   /** Informational one-line warning, e.g. a write target outside the project. */
   warning?: string;
   detachAvailable?: boolean;
+  /** Terminal rows the prompt may fill, after what the app shows under it. */
+  availableRows?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -88,7 +90,7 @@ function wordBoundsAt(text: string, offset: number): [number, number] {
 }
 
 /** Prompts the user to approve or reject a pending tool action. */
-export default function ToolConfirm({ toolName, input, diffLines, mcpServerName, onConfirm, subagentTask, explicitApprovalOnly, alwaysApprovesOnce, keybindings, warning, detachAvailable }: Props) {
+export default function ToolConfirm({ toolName, input, diffLines, mcpServerName, onConfirm, subagentTask, explicitApprovalOnly, alwaysApprovesOnce, keybindings, warning, detachAvailable, availableRows }: Props) {
   const detachResolver = React.useRef(new KeybindingResolver(keybindings, ["detachSession"]));
   const keyResolver = React.useRef(new KeybindingResolver(keybindings, ["cancel", "submit", "clearInput", "deleteWordBackward"]));
   usePointerMotion();
@@ -598,11 +600,15 @@ export default function ToolConfirm({ toolName, input, diffLines, mcpServerName,
     ? `${" ".repeat(diffPad(line))}   ...`
     : `${line.lineNo != null ? String(line.lineNo).padStart(diffPad(line)) : " ".repeat(diffPad(line))} ${line.type === "remove" ? "- " : line.type === "add" ? "+ " : "  "}${line.text}`;
   const diffRowCounts = (diffLines ?? []).map((line) => detailViewport([diffText(line)], detailWidth, 1).contentRows);
-  const chromeRows = (subagentTask ? 1 : 0) + 1 + (summary ? 1 : 0) +
+  const wrappedRows = (text: string) => detailViewport([text], detailWidth, 1).contentRows;
+  const buttonRows = isFeedbackMode
+    ? wrappedRows(`Feedback for agent: ${liveRef.current.value} `) + wrappedRows(` [Enter] Submit denial  [Esc] Cancel  max ${MAX_FEEDBACK_LENGTH} characters`)
+    : wrappedRows(` [Y]es  [N]o  [D]eny with feedback ${explicitApprovalOnly ? "" : alwaysApprovesOnce ? " [A]lways (this call only: org policy) " : " [A]lways (auto-accept this session) "}`);
+  const chromeRows = (subagentTask ? 1 : 0) + 1 + (summary ? wrappedRows(`  ${summary}`) : 0) +
     detailViewport(details.map(({ text }) => text), detailWidth, 1).contentRows +
-    (shownWarning ? 1 : 0) + 4; // diff margin, scroll hint, button margin, buttons
-  // Leave room for the status bar under the prompt.
-  const maxDiffRows = Math.max(3, rows - chromeRows - 2);
+    (shownWarning ? wrappedRows(`  ⚠ ${shownWarning}`) : 0) + 3 + buttonRows; // diff margin, scroll hint, button margin
+  // Leave room for what the app shows under the prompt; standalone, assume the conservative command budget.
+  const maxDiffRows = Math.max(3, availableRows !== undefined ? availableRows - chromeRows : maxDetailRows);
   const diffView = detailViewport((diffLines ?? []).map(diffText), detailWidth, maxDiffRows);
   // The offset counts rows from the bottom, so the region starts at the top of the diff.
   const diffTopRow = Math.max(0, diffView.contentRows - diffView.rows - Math.min(diffOffset, diffView.contentRows - diffView.rows));
