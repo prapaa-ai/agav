@@ -64,6 +64,7 @@ import { getClipboardText } from "./utils/clipboard-text.js";
 import { useClipboardImageDetector } from "./hooks/use-paste-handler.js";
 import { KeybindingResolver, GLOBAL_ACTIONS, formatKeybinding, formatKeybindings, formatKeyStroke, formatUsableKeybinding, normalizeKeyEvent, type Keybindings } from "./config/keybindings.js";
 import { getLoopStatus, stopActiveLoop } from "./commands/loop.js";
+import { getWatchStatusLine } from "./commands/watch.js";
 import { loadScheduledTasks, cronMatches, markTaskRun } from "./config/scheduler.js";
 import { getSharedCoordinator, reconcileWorkflowRunsOnStartup, startScheduleTicker, stopScheduleTicker } from "./background-jobs-integration.js";
 import { getSandboxName, isSandboxRequired, runInSandbox } from "./utils/sandbox.js";
@@ -2449,6 +2450,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
               const shown = oneLine.length > 60 ? `${oneLine.slice(0, 59)}…` : oneLine;
               return `⟳ Loop: "${shown}" every ${ls.interval} (tick #${ls.tickCount}) · next in ${ls.nextIn}`;
             }}
+            watchStatus={() => getWatchStatusLine(Date.now(), termCols)}
             workflowStatus={workflowBadge}
             sandboxBackend={`sandbox: ${getSandboxName()}`}
             permissionMode={effectivePermissionMode}

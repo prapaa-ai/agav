@@ -6,6 +6,8 @@ import type { SlashCommand, CommandResult, CommandContext } from "./types.js"
 let activeWatcher: ReturnType<typeof watch> | null = null
 let pendingRun: ReturnType<typeof setTimeout> | null = null
 let activeTarget: { pattern: string; command: string } | null = null
+let lastRun: { ok: boolean; at: number } | null = null
+let runningCommand = false
 
 function stopWatcher(): void {
   if (pendingRun) clearTimeout(pendingRun)
@@ -13,6 +15,37 @@ function stopWatcher(): void {
   activeWatcher?.close()
   activeWatcher = null
   activeTarget = null
+  lastRun = null
+  runningCommand = false
+}
+
+function formatAgo(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / 1000))
+  if (seconds < 60) return `${seconds}s ago`
+  const minutes = Math.floor(seconds / 60)
+  if (minutes < 60) return `${minutes}m ago`
+  return `${Math.floor(minutes / 60)}h ago`
+}
+
+/**
+ * Footer line for the active watcher, or undefined when none is running.
+ * Truncates the command so the line fits `columns` (the footer is one row).
+ */
+export function getWatchStatusLine(now: number = Date.now(), columns: number = 80): string | undefined {
+  if (!activeWatcher || !activeTarget) return undefined
+  const outcome = runningCommand
+    ? "running…"
+    : lastRun
+      ? `last run ${lastRun.ok ? "✓" : "✗"} ${formatAgo(now - lastRun.at)}`
+      : "no runs yet"
+  const target = activeTarget.pattern.replace(/\s+/g, " ")
+  const command = activeTarget.command.replace(/\s+/g, " ")
+  const prefix = `👁 Watching ${target} → `
+  const suffix = ` · ${outcome}`
+  // The eye emoji takes two cells but counts as one UTF-16 pair; budget one extra cell.
+  const room = columns - 1 - prefix.length - suffix.length - 1
+  const shown = command.length <= room ? command : room >= 2 ? `${command.slice(0, room - 1)}…` : "…"
+  return `${prefix}${shown}${suffix}`
 }
 
 export function matchGlob(
@@ -117,7 +150,14 @@ export const watchCommand: SlashCommand = {
         pendingRun = setTimeout(() => {
           pendingRun = null
           _context.showStatus(`AUTOMATION  /watch · ${filename} changed → ${command}`)
+          const thisWatcher = activeWatcher
+          runningCommand = true
           execFile("/bin/sh", ["-c", command], { timeout: 30_000, cwd: process.cwd() }, (err, stdout, stderr) => {
+            // Ignore runs that finish after the watcher was stopped or replaced.
+            if (thisWatcher && thisWatcher === activeWatcher) {
+              runningCommand = false
+              lastRun = { ok: !err, at: Date.now() }
+            }
             const output = (stdout + stderr).trim()
             let failure = ""
             if (err) {
