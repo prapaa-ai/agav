@@ -30,7 +30,8 @@ interface Props {
   hint?: string;
   psResponse?: string;
   psLoading?: boolean;
-  loopStatus?: string;
+  /** Builds the loop line, countdown included, for the current moment; undefined without an active loop. */
+  loopStatus?: () => string | undefined;
   /** Background workflow activity, e.g. "workflows: 1 running · 2 need approval" (omitted when idle). */
   workflowStatus?: string;
   sandboxBackend?: string;
@@ -49,6 +50,8 @@ interface Props {
   /** Customized footer layout; omitted/invalid falls back to the default. */
   layout?: StatusBarLayout;
 }
+
+export const LOOP_STATUS_REFRESH_MS = 5_000;
 
 /** Formats token counts into a compact display string. */
 function fmt(n: number): string {
@@ -177,6 +180,16 @@ export default function StatusBar({
     return () => clearInterval(timer);
   }, [turnStartTime, isPaused]);
 
+  // The timer exists only while a loop is active; rendering re-reads the loop line.
+  const loopLine = loopStatus?.();
+  const hasLoop = Boolean(loopLine);
+  const [, refreshLoopLine] = useState(0);
+  useEffect(() => {
+    if (!hasLoop) return;
+    const timer = setInterval(() => refreshLoopLine((n) => n + 1), LOOP_STATUS_REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [hasLoop]);
+
   // Build the turn duration segment (without a leading separator; the layout
   // joiner inserts separators between enabled segments).
   let durationText = "";
@@ -220,8 +233,8 @@ export default function StatusBar({
           {"🔒 agent: "}{agentLock.name}{agentLock.full ? " (full)" : " (read-only)"}
         </Text>
       )}
-      {loopStatus && (
-        <Text color="yellow" dimColor>{loopStatus}</Text>
+      {loopLine && (
+        <Text color="yellow" dimColor>{loopLine}</Text>
       )}
       {workflowStatus && (
         <Text color="yellow" dimColor>{workflowStatus}</Text>
