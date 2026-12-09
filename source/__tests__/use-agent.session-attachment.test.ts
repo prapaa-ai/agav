@@ -379,6 +379,18 @@ describe("useAgent durable session attachment", () => {
     expect(ui.stream).not.toHaveBeenCalled();
   });
 
+  it("reports the answer it sent to the worker, and nothing for a prompt it did not answer", async () => {
+    const worker = await runtime();
+    const ui = await mount(worker.session);
+    await ui.until(() => !!ui.agent().pendingConfirmation);
+    const prompt = ui.agent().pendingConfirmation!;
+    expect(ui.agent().confirmTool("always", { ...prompt })).toBeUndefined();
+    expect(worker.first.settled()).toBe(false);
+    expect(ui.agent().confirmTool("always", prompt)).toBe("always");
+    await ui.until(worker.first.settled);
+    expect(await worker.first.promise).toBe("always");
+  });
+
   it("switches sessions without denying old consent or letting its stale prompt answer the new session", async () => {
     const old = await runtime();
     const next = await runtime();

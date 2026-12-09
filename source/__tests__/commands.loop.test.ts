@@ -136,3 +136,80 @@ describe("/loop intervals", () => {
     },
   );
 });
+
+describe("/loop status", () => {
+  const handleSubmit = vi.fn();
+  const context = { handleSubmit } as unknown as CommandContext;
+  const statusText = async () => {
+    const result = await loopCommand.execute("", context);
+    return result.type === "message" ? result.text : "";
+  };
+
+  beforeEach(() => {
+    handleSubmit.mockClear();
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-08T10:00:00.000Z"));
+  });
+
+  afterEach(() => {
+    stopActiveLoop();
+    vi.useRealTimers();
+  });
+
+  it("counts down to the first tick from the moment the loop starts", async () => {
+    await loopCommand.execute("5m check status", context);
+    expect(getLoopStatus()).toMatchObject({ tickCount: 0, nextIn: "5m 0s" });
+
+    vi.advanceTimersByTime(108_000);
+    expect(getLoopStatus()).toMatchObject({ tickCount: 0, nextIn: "3m 12s" });
+
+    vi.advanceTimersByTime(191_000);
+    expect(getLoopStatus()).toMatchObject({ tickCount: 0, nextIn: "1s" });
+  });
+
+  it("restarts the countdown after each tick", async () => {
+    await loopCommand.execute("5m check status", context);
+
+    vi.advanceTimersByTime(5 * 60_000);
+    expect(handleSubmit).toHaveBeenCalledTimes(1);
+    expect(getLoopStatus()).toMatchObject({ tickCount: 1, nextIn: "5m 0s" });
+
+    vi.advanceTimersByTime(7 * 60_000 + 30_000);
+    expect(handleSubmit).toHaveBeenCalledTimes(2);
+    expect(getLoopStatus()).toMatchObject({ tickCount: 2, nextIn: "2m 30s" });
+  });
+
+  it("shows whole seconds under a minute and hours for long intervals", async () => {
+    await loopCommand.execute("30s run tests", context);
+    vi.advanceTimersByTime(10_400);
+    expect(getLoopStatus()).toMatchObject({ nextIn: "20s" });
+
+    await loopCommand.execute("2h summarize progress", context);
+    vi.advanceTimersByTime(45 * 60_000);
+    expect(getLoopStatus()).toMatchObject({ tickCount: 0, nextIn: "1h 15m" });
+  });
+
+  it("starts a fresh countdown when a loop is replaced", async () => {
+    await loopCommand.execute("5m check status", context);
+    vi.advanceTimersByTime(4 * 60_000);
+
+    await loopCommand.execute("10m summarize progress", context);
+    expect(getLoopStatus()).toMatchObject({ prompt: "summarize progress", nextIn: "10m 0s" });
+  });
+
+  it("reports a readable running time and the time until the next tick", async () => {
+    await loopCommand.execute("5m check status", context);
+    expect(await statusText()).toBe(
+      'Loop active: "check status" every 5m\n  Ticks: 0 · Running for: 0s · Next in: 5m 0s',
+    );
+
+    vi.advanceTimersByTime(42_000);
+    expect(await statusText()).toContain("Ticks: 0 · Running for: 42s · Next in: 4m 18s");
+
+    // 4523s is 15 full intervals plus 23s.
+    vi.advanceTimersByTime(4_481_000);
+    expect(await statusText()).toBe(
+      'Loop active: "check status" every 5m\n  Ticks: 15 · Running for: 1h 15m · Next in: 4m 37s',
+    );
+  });
+});
