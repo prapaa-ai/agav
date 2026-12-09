@@ -52,7 +52,7 @@ Interactive Agav sessions support terminal mouse input when the terminal forward
 
 - **Left-click** selectable rows, tabs, links, prompt suggestions, footer actions, and confirmation controls where the current screen exposes them. Clicking a row in `/resume` opens that session. Destructive actions still require their own visible control or keyboard shortcut.
 - **Hover** over supported list rows to move the same highlight used by the arrow keys, without opening or applying anything.
-- **Mouse-wheel** navigation moves the active selection in pickers and lists, including login options, permission modes, customization, agents, marketplace results, workflow environment checklists, and resource managers. Screens with their own scrollable details handle the wheel locally.
+- **Mouse-wheel** navigation moves the active selection in pickers and lists, including login options, permission modes, effort levels, customization, agents, marketplace results, workflow environment checklists, and resource managers. Screens with their own scrollable details handle the wheel locally.
 - **Drag** over Agav output selects text and copies it when the drag ends. Dragging across an input prompt positions or selects text according to the prompt editor. A drag or wheel movement over a confirmation control does not count as a click.
 - **Right- and middle-click** are left to the terminal's normal behavior; Agav does not use them for in-app actions. A terminal context menu may temporarily interrupt mouse reporting, and Agav re-establishes tracking for later left-clicks.
 
