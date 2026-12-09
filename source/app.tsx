@@ -795,10 +795,10 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
   // double-paste-to-expand.
   const lastPasteRef = useRef<{ text: string; attachmentId: number } | null>(null);
   const remainingContextTokens = useMemo(() => {
-    const explicitWindow = conversation.getContextWindow?.();
+    const explicitWindow = conversation?.getContextWindow?.();
     const { maxTokens } = getContextLimits(config.model, explicitWindow);
-    const messageTokens = typeof conversation.tokenCount === "number" ? conversation.tokenCount : 0;
-    const sysPrompt = conversation.getSystemPrompt?.();
+    const messageTokens = typeof conversation?.tokenCount === "number" ? conversation.tokenCount : 0;
+    const sysPrompt = conversation?.getSystemPrompt?.();
     const systemTokens = sysPrompt ? estimateTokens(sysPrompt) : 0;
     return Math.max(0, maxTokens - messageTokens - systemTokens);
   }, [config.model, conversation, messages.length, tokenUsage.inputTokens, tokenUsage.outputTokens]);
