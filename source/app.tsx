@@ -18,6 +18,7 @@ import { pointerSelect } from "./components/hover-text.js";
 import WorkflowConsent from "./components/workflow-consent.js";
 import ContextWindowPrompt from "./components/context-window-prompt.js";
 import { DEFAULT_UNKNOWN_CONTEXT_WINDOW } from "./agent/loop.js";
+import { blanketApprovalForbidden } from "./agent/confirmation-queue.js";
 import ToolDetailPanel from "./components/tool-detail-panel.js";
 import PlanDetailPanel from "./components/plan-detail-panel.js";
 import SubagentDisplay from "./components/subagent-display.js";
@@ -39,10 +40,11 @@ import { AgentsTUI } from "./components/agents-tui.js";
 import { SkillsTUI } from "./components/skills-tui.js";
 import { JobsTUI } from "./components/jobs-tui.js";
 import { PermissionPicker } from "./components/permission-picker.js";
+import { EffortPicker } from "./components/effort-picker.js";
 import { CustomizeTUI } from "./components/customize-tui.js";
 import { LoginTUI } from "./components/login-tui.js";
 import { openExternal } from "./utils/open-external.js";
-import type { StatusBarSegments } from "./components/status-bar.js";
+import { formatPermissionSegment, type StatusBarSegments } from "./components/status-bar.js";
 import { formatOutputSpeed } from "./utils/output-speed.js";
 
 import { normalizeStatusBarLayout, isDefaultStatusBarLayout, type StatusBarLayout } from "./config/status-bar-layout.js";
@@ -114,6 +116,7 @@ interface QueuedRequest {
 let sysMessageId = 0;
 /** How long the "Press Ctrl+C again to exit" notice waits for the second press. */
 const EXIT_CONFIRM_MS = 3000;
+const AUTO_ACCEPT_NOTICE = "Auto-accept is on for this session. Turn it off with /permission ask.";
 
 // One ToolConfirm per confirmation request, so no editor or selection state carries over to the next
 // prompt. Keyed on the request object: two queued requests can carry the same tool and input.
@@ -302,6 +305,8 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
   const resourceTUIResolveRef = useRef<(() => void) | null>(null);
   const [permissionPickerActive, setPermissionPickerActive] = useState(false);
   const permissionPickerResolveRef = useRef<((mode?: AgavConfig["permissionMode"]) => void) | null>(null);
+  const [effortPickerActive, setEffortPickerActive] = useState(false);
+  const effortPickerResolveRef = useRef<((effort?: AgavConfig["effort"]) => void) | null>(null);
   const [customizeTUIActive, setCustomizeTUIActive] = useState(false);
   const customizeTUIResolveRef = useRef<(() => void) | null>(null);
   const [loginTUIActive, setLoginTUIActive] = useState(false);
@@ -355,6 +360,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     clearMessages,
     confirmTool,
     getEffectivePermissionMode,
+    effectivePermissionMode,
     setSessionPermissionMode,
     conversation,
     toolRegistry,
@@ -1708,6 +1714,10 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
               permissionPickerResolveRef.current = onDone;
               setPermissionPickerActive(true);
             } : undefined,
+            showEffortPicker: stdout.isTTY && stdin.isTTY ? (onDone) => {
+              effortPickerResolveRef.current = onDone;
+              setEffortPickerActive(true);
+            } : undefined,
             showCustomizeTUI: stdout.isTTY && process.stdin.isTTY ? (onDone: () => void) => {
               customizeTUIResolveRef.current = onDone;
               setCustomizeTUIActive(true);
@@ -2187,9 +2197,16 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
             diffLines={pendingConfirmation.diffLines}
             mcpServerName={pendingConfirmation.mcpServerName}
             warning={pendingConfirmation.warning}
-            onConfirm={(choice) => confirmTool(choice, keyStartConfirmationRef.current ?? pendingConfirmation ?? undefined)}
+            onConfirm={(choice) => {
+              const answer = confirmTool(choice, keyStartConfirmationRef.current ?? pendingConfirmation ?? undefined);
+              // A worker session applies these two limits itself, after the answer is sent.
+              if (answer === "always" && pendingConfirmation.toolName !== "run_background_job" && !blanketApprovalForbidden(config.orgPermissionFloor)) {
+                setSystemMessages([{ id: `sys-${++sysMessageId}`, role: "system", content: AUTO_ACCEPT_NOTICE }]);
+              }
+            }}
             subagentTask={pendingConfirmation.subagentTask}
             explicitApprovalOnly={pendingConfirmation.explicitApprovalOnly}
+            alwaysApprovesOnce={blanketApprovalForbidden(config.orgPermissionFloor)}
             keybindings={keybindings}
           />
         )}
@@ -2223,6 +2240,20 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
           />
         )}
 
+        {effortPickerActive && (
+          <EffortPicker
+            current={config.effort}
+            onDone={(effort) => {
+              setEffortPickerActive(false);
+              setPickerActive(false);
+              setInput("");
+              const resolve = effortPickerResolveRef.current;
+              effortPickerResolveRef.current = null;
+              resolve?.(effort);
+            }}
+          />
+        )}
+
         {customizeTUIActive && (
           <CustomizeTUI
             initialLayout={config.statusBar}
@@ -2233,6 +2264,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
               usage: tokenUsage.inputTokens + tokenUsage.outputTokens > 0 ? "… tokens" : "0 tokens",
               duration: lastTurnDurationMs != null ? "⏱ …" : "",
               speed: formatOutputSpeed(outputTokensPerSecond),
+              permission: formatPermissionSegment(effectivePermissionMode),
               sandbox: `sandbox: ${getSandboxName()}`,
               workspace: workspaceLabel,
               session: (sessionName ?? (sessionId ? sessionId.slice(0, 8) : ""))
@@ -2376,9 +2408,10 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
           hint={statusHint}
           psResponse={psResponse}
           psLoading={psLoading}
-          loopStatus={(() => { const ls = getLoopStatus(); return ls ? `⟳ Loop: "${ls.prompt}" every ${ls.interval} (tick #${ls.tickCount})` : undefined; })()}
+          loopStatus={() => { const ls = getLoopStatus(); return ls ? `⟳ Loop: "${ls.prompt}" every ${ls.interval} (tick #${ls.tickCount}) · next in ${ls.nextIn}` : undefined; }}
           workflowStatus={workflowBadge}
           sandboxBackend={`sandbox: ${getSandboxName()}`}
+          permissionMode={effectivePermissionMode}
           workspace={workspaceLabel}
           branchName={sessionName ?? sessionId?.slice(0, 8)}
           turnStartTime={turnStartTime}
