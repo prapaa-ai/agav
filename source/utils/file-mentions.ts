@@ -1,12 +1,55 @@
-import { relative } from "node:path";
+import { extname, relative } from "node:path";
 import type { ContentBlock } from "../providers/types.js";
-import { readFileContext, readDirectoryContext, resolveMentionPath, type FileContextKind } from "./file-context.js";
-import { createFileAttachment } from "./attachments.js";
+import {
+  MAX_MENTION_BYTES,
+  readFileContext,
+  readDirectoryContext,
+  resolveMentionPath,
+  type FileContextKind,
+  type FileContextResult,
+} from "./file-context.js";
+import {
+  createFileAttachment,
+  LARGE_ATTACHMENT_REMAINING_RATIO,
+  type AttachmentTokenEstimate,
+} from "./attachments.js";
+import { estimateTokens } from "./tokens.js";
 import { stat } from "node:fs/promises";
+import type { Stats } from "node:fs";
 
 const MAX_FILES_PER_PROMPT = 5;
 const ESCAPED_AT = "\uE000";
 const MENTION_PATTERN = /(^|[\s([{])@(?:"([^"]+)"|([^\s)\]}>,;]+))/gm;
+const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff"]);
+const MAX_MENTION_CACHE_ENTRIES = 8;
+
+interface CachedMentionContext {
+  mtimeMs: number;
+  size: number;
+  result: FileContextResult;
+}
+
+const mentionContextCache = new Map<string, CachedMentionContext>();
+
+async function readMentionFileContext(path: string, info: Stats): Promise<FileContextResult> {
+  const cached = mentionContextCache.get(path);
+  if (cached && cached.mtimeMs === info.mtimeMs && cached.size === info.size) {
+    return cached.result;
+  }
+  const result = await readFileContext(path, { mentionMode: true });
+  mentionContextCache.delete(path);
+  mentionContextCache.set(path, { mtimeMs: info.mtimeMs, size: info.size, result });
+  if (mentionContextCache.size > MAX_MENTION_CACHE_ENTRIES) {
+    const oldest = mentionContextCache.keys().next().value;
+    if (oldest !== undefined) mentionContextCache.delete(oldest);
+  }
+  return result;
+}
+
+/** Clear the internal mention-context cache (used by tests). */
+export function clearMentionContextCache(): void {
+  mentionContextCache.clear();
+}
 
 export interface ResolvedFile {
   path: string;
@@ -16,6 +59,7 @@ export interface ResolvedFile {
   lineCount?: number;
   pageCount?: number;
   summarized?: boolean;
+  estimatedTokens?: number;
 }
 
 export interface FileMentionExpansion {
@@ -79,8 +123,14 @@ export async function expandFileMentions(
   const contexts = await Promise.all(uniquePaths.map(async (path) => {
     const info = await stat(path);
     if (info.isDirectory()) return readDirectoryContext(path);
-    return readFileContext(path, { mentionMode: true });
+    return readMentionFileContext(path, info);
   }));
+  const estimatedTokensByPath = new Map<string, number | undefined>(
+    contexts.map((context) => [
+      context.path,
+      context.kind === "image" ? undefined : estimateTokens(context.output),
+    ]),
+  );
   const files: ResolvedFile[] = contexts.map((context) => ({
     path: context.path,
     relativePath: relative(options.cwd, context.path) || context.path,
@@ -89,6 +139,7 @@ export async function expandFileMentions(
     lineCount: context.lineCount,
     pageCount: context.pageCount,
     summarized: context.summarized,
+    estimatedTokens: estimatedTokensByPath.get(context.path),
   }));
   const contextByPath = new Map(contexts.map((context) => [context.path, context]));
   // One attachment record per unique file — registered once here so its tile
@@ -96,7 +147,7 @@ export async function expandFileMentions(
   // back to a single, clickable, openable record.
   const fileAttachmentLabel = new Map(uniquePaths.map((path) => {
     const rel = relative(options.cwd, path) || path;
-    return [path, createFileAttachment(path, rel).label];
+    return [path, createFileAttachment(path, rel, estimatedTokensByPath.get(path)).label];
   }));
   const absoluteReplacements = new Map<string, string>();
   const displayReplacements = new Map<string, string>();
@@ -119,4 +170,61 @@ export async function expandFileMentions(
     displayText,
     warnings: contexts.flatMap((context) => context.warnings),
   };
+}
+
+/**
+ * Lightweight pre-send token estimator for `@file` mentions currently in the
+ * composer. Avoids reading very large files (> MAX_MENTION_BYTES, which
+ * mention mode summarizes to a short outline) and skips small files that
+ * cannot plausibly exceed the remaining context threshold; any file that is
+ * read is cached by `(path, mtimeMs, size)` so `expandFileMentions` does not
+ * read it a second time on submit.
+ */
+export async function estimateMentionedFilesForWarning(
+  text: string,
+  options: { cwd: string; remainingTokens: number },
+): Promise<AttachmentTokenEstimate[]> {
+  const escapedText = text.replaceAll("@@", ESCAPED_AT);
+  const matches = findMentions(escapedText);
+  if (matches.length === 0) return [];
+
+  const uniquePaths = new Set<string>();
+  for (const match of matches) {
+    try {
+      uniquePaths.add(await resolveMentionPath(match.path, options.cwd));
+    } catch {
+      // Ignore incomplete or invalid paths while the user is typing.
+    }
+    if (uniquePaths.size >= MAX_FILES_PER_PROMPT) break;
+  }
+
+  const remaining = Math.max(0, options.remainingTokens);
+  const tokenThreshold = remaining * LARGE_ATTACHMENT_REMAINING_RATIO;
+  const estimates: AttachmentTokenEstimate[] = [];
+
+  for (const absPath of uniquePaths) {
+    try {
+      const info = await stat(absPath);
+      if (!info.isFile()) continue;
+      if (IMAGE_EXTENSIONS.has(extname(absPath).toLowerCase())) continue;
+      // Very large files (> 100KB) are summarized to an outline in mention mode;
+      // avoid streaming huge files on keystrokes.
+      if (info.size > MAX_MENTION_BYTES) continue;
+      // Conservative upper bound (~0.5 tokens/byte): skip disk read when the
+      // file cannot plausibly cross the remaining-context warning threshold.
+      if (info.size * 0.5 <= tokenThreshold) continue;
+      const context = await readMentionFileContext(absPath, info);
+      if (context.kind === "image") continue;
+      const rel = relative(options.cwd, absPath) || absPath;
+      estimates.push({
+        name: rel,
+        kind: "file",
+        estimatedTokens: estimateTokens(context.output),
+      });
+    } catch {
+      // Skip unreadable or binary files while composing.
+    }
+  }
+
+  return estimates;
 }

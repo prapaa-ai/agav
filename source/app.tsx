@@ -53,10 +53,13 @@ import { createResourceAdapter } from "./resources/adapters.js";
 import type { ResourceKind, ResourceAdapter } from "./resources/types.js";
 import {
   type Attachment,
+  type AttachmentTokenEstimate,
   createTextAttachment,
   createImageAttachmentFromData,
   attachDroppedImages,
+  getLargeAttachmentWarning,
 } from "./utils/attachments.js";
+import { estimateTokens, getContextLimits } from "./utils/tokens.js";
 import { getAttachment, clearAttachmentRegistry, compactImageAttachments, unregisterAttachment, wasEvicted } from "./utils/attachment-registry.js";
 import { getRandomHint } from "./utils/hints.js";
 import { getClipboardImage, type ClipboardImage } from "./utils/clipboard-image.js";
@@ -71,7 +74,7 @@ import { getCurrentBranchLabel } from "./utils/git.js";
 import { resolvedCwd } from "./utils/fs.js";
 import { formatWorkspaceSegment } from "./utils/workspace-label.js";
 import { basename } from "node:path";
-import { expandFileMentions } from "./utils/file-mentions.js";
+import { expandFileMentions, estimateMentionedFilesForWarning } from "./utils/file-mentions.js";
 import { terminalRelativePaths } from "./utils/display-path.js";
 import { openTarget } from "./utils/open-target.js";
 import { subscribeClipboardCopy, writeClipboard, type ClipboardNotice } from "./ink/termio/clipboard.js";
@@ -182,8 +185,9 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
   const [showToolDetail, setShowToolDetail] = useState(false);
   const [showPlanDetail, setShowPlanDetail] = useState(false);
   const [showThinking, setShowThinking] = useState(initialConfig.showThinking ?? false);
-  const [, setAttachments] = useState<Attachment[]>([]);
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
   const attachmentsRef = useRef<Attachment[]>([]);
+  const [mentionTokenEstimates, setMentionTokenEstimates] = useState<AttachmentTokenEstimate[]>([]);
   const updateAttachments = useCallback((next: Attachment[] | ((prev: Attachment[]) => Attachment[])) => {
     const updated = typeof next === "function" ? next(attachmentsRef.current) : next;
     attachmentsRef.current = updated;
@@ -796,6 +800,48 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
   // "attach a second copy of the same thing" — similar to Claude Code's
   // double-paste-to-expand.
   const lastPasteRef = useRef<{ text: string; attachmentId: number } | null>(null);
+  const remainingContextTokens = useMemo(() => {
+    const explicitWindow = conversation?.getContextWindow?.();
+    const { maxTokens } = getContextLimits(config.model, explicitWindow);
+    const messageTokens = typeof conversation?.tokenCount === "number" ? conversation.tokenCount : 0;
+    const sysPrompt = conversation?.getSystemPrompt?.();
+    const systemTokens = sysPrompt ? estimateTokens(sysPrompt) : 0;
+    return Math.max(0, maxTokens - messageTokens - systemTokens);
+  }, [config.model, conversation, messages.length, tokenUsage.inputTokens, tokenUsage.outputTokens]);
+
+  useEffect(() => {
+    if (!input.includes("@")) {
+      setMentionTokenEstimates((prev) => (prev.length === 0 ? prev : []));
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      void estimateMentionedFilesForWarning(input, {
+        cwd: process.cwd(),
+        remainingTokens: remainingContextTokens,
+      }).then((estimates) => {
+        if (!cancelled) setMentionTokenEstimates(estimates);
+      }).catch(() => {
+        if (!cancelled) setMentionTokenEstimates([]);
+      });
+    }, 150);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [input, remainingContextTokens]);
+
+  const attachmentWarning = useMemo(() => {
+    const candidates: AttachmentTokenEstimate[] = [
+      ...attachments.map((a) => ({
+        name: a.kind === "paste" ? `Pasted #${a.id}` : a.summary,
+        kind: a.kind,
+        estimatedTokens: a.estimatedTokens,
+      })),
+      ...mentionTokenEstimates,
+    ];
+    return getLargeAttachmentWarning(candidates, remainingContextTokens);
+  }, [attachments, mentionTokenEstimates, remainingContextTokens]);
   const [psResponse, setPsResponse] = useState<string | undefined>();
   const [psLoading, setPsLoading] = useState(false);
 
@@ -2349,6 +2395,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
             onSubmit={handleSubmit}
             onPaste={handlePaste}
             canExpandPaste={lastPasteRef.current !== null}
+            attachmentWarning={attachmentWarning}
             onRemoveAttachment={(id?: number) => {
               composerEditVersionRef.current++;
               updateAttachments((prev) => (id !== undefined ? prev.filter((a) => a.id !== id) : prev.slice(0, -1)));
