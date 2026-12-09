@@ -1,6 +1,6 @@
 import React from "react";
 import { Text } from "../ink/index.js";
-import { Marked } from "marked";
+import { Marked, type Token } from "marked";
 import { markedTerminal } from "marked-terminal";
 import chalk from "chalk";
 import stringWidth from "string-width";
@@ -500,6 +500,11 @@ function getMarked(): Marked {
         if (depth < 4) return false;
         return "\n" + chalk.bold(this.parser.parseInline(tokens)) + "\n\n\n";
       },
+      // Fenced code is rendered up front in `renderMarkdown` with its
+      // punctuation protected; fall through to marked-terminal otherwise.
+      code(token) {
+        return (token as { protectedOutput?: string }).protectedOutput ?? false;
+      },
       link({ href, tokens }) {
         return renderLink(this.parser.parseInline(tokens), href);
       },
@@ -565,6 +570,17 @@ export function renderMarkdown(text: string): string {
     const tokens = marked.lexer(renderMathInMarkdown(stripUnsupportedFenceLanguages(text), protectLiteral));
     marked.walkTokens(tokens, (token) => {
       if (token.type === "codespan") token.text = protectLiteral(token.text);
+      if (token.type === "code") {
+        // Render first so highlighting sees the real source, then hide the
+        // punctuation outside the SGR escapes from the prose cleanup below.
+        const rendered = marked.parser([token as Token]);
+        if (typeof rendered === "string") {
+          (token as { protectedOutput?: string }).protectedOutput = rendered
+            .split(new RegExp(`(${SGR_PATTERN})`))
+            .map((part, i) => (i % 2 === 1 ? part : protectLiteral(part)))
+            .join("");
+        }
+      }
     });
     const result = marked.parser(tokens);
     if (typeof result !== "string") return text;
