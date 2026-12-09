@@ -11,6 +11,7 @@ type Agent = ReturnType<typeof import("../hooks/use-agent.js").useAgent>;
 const boundary = vi.hoisted(() => ({
   prompt: undefined as any,
   pending: undefined as Pick<Agent, "pendingConfirmation"> | undefined,
+  tip: "Short tip",
 }));
 // The real hook runs; only the pending prompt is supplied by the test.
 vi.mock("../hooks/use-agent.js", async importOriginal => {
@@ -25,6 +26,11 @@ vi.mock("../components/input-prompt.js", async importOriginal => ({
   ...await importOriginal<typeof import("../components/input-prompt.js")>(),
   default: (props: any) => { boundary.prompt = props; return null; },
 }));
+// The footer tip is random and long tips wrap, so each case pins its own.
+vi.mock("../utils/hints.js", async importOriginal => ({
+  ...await importOriginal<typeof import("../utils/hints.js")>(),
+  getRandomHint: () => boundary.tip,
+}));
 vi.mock("../hooks/use-paste-handler.js", () => ({ useClipboardImageDetector: () => {} }));
 vi.mock("../config/history.js", () => ({ saveSession: vi.fn(async () => "session"), saveSessionDraft: vi.fn(async () => {}) }));
 vi.mock("../config/session-state.js", () => ({ saveSessionState: vi.fn(async () => {}) }));
@@ -38,7 +44,19 @@ const config: AgavConfig = { provider: "anthropic", model: "mock", effort: "low"
 const diffOf = (count: number) => Array.from({ length: count }, (_, i) => ({ type: "add" as const, lineNo: i + 1, text: `LINE_${i + 1}_` }));
 
 let instance: Ink | undefined;
-afterEach(() => { instance?.unmount(); instance = undefined; boundary.prompt = undefined; boundary.pending = undefined; });
+afterEach(() => { instance?.unmount(); instance = undefined; boundary.prompt = undefined; boundary.pending = undefined; boundary.tip = "Short tip"; });
+
+// Every tip the real module can draw, found by stepping Math.random through [0, 1).
+async function allTips() {
+  const { getRandomHint } = await vi.importActual<typeof import("../utils/hints.js")>("../utils/hints.js");
+  let step = 0;
+  const random = vi.spyOn(Math, "random").mockImplementation(() => (step++ % 1000) / 1000);
+  try {
+    return new Set(Array.from({ length: 1000 }, () => getRandomHint()));
+  } finally {
+    random.mockRestore();
+  }
+}
 
 async function mount(columns: number, rows: number) {
   const stdout = Object.assign(new EventEmitter(), { isTTY: true, columns, rows, write: () => true }) as unknown as NodeJS.WriteStream;
@@ -66,7 +84,26 @@ describe("App edit approval with a long diff", () => {
       expect(lines.join("\n")).toContain("[Y]es");
       // The status line and the hint under it.
       expect(lines.join("\n")).toContain("effort: low");
-      expect(lines.at(-1)).toContain("💡");
+      expect(lines.some(line => line.includes("💡"))).toBe(true);
+    });
+  });
+
+  it("makes room for the longest tip wrapped over two lines at a narrow width", async () => {
+    const columns = 60, rows = 24;
+    const tip = [...await allTips()].reduce((a, b) => (b.length > a.length ? b : a));
+    expect(`💡 ${tip}`.length).toBeGreaterThan(columns);
+    boundary.tip = tip;
+    boundary.pending = { pendingConfirmation: { toolName: "edit_file", input: { path: "src/long.ts", old_string: "a", new_string: "b" }, diffLines: diffOf(180), resolve: () => {} } };
+    const screen = await mount(columns, rows);
+    await vi.waitFor(() => {
+      const lines = screen();
+      expect(lines.length).toBeLessThanOrEqual(rows);
+      expect(lines.join("\n")).toContain("[Y]es");
+      expect(lines.join("\n")).toContain("effort: low");
+      // The whole tip, across both of its lines.
+      const start = lines.findIndex(line => line.includes("💡"));
+      expect(start).toBeGreaterThanOrEqual(0);
+      expect(lines.slice(start).join("").replace("💡 ", "")).toContain(tip);
     });
   });
 });
