@@ -5,6 +5,8 @@ import { wrapToWidth } from "../utils/wrap-text.js";
 interface Props {
   requests: { id: number; text: string; attachmentCount: number }[];
   onCancel: (id: number) => void;
+  /** Enter on the selected request: move it back into the composer. */
+  onEdit?: (id: number) => void;
   active: boolean;
   onClose: () => void;
   onActivate: () => void;
@@ -31,7 +33,7 @@ function selectedIndex(requests: Props["requests"], selection: Selection) {
 }
 
 /** A bounded footer queue with stable-ID cancellation, independent of the editor. */
-export default function RequestQueue({ requests, onCancel, active, onClose, onActivate, columns }: Props) {
+export default function RequestQueue({ requests, onCancel, onEdit, active, onClose, onActivate, columns }: Props) {
   const [selection, setSelection] = useState<Selection>(() => ({ id: requests[0]?.id, ids: requests.map(request => request.id) }));
   const index = selectedIndex(requests, selection);
   const selectedId = requests[index]?.id;
@@ -48,6 +50,10 @@ export default function RequestQueue({ requests, onCancel, active, onClose, onAc
     if (key.escape || (key.ctrl && input === "q")) { onClose(); return; }
     if (key.upArrow) select(Math.max(0, index - 1));
     if (key.downArrow) select(Math.min(requests.length - 1, index + 1));
+    if (key.return && onEdit) {
+      const request = requests[index];
+      if (request) onEdit(request.id);
+    }
     if (key.delete || key.backspace) {
       const request = requests[index];
       if (request) onCancel(request.id);
@@ -61,7 +67,7 @@ export default function RequestQueue({ requests, onCancel, active, onClose, onAc
     return lines[0] + (lines.length > 1 || text.length > Math.max(16, width * 4) ? "…" : "");
   };
   return <Box flexDirection="column">
-    <Text color="cyan" onClick={onActivate}>Queued {requests.length} · {active ? "↑↓ select · Delete cancel · Esc back" : "Ctrl+Q manage · click × to cancel"}</Text>
+    <Text color="cyan" onClick={onActivate}>Queued {requests.length} · {active ? `↑↓ select · ${onEdit ? "Enter edit · " : ""}Delete cancel · Esc back` : "Ctrl+Q manage · click × to cancel"}</Text>
     {visible.map((request, row) => <Box key={request.id} flexDirection="row">
       <Text color={active && start + row === index ? "cyan" : undefined}>{active && start + row === index ? "› " : "  "}{start + row + 1}. {summary(request.text || "Attached content", columns - 20)}{request.attachmentCount ? ` [${request.attachmentCount}]` : ""} </Text>
       <Text color="red" onClick={() => onCancel(request.id)}>×</Text>
