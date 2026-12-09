@@ -35,6 +35,8 @@ interface Props {
   onConfirm: (choice: ConfirmChoice) => void;
   subagentTask?: string;
   explicitApprovalOnly?: boolean;
+  /** The org floor turns Always into a one-shot approval, so the control says so. */
+  alwaysApprovesOnce?: boolean;
   keybindings: Keybindings;
   /** Informational one-line warning, e.g. a write target outside the project. */
   warning?: string;
@@ -86,7 +88,7 @@ function wordBoundsAt(text: string, offset: number): [number, number] {
 }
 
 /** Prompts the user to approve or reject a pending tool action. */
-export default function ToolConfirm({ toolName, input, diffLines, mcpServerName, onConfirm, subagentTask, explicitApprovalOnly, keybindings, warning, detachAvailable }: Props) {
+export default function ToolConfirm({ toolName, input, diffLines, mcpServerName, onConfirm, subagentTask, explicitApprovalOnly, alwaysApprovesOnce, keybindings, warning, detachAvailable }: Props) {
   const detachResolver = React.useRef(new KeybindingResolver(keybindings, ["detachSession"]));
   const keyResolver = React.useRef(new KeybindingResolver(keybindings, ["cancel", "submit", "clearInput", "deleteWordBackward"]));
   usePointerMotion();
@@ -718,7 +720,7 @@ export default function ToolConfirm({ toolName, input, diffLines, mcpServerName,
             <ConfirmControl label="[N]o" color="red" surface={surface} onActivate={deny} />
             <ConfirmControl label="[D]eny with feedback" color="yellow" surface={surface} onActivate={startFeedback} />
             {!explicitApprovalOnly && (
-              <ConfirmControl label="[A]lways" color="cyan" surface={surface} onActivate={approveAlways} />
+              <ConfirmControl label={alwaysApprovesOnce ? "[A]lways (this call only: org policy)" : "[A]lways (auto-accept this session)"} color="cyan" surface={surface} onActivate={approveAlways} />
             )}
           </Box>
         )}

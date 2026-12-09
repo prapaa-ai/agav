@@ -1149,6 +1149,43 @@ describe("ToolConfirm clickable controls", () => {
     } finally { instance.unmount(); }
   });
 
+  it("says on the Always control that it switches the session to auto-accept", async () => {
+    const { instance, getFrame } = await mount();
+    try {
+      expect(getFrame()).toContain("[Y]es  [N]o  [D]eny with feedback  [A]lways (auto-accept this session)");
+    } finally { instance.unmount(); }
+  });
+
+  it("labels Always as one call under an org floor, without changing what the key sends", async () => {
+    const { instance, stdin, onConfirm, getFrame } = await mount({ alwaysApprovesOnce: true });
+    try {
+      expect(getFrame()).toContain("[A]lways (this call only: org policy)");
+      expect(getFrame()).not.toContain("auto-accept this session");
+      // The queue, not the prompt, downgrades the answer.
+      stdin.emit("data", "a");
+      await flush(instance);
+      expect(onConfirm).toHaveBeenCalledExactlyOnceWith("always");
+    } finally { instance.unmount(); }
+  });
+
+  it("keeps Always hidden where a blanket approval cannot apply, whatever the org floor", async () => {
+    const background = {
+      action: "start",
+      spec: {
+        invocation: { mode: "shell", commandText: "echo hi", interpreter: "cmd" },
+        cwd: process.cwd(), isolation: { backend: "none", required: false }, env: {}, credentialRefs: [],
+        ownershipScope: "unverified", limits: {}, headless: false,
+      },
+    };
+    for (const props of [{ explicitApprovalOnly: true, alwaysApprovesOnce: true }, { toolName: "run_background_job", input: background }]) {
+      const { instance, getFrame } = await mount(props);
+      try {
+        expect(getFrame()).toContain("[Y]es");
+        expect(getFrame()).not.toContain("[A]lways");
+      } finally { instance.unmount(); }
+    }
+  });
+
   it("opens the feedback editor by click, then submits or cancels by click", async () => {
     const first = await mount();
     try {
@@ -1274,7 +1311,7 @@ describe("ToolConfirm clickable controls", () => {
     it.each([
       ["within it", (start: { x: number; y: number }) => [drag({ x: start.x + 2, y: start.y }), drag({ x: start.x + 5, y: start.y }), release({ x: start.x + 5, y: start.y })]],
       ["to another row and back", (start: { x: number; y: number }) => [drag({ x: 0, y: start.y - 2 }), drag(start), release(start)]],
-      ["off it, released elsewhere", (start: { x: number; y: number }) => [drag({ x: start.x + 20, y: start.y }), release({ x: start.x + 20, y: start.y })]],
+      ["off it, released elsewhere", (start: { x: number; y: number }) => [drag({ x: start.x + 40, y: start.y }), release({ x: start.x + 40, y: start.y })]],
       // some terminals report only the press and the release
       ["within it, with no drag reports", (start: { x: number; y: number }) => [release({ x: start.x + 4, y: start.y })]],
     ])("answers nothing for a drag that starts on a control and moves %s", async (_name, gesture) => {
@@ -1303,7 +1340,7 @@ describe("ToolConfirm clickable controls", () => {
       const { instance, stdin, onConfirm } = await mount();
       try {
         const always = cellOf(instance, "[A]lways");
-        const beside = { x: always.x + 20, y: always.y };
+        const beside = { x: always.x + 40, y: always.y };
         const above = { x: always.x, y: always.y - 1 };
         await send(instance, stdin, press(beside), release(beside), press(above), release(above));
         expect(onConfirm).not.toHaveBeenCalled();
@@ -1328,6 +1365,42 @@ describe("ToolConfirm clickable controls", () => {
         const deny = cellOf(instance, "[D]eny with feedback", 1, 1);
         await send(instance, stdin, press(deny), release(deny));
         expect(findControl((instance as any).rootNode, "Submit denial")).not.toBeNull();
+      } finally { instance.unmount(); }
+    });
+
+    it.each([
+      ["auto-accept this session", {}],
+      ["this call only: org policy", { alwaysApprovesOnce: true }],
+    ])("gives the scoped Always label (%s) a whole row of its own at 40 columns", async (scope, props) => {
+      const { instance, stdin, onConfirm, getFrame } = await mount(props, { columns: 40, rows: 60 });
+      try {
+        const rows = getFrame().split("\n").map((row) => row.trim());
+        expect(rows).toContain("[Y]es  [N]o  [D]eny with feedback");
+        expect(rows).toContain(`[A]lways (${scope})`);
+        const node = findControl((instance as any).rootNode, "[A]lways");
+        expect(node.internal_x + node.internal_width).toBeLessThanOrEqual(40);
+        expect(node.internal_height).toBe(1);
+
+        const at = cellOf(instance, "[A]lways", node.internal_width - 2);
+        await send(instance, stdin, press(at), release(at));
+        expect(onConfirm).toHaveBeenCalledExactlyOnceWith("always");
+      } finally { instance.unmount(); }
+    });
+
+    it("wraps the scoped Always label inside its own control at 24 columns", async () => {
+      const { instance, stdin, onConfirm, getFrame } = await mount({}, { columns: 24, rows: 60 });
+      try {
+        const rows = getFrame().split("\n").map((row) => row.trim());
+        const first = rows.indexOf("[A]lways (auto-accept");
+        expect(first).toBeGreaterThan(rows.indexOf("[D]eny with feedback"));
+        expect(rows[first + 1]).toBe("this session)");
+        const node = findControl((instance as any).rootNode, "[A]lways");
+        expect(node.internal_x + node.internal_width).toBeLessThanOrEqual(24);
+
+        // the wrapped second row is still the control
+        const at = cellOf(instance, "[A]lways", 1, 1);
+        await send(instance, stdin, press(at), release(at));
+        expect(onConfirm).toHaveBeenCalledExactlyOnceWith("always");
       } finally { instance.unmount(); }
     });
 
