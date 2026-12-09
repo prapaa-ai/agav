@@ -367,4 +367,78 @@ describe("renderMarkdown tables", () => {
     expect(joined).toContain("Link: Guide (https://example.com/a/long/guide/path)");
     for (const line of output.split("\n")) expect(stringWidth(line)).toBeLessThanOrEqual(20);
   });
+
+  describe("column alignment", () => {
+    /** Visible content of every boxed row, one array of cells per row. */
+    const cellsOf = (markdown: string, columns = 80) =>
+      atWidth(markdown, columns)
+        .split("\n")
+        .filter((line) => line.startsWith("│"))
+        .map((line) => line.slice(1, -1).split("│"));
+
+    it("right-aligns, centers and left-aligns columns from the delimiter row", () => {
+      const cells = cellsOf([
+        "| Item | Count | Status |",
+        "|:-----|------:|:------:|",
+        "| apples | 7 | ok |",
+        "| kiwis | 1234 | pending |",
+      ].join("\n"));
+      expect(cells).toEqual([
+        [" Item   ", " Count ", " Status  "],
+        [" apples ", "     7 ", "   ok    "],
+        [" kiwis  ", "  1234 ", " pending "],
+      ]);
+    });
+
+    it("keeps columns without a declared alignment left-aligned", () => {
+      const cells = cellsOf("| A | Number |\n|---|---|\n| x | 5 |");
+      expect(cells).toEqual([
+        [" A ", " Number "],
+        [" x ", " 5      "],
+      ]);
+    });
+
+    it("aligns by display width for CJK, emoji and styled cells", () => {
+      const markdown = [
+        "| Name | Value |",
+        "|:----:|------:|",
+        "| 日本 | **12** |",
+        "| ✅ | `3` |",
+        "| abcdef | 100000 |",
+      ].join("\n");
+      const cells = cellsOf(markdown);
+      expect(cells.slice(1)).toEqual([
+        ["  日本  ", "     12 "],
+        ["   ✅   ", "      3 "],
+        [" abcdef ", " 100000 "],
+      ]);
+      const original = process.stdout.columns;
+      process.stdout.columns = 80;
+      try {
+        const widths = renderMarkdown(markdown)
+          .split("\n")
+          .filter((line) => /[┌├└│]/.test(stripAnsi(line)))
+          .map((line) => stringWidth(line));
+        expect(new Set(widths).size).toBe(1);
+      } finally {
+        process.stdout.columns = original;
+      }
+    });
+
+    it("aligns each wrapped line of a cell", () => {
+      const lines = atWidth([
+        "| Key | Note |",
+        "|-----|-----:|",
+        "| a | alpha beta gamma delta epsilon |",
+      ].join("\n"), 22).split("\n");
+      const body = lines.slice(lines.findIndex((line) => line.startsWith("├")) + 1, lines.findIndex((line) => line.startsWith("└")));
+      const description = body.map((line) => line.slice(1, -1).split("│")[1]!);
+      expect(description.length).toBeGreaterThan(1);
+      for (const line of description) {
+        expect(line.endsWith(" ")).toBe(true);
+        expect(line.at(-2)).not.toBe(" ");
+      }
+      expect(description.join("").replace(/ /g, "")).toBe("alphabetagammadeltaepsilon");
+    });
+  });
 });

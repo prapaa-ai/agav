@@ -69,7 +69,8 @@ describe("slash command argument completion", () => {
       await ui.type("/eff\t");
       await vi.waitFor(() => expect(ui.composer()).toMatch(/^❯ \/effort\s+\[minimal\|low\|medium\|high\|max\]/));
       await ui.type("\r");
-      await vi.waitFor(() => expect(shown(ui.rows(), "Current effort: low")).toBe(true));
+      await vi.waitFor(() => expect(shown(ui.rows(), "Reasoning effort")).toBe(true));
+      expect(ui.rows().find(row => row.includes("❯ low "))).toContain("· current");
     } finally { ui.unmount(); }
   });
 });
