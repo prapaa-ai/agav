@@ -40,10 +40,11 @@ import { AgentsTUI } from "./components/agents-tui.js";
 import { SkillsTUI } from "./components/skills-tui.js";
 import { JobsTUI } from "./components/jobs-tui.js";
 import { PermissionPicker } from "./components/permission-picker.js";
+import { EffortPicker } from "./components/effort-picker.js";
 import { CustomizeTUI } from "./components/customize-tui.js";
 import { LoginTUI } from "./components/login-tui.js";
 import { openExternal } from "./utils/open-external.js";
-import type { StatusBarSegments } from "./components/status-bar.js";
+import { formatPermissionSegment, type StatusBarSegments } from "./components/status-bar.js";
 import { formatOutputSpeed } from "./utils/output-speed.js";
 
 import { normalizeStatusBarLayout, isDefaultStatusBarLayout, type StatusBarLayout } from "./config/status-bar-layout.js";
@@ -304,6 +305,8 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
   const resourceTUIResolveRef = useRef<(() => void) | null>(null);
   const [permissionPickerActive, setPermissionPickerActive] = useState(false);
   const permissionPickerResolveRef = useRef<((mode?: AgavConfig["permissionMode"]) => void) | null>(null);
+  const [effortPickerActive, setEffortPickerActive] = useState(false);
+  const effortPickerResolveRef = useRef<((effort?: AgavConfig["effort"]) => void) | null>(null);
   const [customizeTUIActive, setCustomizeTUIActive] = useState(false);
   const customizeTUIResolveRef = useRef<(() => void) | null>(null);
   const [loginTUIActive, setLoginTUIActive] = useState(false);
@@ -357,6 +360,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     clearMessages,
     confirmTool,
     getEffectivePermissionMode,
+    effectivePermissionMode,
     setSessionPermissionMode,
     conversation,
     toolRegistry,
@@ -1710,6 +1714,10 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
               permissionPickerResolveRef.current = onDone;
               setPermissionPickerActive(true);
             } : undefined,
+            showEffortPicker: stdout.isTTY && stdin.isTTY ? (onDone) => {
+              effortPickerResolveRef.current = onDone;
+              setEffortPickerActive(true);
+            } : undefined,
             showCustomizeTUI: stdout.isTTY && process.stdin.isTTY ? (onDone: () => void) => {
               customizeTUIResolveRef.current = onDone;
               setCustomizeTUIActive(true);
@@ -2232,6 +2240,20 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
           />
         )}
 
+        {effortPickerActive && (
+          <EffortPicker
+            current={config.effort}
+            onDone={(effort) => {
+              setEffortPickerActive(false);
+              setPickerActive(false);
+              setInput("");
+              const resolve = effortPickerResolveRef.current;
+              effortPickerResolveRef.current = null;
+              resolve?.(effort);
+            }}
+          />
+        )}
+
         {customizeTUIActive && (
           <CustomizeTUI
             initialLayout={config.statusBar}
@@ -2242,6 +2264,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
               usage: tokenUsage.inputTokens + tokenUsage.outputTokens > 0 ? "… tokens" : "0 tokens",
               duration: lastTurnDurationMs != null ? "⏱ …" : "",
               speed: formatOutputSpeed(outputTokensPerSecond),
+              permission: formatPermissionSegment(effectivePermissionMode),
               sandbox: `sandbox: ${getSandboxName()}`,
               workspace: workspaceLabel,
               session: (sessionName ?? (sessionId ? sessionId.slice(0, 8) : ""))
@@ -2385,9 +2408,10 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
           hint={statusHint}
           psResponse={psResponse}
           psLoading={psLoading}
-          loopStatus={(() => { const ls = getLoopStatus(); return ls ? `⟳ Loop: "${ls.prompt}" every ${ls.interval} (tick #${ls.tickCount})` : undefined; })()}
+          loopStatus={() => { const ls = getLoopStatus(); return ls ? `⟳ Loop: "${ls.prompt}" every ${ls.interval} (tick #${ls.tickCount}) · next in ${ls.nextIn}` : undefined; }}
           workflowStatus={workflowBadge}
           sandboxBackend={`sandbox: ${getSandboxName()}`}
+          permissionMode={effectivePermissionMode}
           workspace={workspaceLabel}
           branchName={sessionName ?? sessionId?.slice(0, 8)}
           turnStartTime={turnStartTime}

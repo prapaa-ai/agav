@@ -181,6 +181,8 @@ interface UseAgentReturn {
    * the live decision that `config.permissionMode` does not.
    */
   getEffectivePermissionMode: () => AgavConfig["permissionMode"];
+  /** `getEffectivePermissionMode()` as of this render. */
+  effectivePermissionMode: AgavConfig["permissionMode"];
   /**
    * Explicitly set the session permission mode (clamped to the org floor).
    * Returns the mode actually applied after clamping.
@@ -2078,6 +2080,7 @@ export function useAgent(
     clearMessages,
     confirmTool,
     getEffectivePermissionMode,
+    effectivePermissionMode: getEffectivePermissionMode(),
     setSessionPermissionMode,
     conversation: conversationRef.current,
     toolRegistry: toolRegistryRef.current,
