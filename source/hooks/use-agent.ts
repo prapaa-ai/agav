@@ -42,6 +42,7 @@ import { ConfirmationQueue } from "../agent/confirmation-queue.js";
 import type { SubagentProgress } from "../agent/subagent-types.js";
 import { expandFileMentions } from "../utils/file-mentions.js";
 import { outputTokensPerSecond } from "../utils/output-speed.js";
+import { TurnActivity, formatTurnSummary } from "../utils/turn-summary.js";
 import { loadSkills, getCachedSkills } from "../skills/loader.js";
 import { createSkillTool } from "../skills/tool.js";
 import { makeAgentProgressTracker } from "../agent/subagent-progress.js";
@@ -173,14 +174,16 @@ interface UseAgentReturn {
   steer: (directive: string, subagentId?: string) => Promise<void>;
   cancelSubagent: (id: string) => void;
   clearMessages: () => void;
-  /** `expected` is the prompt the caller rendered; the answer is dropped if a different prompt is displayed by now. */
-  confirmTool: (choice: ConfirmResult, expected?: PendingConfirmation) => void;
+  /** `expected` is the prompt the caller rendered; the answer is dropped if a different prompt is displayed by now. Returns the answer delivered. */
+  confirmTool: (choice: ConfirmResult, expected?: PendingConfirmation) => ConfirmResult | undefined;
   /**
    * The permission mode in force for the session: the session "Always" override
    * when set, otherwise the config default, clamped to the org floor. Reflects
    * the live decision that `config.permissionMode` does not.
    */
   getEffectivePermissionMode: () => AgavConfig["permissionMode"];
+  /** `getEffectivePermissionMode()` as of this render. */
+  effectivePermissionMode: AgavConfig["permissionMode"];
   /**
    * Explicitly set the session permission mode (clamped to the org floor).
    * Returns the mode actually applied after clamping.
@@ -241,14 +244,16 @@ export function useAgent(
     turnStartTimeRef.current = ts;
     setTurnStartTime(ts);
   }, []);
-  /** Finalize the turn timer: compute duration from the ref, then clear both. */
-  const finalizeTurnTimer = useCallback(() => {
+  /** Finalize the turn timer: compute duration from the ref, then clear both. Returns the duration, if the timer was running. */
+  const finalizeTurnTimer = useCallback((): number | null => {
     const start = turnStartTimeRef.current;
-    if (start !== null) {
-      setLastTurnDurationMs(Date.now() - start);
+    const duration = start === null ? null : Date.now() - start;
+    if (duration !== null) {
+      setLastTurnDurationMs(duration);
     }
     turnStartTimeRef.current = null;
     setTurnStartTime(null);
+    return duration;
   }, []);
   const [toolCalls, setToolCalls] = useState<ToolCallInfo[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -719,11 +724,11 @@ export function useAgent(
   }, []);
 
   /** Resolve the oldest pending tool confirmation with the user's decision. */
-  const confirmTool = useCallback((choice: ConfirmResult, expected?: PendingConfirmation) => {
+  const confirmTool = useCallback((choice: ConfirmResult, expected?: PendingConfirmation): ConfirmResult | undefined => {
     if (attachedConfirmationRef.current) {
       if (expected && expected !== attachedConfirmationRef.current) return;
       attachedConfirmationRef.current.resolve(choice);
-      return;
+      return choice;
     }
     if (expected?.sessionApproval) return;
     // Only the queue's effective generic Always may widen session permission,
@@ -741,6 +746,7 @@ export function useAgent(
     // Reset the turn timer so it only counts active agent work, not time
     // spent waiting for the user to approve/deny a tool call.
     updateTurnStart(Date.now());
+    return resolvedChoice;
   }, []);
 
   /**
@@ -771,6 +777,8 @@ export function useAgent(
       const applied = clampPermissionMode(mode, configRef.current.orgPermissionFloor);
       sessionPermissionModeRef.current = applied;
       localPermissionOverrideRef.current = true;
+      // An earlier Always must not keep answering prompts once the mode is tightened.
+      if (applied !== "auto-accept") confirmationQueueRef.current.resetAutoAccept();
       // Persist immediately so the updated mode is recorded even if the session
       // ends before the next turn completes.
       saveNowRef.current?.();
@@ -1116,6 +1124,14 @@ export function useAgent(
         };
         resetSpeedWindow();
         let workerLaunch = false;
+        // What this turn did, for the dim summary line shown below the reply
+        // when it finishes. Display only: never sent to the model or exported.
+        const turnActivity = new TurnActivity();
+        const showTurnSummary = (durationMs: number | null, stopped: boolean) => {
+          if (durationMs === null || sessionRevision !== sessionRevisionRef.current) return;
+          const summary = formatTurnSummary(turnActivity, durationMs, stopped);
+          if (summary) setMessages((prev) => [...prev, { id: nextId(), role: "system", content: summary }]);
+        };
         const flushPartialText = (suffix = "") => {
           const partialText = currentText;
           currentText = "";
@@ -1505,6 +1521,7 @@ export function useAgent(
                 const resultOutput = event.output;
                 const resultDiffLines = event.diffLines;
                 const resolvedInput = resultToolCallId ? toolInputsRef.current.get(resultToolCallId) : undefined;
+                turnActivity.recordToolResult(resultToolName, resolvedInput, resultIsError);
                 setToolCalls((prev) => {
                   let matched = false;
                   return prev.map((tc) => {
@@ -1585,7 +1602,7 @@ export function useAgent(
                   ]);
                 }
                 setIsLoading(false);
-                finalizeTurnTimer();
+                showTurnSummary(finalizeTurnTimer(), false);
                 setSubagentStates([]);
                 setTokenUsage((currentUsage) => {
                   if (abortController.signal.aborted || requestEpoch !== requestEpochRef.current) return currentUsage;
@@ -1719,7 +1736,7 @@ export function useAgent(
                   },
                 ]);
                 setIsLoading(false);
-                finalizeTurnTimer();
+                showTurnSummary(finalizeTurnTimer(), true);
                 break;
               }
             }
@@ -1753,7 +1770,7 @@ export function useAgent(
             ]);
           }
           setIsLoading(false);
-          finalizeTurnTimer();
+          showTurnSummary(finalizeTurnTimer(), true);
         }
 
         // A cancelled explicit skill still spent tokens and produced a tool result.
@@ -2075,6 +2092,7 @@ export function useAgent(
     clearMessages,
     confirmTool,
     getEffectivePermissionMode,
+    effectivePermissionMode: getEffectivePermissionMode(),
     setSessionPermissionMode,
     conversation: conversationRef.current,
     toolRegistry: toolRegistryRef.current,

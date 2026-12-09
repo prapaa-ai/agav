@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ConfirmationQueue } from "../agent/confirmation-queue.js";
+import { ConfirmationQueue, blanketApprovalForbidden } from "../agent/confirmation-queue.js";
 
 describe("explicit-only confirmations", () => {
   it("does not auto-accept an explicit approval after blanket Always is enabled", async () => {
@@ -94,5 +94,32 @@ describe("explicit-only confirmations", () => {
 
     queue.resolve("yes");
     await expect(explicit).resolves.toBe("yes");
+  });
+});
+
+describe("leaving auto-accept", () => {
+  it("shows prompts again after resetAutoAccept, until Always is chosen once more", async () => {
+    const queue = new ConfirmationQueue();
+    let shown: any;
+    queue.bind((item) => { shown = item; });
+
+    const first = queue.enqueue({ toolName: "write_file", input: {} });
+    queue.resolve("always");
+    await expect(first).resolves.toBe("always");
+    await expect(queue.enqueue({ toolName: "edit_file", input: {} })).resolves.toBe("always");
+
+    queue.resetAutoAccept();
+    const asked = queue.enqueue({ toolName: "edit_file", input: {} });
+    expect(shown).toMatchObject({ toolName: "edit_file" });
+    expect(queue.resolve("always")).toBe("always");
+    await expect(asked).resolves.toBe("always");
+    await expect(queue.enqueue({ toolName: "write_file", input: {} })).resolves.toBe("always");
+  });
+
+  it("tells a floor that forbids blanket approval from one that allows it", () => {
+    expect(blanketApprovalForbidden(undefined)).toBe(false);
+    expect(blanketApprovalForbidden("auto-accept")).toBe(false);
+    expect(blanketApprovalForbidden("ask")).toBe(true);
+    expect(blanketApprovalForbidden("deny-writes")).toBe(true);
   });
 });

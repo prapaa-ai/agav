@@ -22,6 +22,7 @@ export type StatusBarItemId =
   | "usage"
   | "duration"
   | "speed"
+  | "permission"
   | "sandbox"
   | "session"
   | "hint";
@@ -32,7 +33,7 @@ export type StatusBarItemId =
  * visibility, not its position among the inline segments.
  */
 export const INLINE_STATUS_BAR_ITEMS: readonly StatusBarItemId[] = [
-  "model", "effort", "messages", "usage", "duration", "speed", "sandbox", "session", "workspace",
+  "model", "effort", "messages", "usage", "duration", "speed", "permission", "sandbox", "session", "workspace",
 ];
 
 /** One segment's on/off state within an ordered layout. */
@@ -69,6 +70,7 @@ export const STATUS_BAR_ITEMS: readonly StatusBarItemMeta[] = [
   { id: "usage", label: "Token usage", description: "Input/output/cache token counters" },
   { id: "duration", label: "Turn duration", description: "Elapsed or last turn time" },
   { id: "speed", label: "Output speed", description: "Output tokens per second for the last response (e.g. 42 tok/s)", defaultEnabled: false },
+  { id: "permission", label: "Permission mode", description: "Effective permission mode, shown unless it is ask (e.g. auto-accept)" },
   { id: "sandbox", label: "Sandbox", description: "Active sandbox backend" },
   { id: "session", label: "Session", description: "Short ID of the active session" },
   { id: "workspace", label: "Workspace", description: "Project directory and git branch (or short commit when detached)" },
