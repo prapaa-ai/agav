@@ -122,6 +122,8 @@ export interface CommandContext {
   showSkillsTUI: (onDone: () => void) => void
   /** Pick a session permission mode; undefined means cancelled. Interactive only. */
   showPermissionPicker?: (onDone: (mode?: AgavConfig["permissionMode"]) => void) => void
+  /** Pick a reasoning effort level; undefined means cancelled. Interactive only. */
+  showEffortPicker?: (onDone: (effort?: AgavConfig["effort"]) => void) => void
   /** Open the /customize overlay; only the interactive app supplies this. */
   showCustomizeTUI?: (onDone: () => void) => void
   /**
