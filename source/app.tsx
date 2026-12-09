@@ -2408,7 +2408,14 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
           hint={statusHint}
           psResponse={psResponse}
           psLoading={psLoading}
-          loopStatus={() => { const ls = getLoopStatus(); return ls ? `⟳ Loop: "${ls.prompt}" every ${ls.interval} (tick #${ls.tickCount}) · next in ${ls.nextIn}` : undefined; }}
+          loopStatus={() => {
+            const ls = getLoopStatus();
+            if (!ls) return undefined;
+            // Footer is one row: collapse line breaks and indentation, then cap the length. The stored prompt is unchanged.
+            const oneLine = ls.prompt.replace(/\s+/g, " ");
+            const shown = oneLine.length > 60 ? `${oneLine.slice(0, 59)}…` : oneLine;
+            return `⟳ Loop: "${shown}" every ${ls.interval} (tick #${ls.tickCount}) · next in ${ls.nextIn}`;
+          }}
           workflowStatus={workflowBadge}
           sandboxBackend={`sandbox: ${getSandboxName()}`}
           permissionMode={effectivePermissionMode}
