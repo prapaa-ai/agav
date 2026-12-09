@@ -41,6 +41,8 @@ interface Props {
   /** Informational one-line warning, e.g. a write target outside the project. */
   warning?: string;
   detachAvailable?: boolean;
+  /** Terminal rows the prompt may fill, after what the app shows under it. */
+  availableRows?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -88,7 +90,7 @@ function wordBoundsAt(text: string, offset: number): [number, number] {
 }
 
 /** Prompts the user to approve or reject a pending tool action. */
-export default function ToolConfirm({ toolName, input, diffLines, mcpServerName, onConfirm, subagentTask, explicitApprovalOnly, alwaysApprovesOnce, keybindings, warning, detachAvailable }: Props) {
+export default function ToolConfirm({ toolName, input, diffLines, mcpServerName, onConfirm, subagentTask, explicitApprovalOnly, alwaysApprovesOnce, keybindings, warning, detachAvailable, availableRows }: Props) {
   const detachResolver = React.useRef(new KeybindingResolver(keybindings, ["detachSession"]));
   const keyResolver = React.useRef(new KeybindingResolver(keybindings, ["cancel", "submit", "clearInput", "deleteWordBackward"]));
   usePointerMotion();
@@ -100,6 +102,12 @@ export default function ToolConfirm({ toolName, input, diffLines, mcpServerName,
   const detailOffset = detailPosition?.input === input ? detailPosition.offset : Number.POSITIVE_INFINITY;
   const updateDetailOffset = (offset: number) => {
     setDetailPosition({ input, offset });
+  };
+  const diffScroll = React.useRef<ScrollBoxControls | null>(null);
+  const [diffPosition, setDiffPosition] = React.useState<{ input: Props["input"]; offset: number }>();
+  const diffOffset = diffPosition?.input === input ? diffPosition.offset : Number.POSITIVE_INFINITY;
+  const updateDiffOffset = (offset: number) => {
+    setDiffPosition({ input, offset });
   };
   const [isFeedbackMode, setIsFeedbackMode] = React.useState(false);
   const feedbackModeRef = React.useRef(false);
@@ -416,6 +424,11 @@ export default function ToolConfirm({ toolName, input, diffLines, mcpServerName,
       detailScroll.current?.scrollBy(key.upArrow ? 1 : -1);
       return;
     }
+    // Set only while the diff overflows its region and is shown in a ScrollBox.
+    if (diffScroll.current && (key.upArrow || key.downArrow)) {
+      diffScroll.current.scrollBy(key.upArrow ? 1 : -1);
+      return;
+    }
     const match = keyResolver.current.feed(char, key);
     if (match.pending) return;
     if (char === "y" || char === "Y" || match.action === "submit") {
@@ -581,10 +594,43 @@ export default function ToolConfirm({ toolName, input, diffLines, mcpServerName,
       return { key: k, text: `  ${k}: ${k === "command" && shellCommand !== undefined ? visibleCommand(val) : val}`, truncated };
     });
 
-  // Show max 20 diff lines in preview
-  const maxDiffLines = 20;
-  const visibleDiff = diffLines?.slice(0, maxDiffLines);
-  const diffTruncated = diffLines && diffLines.length > maxDiffLines;
+  // Long diffs scroll in a region sized to the rows the rest of the prompt leaves free.
+  const diffPad = (line: DiffLine) => Math.max(3, String(line.lineNo ?? 0).length);
+  const diffText = (line: DiffLine) => line.type === "separator"
+    ? `${" ".repeat(diffPad(line))}   ...`
+    : `${line.lineNo != null ? String(line.lineNo).padStart(diffPad(line)) : " ".repeat(diffPad(line))} ${line.type === "remove" ? "- " : line.type === "add" ? "+ " : "  "}${line.text}`;
+  const diffRowCounts = (diffLines ?? []).map((line) => detailViewport([diffText(line)], detailWidth, 1).contentRows);
+  const wrappedRows = (text: string) => detailViewport([text], detailWidth, 1).contentRows;
+  const buttonRows = isFeedbackMode
+    ? wrappedRows(`Feedback for agent: ${liveRef.current.value} `) + wrappedRows(` [Enter] Submit denial  [Esc] Cancel  max ${MAX_FEEDBACK_LENGTH} characters`)
+    : wrappedRows(` [Y]es  [N]o  [D]eny with feedback ${explicitApprovalOnly ? "" : alwaysApprovesOnce ? " [A]lways (this call only: org policy) " : " [A]lways (auto-accept this session) "}`);
+  const chromeRows = (subagentTask ? 1 : 0) + 1 + (summary ? wrappedRows(`  ${summary}`) : 0) +
+    detailViewport(details.map(({ text }) => text), detailWidth, 1).contentRows +
+    (shownWarning ? wrappedRows(`  ⚠ ${shownWarning}`) : 0) + 3 + buttonRows; // diff margin, scroll hint, button margin
+  // Leave room for what the app shows under the prompt; standalone, assume the conservative command budget.
+  const maxDiffRows = Math.max(3, availableRows !== undefined ? availableRows - chromeRows : maxDetailRows);
+  const diffView = detailViewport((diffLines ?? []).map(diffText), detailWidth, maxDiffRows);
+  // The offset counts rows from the bottom, so the region starts at the top of the diff.
+  const diffTopRow = Math.max(0, diffView.contentRows - diffView.rows - Math.min(diffOffset, diffView.contentRows - diffView.rows));
+  let diffLinesShown = 0;
+  for (let row = 0; diffLinesShown < diffRowCounts.length && row < diffTopRow + diffView.rows; diffLinesShown++) {
+    row += diffRowCounts[diffLinesShown]!;
+  }
+  const renderDiffLine = (line: DiffLine, i: number) => {
+    const pad = diffPad(line);
+    const num = line.lineNo != null ? String(line.lineNo).padStart(pad) : " ".repeat(pad);
+
+    if (line.type === "separator") {
+      return <Text key={i} dimColor>{" ".repeat(pad)}   ...</Text>;
+    }
+    if (line.type === "remove") {
+      return <Text key={i} backgroundColor={theme.diffRemoveBg} color={theme.diffRemoveFg}>{num} {"- "}{line.text}</Text>;
+    }
+    if (line.type === "add") {
+      return <Text key={i} backgroundColor={theme.diffAddBg} color={theme.diffAddFg}>{num} {"+ "}{line.text}</Text>;
+    }
+    return <Text key={i} dimColor>{num} {"  "}{line.text}</Text>;
+  };
 
   return (
     <Box flexDirection="column" paddingX={1}>
@@ -613,26 +659,18 @@ export default function ToolConfirm({ toolName, input, diffLines, mcpServerName,
       ))}
       {shownWarning ? <Text color="yellow">  ⚠ {shownWarning}</Text> : null}
 
-      {visibleDiff && visibleDiff.length > 0 && (
+      {diffLines && diffLines.length > 0 && (diffView.overflows ? (
         <Box flexDirection="column" marginTop={1}>
-          {visibleDiff.map((line, i) => {
-            const pad = Math.max(3, String(line.lineNo ?? 0).length);
-            const num = line.lineNo != null ? String(line.lineNo).padStart(pad) : " ".repeat(pad);
-
-            if (line.type === "separator") {
-              return <Text key={i} dimColor>{" ".repeat(pad)}   ...</Text>;
-            }
-            if (line.type === "remove") {
-              return <Text key={i} backgroundColor={theme.diffRemoveBg} color={theme.diffRemoveFg}>{num} {"- "}{line.text}</Text>;
-            }
-            if (line.type === "add") {
-              return <Text key={i} backgroundColor={theme.diffAddBg} color={theme.diffAddFg}>{num} {"+ "}{line.text}</Text>;
-            }
-            return <Text key={i} dimColor>{num} {"  "}{line.text}</Text>;
-          })}
-          {diffTruncated && <Text dimColor>     ... {diffLines!.length - maxDiffLines} more lines</Text>}
+          <ScrollBox height={diffView.rows} controls={diffScroll} scrollOffset={diffOffset} onScrollChange={updateDiffOffset}>
+            {diffLines.map(renderDiffLine)}
+          </ScrollBox>
+          <Text dimColor>  ↑↓: Scroll diff ({diffLinesShown} of {diffLines.length} lines)</Text>
         </Box>
-      )}
+      ) : (
+        <Box flexDirection="column" marginTop={1}>
+          {diffLines.map(renderDiffLine)}
+        </Box>
+      ))}
 
       <Box marginTop={1}>
         {isFeedbackMode ? (
