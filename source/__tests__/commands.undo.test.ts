@@ -183,6 +183,20 @@ describe("commands/undo", () => {
     expect(getUndoStack()).toHaveLength(4);
   });
 
+  it("marks the diff as plain text so Markdown in the file is not rendered", async () => {
+    const dir = await tempDir("agav-undo-command-");
+    const file = join(dir, "README.md");
+    await writeFile(file, "Some intro text that is long enough to matter here.\n```ts\nconst a = 1;\n```\n- item one\n- item two", "utf8");
+    await pushUndo(file, "edit_file");
+    await writeFile(file, "Some intro text that is long enough to matter here.\n```ts\nconst a = 2;\n```\n- item one\n- item 2", "utf8");
+
+    const result = await undoCommand.execute("show 1", context);
+
+    expect(textOf(result)).toContain("```");
+    expect(textOf(result)).toContain("- - item 2");
+    expect(result).toMatchObject({ type: "message", plainText: true });
+  });
+
   it("says when reverting would delete a newly created file", async () => {
     const dir = await tempDir("agav-undo-command-");
     const file = join(dir, "created.txt");

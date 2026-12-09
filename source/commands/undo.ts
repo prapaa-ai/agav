@@ -35,6 +35,7 @@ async function showEntry(index: number, n: number): Promise<CommandResult> {
     return {
       type: "message",
       text: `${header}${note}\nDiff from the current file to the restored content:\n${lines.join("\n")}`,
+      plainText: true,
     }
   } catch (err) {
     return {
