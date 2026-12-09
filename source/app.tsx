@@ -39,6 +39,7 @@ import { AgentsTUI } from "./components/agents-tui.js";
 import { SkillsTUI } from "./components/skills-tui.js";
 import { JobsTUI } from "./components/jobs-tui.js";
 import { PermissionPicker } from "./components/permission-picker.js";
+import { EffortPicker } from "./components/effort-picker.js";
 import { CustomizeTUI } from "./components/customize-tui.js";
 import { LoginTUI } from "./components/login-tui.js";
 import { openExternal } from "./utils/open-external.js";
@@ -302,6 +303,8 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
   const resourceTUIResolveRef = useRef<(() => void) | null>(null);
   const [permissionPickerActive, setPermissionPickerActive] = useState(false);
   const permissionPickerResolveRef = useRef<((mode?: AgavConfig["permissionMode"]) => void) | null>(null);
+  const [effortPickerActive, setEffortPickerActive] = useState(false);
+  const effortPickerResolveRef = useRef<((effort?: AgavConfig["effort"]) => void) | null>(null);
   const [customizeTUIActive, setCustomizeTUIActive] = useState(false);
   const customizeTUIResolveRef = useRef<(() => void) | null>(null);
   const [loginTUIActive, setLoginTUIActive] = useState(false);
@@ -1708,6 +1711,10 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
               permissionPickerResolveRef.current = onDone;
               setPermissionPickerActive(true);
             } : undefined,
+            showEffortPicker: stdout.isTTY && stdin.isTTY ? (onDone) => {
+              effortPickerResolveRef.current = onDone;
+              setEffortPickerActive(true);
+            } : undefined,
             showCustomizeTUI: stdout.isTTY && process.stdin.isTTY ? (onDone: () => void) => {
               customizeTUIResolveRef.current = onDone;
               setCustomizeTUIActive(true);
@@ -2219,6 +2226,20 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
               const resolve = permissionPickerResolveRef.current;
               permissionPickerResolveRef.current = null;
               resolve?.(mode);
+            }}
+          />
+        )}
+
+        {effortPickerActive && (
+          <EffortPicker
+            current={config.effort}
+            onDone={(effort) => {
+              setEffortPickerActive(false);
+              setPickerActive(false);
+              setInput("");
+              const resolve = effortPickerResolveRef.current;
+              effortPickerResolveRef.current = null;
+              resolve?.(effort);
             }}
           />
         )}
