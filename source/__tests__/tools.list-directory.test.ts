@@ -128,6 +128,15 @@ describe("list_directory entry type", () => {
     expect((await listDirectoryTool.execute({ max_entries: 1, type: "files" })).output).toBe("w-file  7B");
   });
 
+  it("applies max_entries after directories_first sorting", async () => {
+    expect((await listDirectoryTool.execute({ directories_first: true, max_entries: 2 })).output).toBe(
+      "a-dir-link/\nz-dir/\n... 3 more entries omitted (max_entries: 2)",
+    );
+    expect((await listDirectoryTool.execute({ directories_first: true, max_entries: 4 })).output).toBe(
+      "a-dir-link/\nz-dir/\nw-file  7B\nx-other  7B\n... 1 more entry omitted (max_entries: 4)",
+    );
+  });
+
   it.each([0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, null, "2"])("rejects max_entries %s before reading", async (max_entries) => {
     const result = await listDirectoryTool.execute({ max_entries });
     expect(result).toEqual({ output: "max_entries must be a positive safe integer", isError: true });

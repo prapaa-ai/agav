@@ -30,7 +30,8 @@ export const listDirectoryTool: ToolDefinition = {
           description: "List directories before other entries, each group in alphabetical order (default: false)",
         },
         max_entries: {
-          type: "number",
+          type: "integer",
+          minimum: 1,
           description: "Maximum number of entries to show, applied after filtering and sorting; the number omitted is reported (default: no limit)",
         },
       },
@@ -90,7 +91,7 @@ export const listDirectoryTool: ToolDefinition = {
       if (maxEntries !== undefined && output.length > maxEntries) {
         const omitted = output.length - maxEntries;
         output.length = maxEntries;
-        output.push(`... ${omitted} more entries omitted (max_entries: ${maxEntries})`);
+        output.push(`... ${omitted} more ${omitted === 1 ? "entry" : "entries"} omitted (max_entries: ${maxEntries})`);
       }
 
       return { output: output.join("\n"), isError: false };

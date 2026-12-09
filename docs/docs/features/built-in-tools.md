@@ -92,6 +92,7 @@ all modes skip names starting with a dot, such as `.git`. Set
 into subdirectories or read file contents.
 Set `directories_first: true` to list directories before all other entries,
 keeping alphabetical order within each group.
+Set `max_entries` to a positive integer to cap the number of entries shown; the cap applies after filtering and sorting, and the output reports how many were omitted.
 
 ### `overview`
 
