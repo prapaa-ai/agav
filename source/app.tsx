@@ -440,6 +440,28 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     else setSystemMessages([{ id: `sys-${++sysMessageId}`, role: "system", content: text }]);
   }, [reportNotice]);
 
+  // Move a queued prompt back into the composer. A composer that already holds
+  // a draft is never overwritten, and the prompt stays queued.
+  const editQueuedRequest = useCallback((id: number) => {
+    const request = queueRef.current.find(queued => queued.id === id);
+    if (!request) return;
+    if (request.invocationReason) {
+      showStatusLine("Automated prompts can't be edited. Cancel it instead.");
+      return;
+    }
+    if ((readPromptRef.current?.() ?? inputRef.current).trim() || attachmentsRef.current.length > 0) {
+      showStatusLine("The prompt box already has a draft. Send or clear it first, then edit the queued prompt.");
+      return;
+    }
+    cancelQueuedRequest(id);
+    composerEditVersionRef.current++;
+    updateAttachments(request.attachments);
+    lastPasteRef.current = null;
+    setInput(request.text);
+    replaceVoicePromptRef.current?.(request.text);
+    setQueueActive(false);
+  }, [cancelQueuedRequest, showStatusLine, updateAttachments]);
+
   // An idle Ctrl+C over an unsent draft asks for a second press first: drafts are not saved to prompt history.
   const exitConfirmRef = useRef<{ id: string; timer: ReturnType<typeof setTimeout> } | null>(null);
   const clearExitConfirm = useCallback(() => {
@@ -2184,6 +2206,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
         <RequestQueue
           requests={queuedRequests.map(request => ({ id: request.id, text: request.text, attachmentCount: request.attachments.length }))}
           onCancel={cancelQueuedRequest}
+          onEdit={editQueuedRequest}
           active={queueActive && !pickerActive && !workflowConsent && !pendingConfirmation && !pendingContextWindowRequest}
           onClose={() => setQueueActive(false)} onActivate={() => setQueueActive(true)} columns={termCols}
         />
