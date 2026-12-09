@@ -18,6 +18,7 @@ import { pointerSelect } from "./components/hover-text.js";
 import WorkflowConsent from "./components/workflow-consent.js";
 import ContextWindowPrompt from "./components/context-window-prompt.js";
 import { DEFAULT_UNKNOWN_CONTEXT_WINDOW } from "./agent/loop.js";
+import { blanketApprovalForbidden } from "./agent/confirmation-queue.js";
 import ToolDetailPanel from "./components/tool-detail-panel.js";
 import PlanDetailPanel from "./components/plan-detail-panel.js";
 import SubagentDisplay from "./components/subagent-display.js";
@@ -115,6 +116,7 @@ interface QueuedRequest {
 let sysMessageId = 0;
 /** How long the "Press Ctrl+C again to exit" notice waits for the second press. */
 const EXIT_CONFIRM_MS = 3000;
+const AUTO_ACCEPT_NOTICE = "Auto-accept is on for this session. Turn it off with /permission ask.";
 
 // One ToolConfirm per confirmation request, so no editor or selection state carries over to the next
 // prompt. Keyed on the request object: two queued requests can carry the same tool and input.
@@ -2195,9 +2197,16 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
             diffLines={pendingConfirmation.diffLines}
             mcpServerName={pendingConfirmation.mcpServerName}
             warning={pendingConfirmation.warning}
-            onConfirm={(choice) => confirmTool(choice, keyStartConfirmationRef.current ?? pendingConfirmation ?? undefined)}
+            onConfirm={(choice) => {
+              const answer = confirmTool(choice, keyStartConfirmationRef.current ?? pendingConfirmation ?? undefined);
+              // A worker session applies these two limits itself, after the answer is sent.
+              if (answer === "always" && pendingConfirmation.toolName !== "run_background_job" && !blanketApprovalForbidden(config.orgPermissionFloor)) {
+                setSystemMessages([{ id: `sys-${++sysMessageId}`, role: "system", content: AUTO_ACCEPT_NOTICE }]);
+              }
+            }}
             subagentTask={pendingConfirmation.subagentTask}
             explicitApprovalOnly={pendingConfirmation.explicitApprovalOnly}
+            alwaysApprovesOnce={blanketApprovalForbidden(config.orgPermissionFloor)}
             keybindings={keybindings}
           />
         )}

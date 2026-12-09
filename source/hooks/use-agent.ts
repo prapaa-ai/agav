@@ -173,8 +173,8 @@ interface UseAgentReturn {
   steer: (directive: string, subagentId?: string) => Promise<void>;
   cancelSubagent: (id: string) => void;
   clearMessages: () => void;
-  /** `expected` is the prompt the caller rendered; the answer is dropped if a different prompt is displayed by now. */
-  confirmTool: (choice: ConfirmResult, expected?: PendingConfirmation) => void;
+  /** `expected` is the prompt the caller rendered; the answer is dropped if a different prompt is displayed by now. Returns the answer delivered. */
+  confirmTool: (choice: ConfirmResult, expected?: PendingConfirmation) => ConfirmResult | undefined;
   /**
    * The permission mode in force for the session: the session "Always" override
    * when set, otherwise the config default, clamped to the org floor. Reflects
@@ -721,11 +721,11 @@ export function useAgent(
   }, []);
 
   /** Resolve the oldest pending tool confirmation with the user's decision. */
-  const confirmTool = useCallback((choice: ConfirmResult, expected?: PendingConfirmation) => {
+  const confirmTool = useCallback((choice: ConfirmResult, expected?: PendingConfirmation): ConfirmResult | undefined => {
     if (attachedConfirmationRef.current) {
       if (expected && expected !== attachedConfirmationRef.current) return;
       attachedConfirmationRef.current.resolve(choice);
-      return;
+      return choice;
     }
     if (expected?.sessionApproval) return;
     // Only the queue's effective generic Always may widen session permission,
@@ -743,6 +743,7 @@ export function useAgent(
     // Reset the turn timer so it only counts active agent work, not time
     // spent waiting for the user to approve/deny a tool call.
     updateTurnStart(Date.now());
+    return resolvedChoice;
   }, []);
 
   /**
@@ -773,6 +774,8 @@ export function useAgent(
       const applied = clampPermissionMode(mode, configRef.current.orgPermissionFloor);
       sessionPermissionModeRef.current = applied;
       localPermissionOverrideRef.current = true;
+      // An earlier Always must not keep answering prompts once the mode is tightened.
+      if (applied !== "auto-accept") confirmationQueueRef.current.resetAutoAccept();
       // Persist immediately so the updated mode is recorded even if the session
       // ends before the next turn completes.
       saveNowRef.current?.();

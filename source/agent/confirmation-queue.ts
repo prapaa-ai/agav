@@ -17,6 +17,11 @@ export interface QueuedConfirmation {
 
 type SetPendingFn = (confirmation: QueuedConfirmation | null) => void;
 
+/** True when the org floor forbids a blanket session-wide auto-accept. */
+export function blanketApprovalForbidden(floor: PermissionMode | undefined): boolean {
+  return floor !== undefined && floor !== "auto-accept";
+}
+
 export class ConfirmationQueue {
   private queue: QueuedConfirmation[] = [];
   private activeItem: QueuedConfirmation | null = null;
@@ -39,9 +44,12 @@ export class ConfirmationQueue {
     this.permissionFloor = floor;
   }
 
-  /** True when the org floor forbids a blanket session-wide auto-accept. */
   private blanketApprovalForbidden(): boolean {
-    return this.permissionFloor !== undefined && this.permissionFloor !== "auto-accept";
+    return blanketApprovalForbidden(this.permissionFloor);
+  }
+
+  resetAutoAccept(): void {
+    this.autoAccept = false;
   }
 
   /** `signal` withdraws the prompt: aborting resolves it as "no" and removes it from display/queue. */
