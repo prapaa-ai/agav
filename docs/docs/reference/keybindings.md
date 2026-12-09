@@ -28,12 +28,13 @@ Agav loads defaults, then `~/.agav/keybindings.json`, then `./.agav/keybindings.
 | Clear input | `Ctrl+U` |
 | Delete previous word | `Ctrl+W` |
 | Edit last prompt | `Ctrl+P` |
+| Edit prompt in `$VISUAL` / `$EDITOR` (`editExternal`) | `Ctrl+X Ctrl+E` |
 | Retry last turn | `Ctrl+R` |
 | Command palette | `Ctrl+K Ctrl+P` |
 | Show keybindings | `Ctrl+K Ctrl+S` |
 | Clear screen | `Ctrl+L` |
 | Detach a worker-owned session, including at approval prompts (`detachSession`) | `Ctrl+D` |
-| Cut prompt text | `Ctrl+X` |
+| Cut the selected text in an approval prompt's feedback field | `Ctrl+X` |
 | Open the request queue when requests are queued; otherwise exit while idle with an empty prompt | `Ctrl+Q` |
 
 ## Ctrl, Cmd, and Option on macOS
@@ -138,6 +139,14 @@ Press **Shift+Enter** to insert a newline instead of sending the message. This r
 The prompt footer only advertises the bindings your terminal can actually send, so whatever it shows will work. Set `AGAV_KITTY_KEYBOARD=0` to force legacy encoding if a terminal answers the protocol query but handles it badly, or `AGAV_KITTY_KEYBOARD=1` to force the protocol on.
 
 > **macOS Terminal.app** implements neither the Kitty protocol nor CSI-u. Use `Ctrl+J`, or enable **Option+Enter** via Settings → Profiles → Keyboard → check "Use Option as Meta key".
+
+## Editing the prompt in your editor
+
+Press **Ctrl+X Ctrl+E** to open the current draft in your own editor. Agav writes the draft to a temporary file, hands the terminal to `$VISUAL` (or `$EDITOR` when `$VISUAL` is unset), and loads the saved file back into the composer when the editor exits. Nothing is sent: review the text and press Enter as usual. The temporary file is deleted afterwards, and the single trailing newline most editors add on save is dropped.
+
+The value runs through your shell, so it can carry arguments. GUI editors need their wait flag so they do not return immediately, for example `export VISUAL="code --wait"`. Attachment placeholders such as `<<Pasted #1 · …>>` come back unchanged and still resolve to their attachments. Deleting a placeholder in the editor removes that attachment, as Backspace over it does in the composer. A trailing newline you typed in the draft is kept.
+
+If neither variable is set, or the editor exits with a non-zero status (for example `:cq` in Vim), the draft stays as it was and Agav shows a short notice. Rebind or unbind the chord with the `editExternal` action.
 
 ## Copying output
 

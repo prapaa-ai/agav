@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from "react";
 import stringWidth from "string-width";
-import { Box, Text, useInput, useStdin, useStdout, type DOMElement, type MouseEventData } from "../ink/index.js";
+import { Box, Text, useApp, useInput, useStdin, useStdout, type DOMElement, type MouseEventData } from "../ink/index.js";
 import { pointerSelect, usePointerMotion } from "./hover-text.js";
 import { KeybindingResolver, PROMPT_ACTIONS, formatKeybinding, formatUsableKeybinding, normalizeKeyEvent, type Keybindings } from "../config/keybindings.js";
 import { loadPromptHistory, savePromptHistory } from "../config/prompt-history.js";
@@ -9,6 +9,7 @@ import { readdir, realpath } from "node:fs/promises";
 import { relative, resolve, sep } from "node:path";
 import { ATTACHMENT_TILE_RE, attachmentTileScanner, attachmentTileForId } from "../utils/attachments.js";
 import { submissionCarriesApiKey } from "../account/credential-input.js";
+import { NO_EDITOR_MESSAGE, editInExternalEditor, externalEditorCommand, type ExternalEditResult } from "../utils/external-editor.js";
 
 /** Metadata for a slash command suggestion. */
 export interface CommandInfo {
@@ -51,6 +52,8 @@ interface Props {
   onRegisterExpand?: (fn: (id: number, fullText: string) => boolean) => void;
   /** Opens/previews the attachment a tile click resolved to, instead of moving the caret. */
   onOpenAttachment?: (id: number) => void;
+  /** Shows a short notice, e.g. why the external editor could not be used. */
+  onNotice?: (message: string) => void;
   disabled?: boolean;
   /**
    * When true, arrow keys do not cycle through prompt history.
@@ -307,10 +310,13 @@ function matchingHistoryEntries(history: string[], prefix: string): string[] {
 }
 
 /** Renders the interactive prompt with history, completion, and paste handling. */
-export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPaste, canExpandPaste = false, onRemoveAttachment, onClearAttachments, onRegisterInsert, onRegisterReplace, onRegisterRead, onRegisterExpand, onOpenAttachment, disabled, readOnly = false, ownsVoiceControls, suppressHistory = false, commands = [], keybindings, enhancedKeyboard = false, resumeUserMessages, agentLock, agentNames = [] }: Props) {
+export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPaste, canExpandPaste = false, onRemoveAttachment, onClearAttachments, onRegisterInsert, onRegisterReplace, onRegisterRead, onRegisterExpand, onOpenAttachment, onNotice, disabled, readOnly = false, ownsVoiceControls, suppressHistory = false, commands = [], keybindings, enhancedKeyboard = false, resumeUserMessages, agentLock, agentNames = [] }: Props) {
   const { isRawModeSupported } = useStdin();
   const { stdout } = useStdout();
+  const { suspendTerminal } = useApp();
   const [, bumpCursor] = useState(0);
+  /** Set while the draft is open in the external editor, so the chord cannot stack editors. */
+  const externalEditRef = useRef(false);
 
   // The live buffer: the text and caret as of the last key we handled.
   //
@@ -743,6 +749,44 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
         if (previous) {
           applyEdit(previous, previous.length);
         }
+        return;
+      }
+      if (match.action === "editExternal") {
+        if (externalEditRef.current) return;
+        if (!externalEditorCommand()) {
+          onNotice?.(NO_EDITOR_MESSAGE);
+          return;
+        }
+        externalEditRef.current = true;
+        clearSelection();
+        // `value` here is the live buffer (shadowed above), so keys typed
+        // before the last commit go to the editor too.
+        const draft = value;
+        void (async () => {
+          // Assigned inside the suspend callback, which TypeScript cannot follow.
+          let result = { ok: false, message: "Editor failed; prompt left unchanged." } as ExternalEditResult;
+          try {
+            // Ink hands the editor a normal tty and restores the alternate
+            // screen and bracketed paste the editor turns off on exit.
+            await suspendTerminal(async () => {
+              result = await editInExternalEditor(draft);
+            }, { childProcess: true });
+          } catch (error) {
+            result = { ok: false, message: `Editor failed: ${(error as Error).message}` };
+          } finally {
+            externalEditRef.current = false;
+          }
+          // Loaded, not submitted: the user reviews the text in the composer first.
+          if (!result.ok) {
+            onNotice?.(result.message);
+            return;
+          }
+          applyEdit(result.text, result.text.length);
+          // A tile deleted in the editor drops its attachment, as Backspace over a tile does.
+          for (const [, id] of draft.matchAll(attachmentTileScanner())) {
+            if (!attachmentTileForId(Number(id)).test(result.text)) onRemoveAttachment?.(Number(id));
+          }
+        })();
         return;
       }
       if (match.action === "openCommandPalette") {
