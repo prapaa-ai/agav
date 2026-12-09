@@ -33,6 +33,7 @@ Agav loads defaults, then `~/.agav/keybindings.json`, then `./.agav/keybindings.
 | Command palette | `Ctrl+K Ctrl+P` |
 | Show keybindings | `Ctrl+K Ctrl+S` |
 | Clear screen | `Ctrl+L` |
+| Suspend Agav to the shell (`suspend`; macOS and Linux, while idle) | `Ctrl+Z` |
 | Detach a worker-owned session, including at approval prompts (`detachSession`) | `Ctrl+D` |
 | Cut the selected text in an approval prompt's feedback field | `Ctrl+X` |
 | Open the request queue when requests are queued; otherwise exit while idle with an empty prompt | `Ctrl+Q` |
@@ -147,6 +148,10 @@ Press **Ctrl+X Ctrl+E** to open the current draft in your own editor. Agav write
 The value runs through your shell, so it can carry arguments. GUI editors need their wait flag so they do not return immediately, for example `export VISUAL="code --wait"`. Attachment placeholders such as `<<Pasted #1 · …>>` come back unchanged and still resolve to their attachments. Deleting a placeholder in the editor removes that attachment, as Backspace over it does in the composer. A trailing newline you typed in the draft is kept.
 
 If neither variable is set, or the editor exits with a non-zero status (for example `:cq` in Vim), the draft stays as it was and Agav shows a short notice. Rebind or unbind the chord with the `editExternal` action.
+
+## Suspending to the shell
+
+On macOS and Linux, press **Ctrl+Z** while Agav is idle to drop back to your shell. Agav restores the terminal and stops itself with `SIGTSTP`, like any other job. Run `fg` to resume the same session: the composer keeps your draft and the screen is redrawn. While a turn or tool confirmation is active, and on Windows, Ctrl+Z shows a short notice instead. Rebind or unbind the shortcut with the `suspend` action.
 
 ## Copying output
 

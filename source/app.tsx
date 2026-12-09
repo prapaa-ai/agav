@@ -1278,6 +1278,29 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
       resetDisplay();
       return;
     }
+    // On macOS a forwarded Cmd counts as Ctrl for bindings; Cmd+Z is undo, not suspend.
+    if (match.action === "suspend" && !key.super) {
+      if (process.platform === "win32") {
+        showStatusLine("Suspending to the shell isn't supported on Windows.");
+      } else if (isLoading || requestPendingRef.current || pendingConfirmation || workflowAbortRef.current || shellAbortRef.current) {
+        showStatusLine("Can't suspend while a turn or confirmation is active.");
+      } else {
+        // Hand the terminal back to the shell as for a full-screen child, stop
+        // with SIGTSTP, and take it back (with a full redraw) on `fg`. Stop the
+        // whole process group, as vim does, so a wrapper such as npx stops too
+        // and the shell sees the job as stopped.
+        const resumeTerminal = suspendTerminalSync({ childProcess: true });
+        process.once("SIGCONT", resumeTerminal);
+        try {
+          process.kill(0, "SIGTSTP");
+        } catch (error) {
+          process.off("SIGCONT", resumeTerminal);
+          resumeTerminal();
+          showStatusLine(error instanceof Error ? error.message : String(error), true);
+        }
+      }
+      return;
+    }
     if (match.action === "scrollUp") { docControls.current?.scrollBy(5); return; }
     if (match.action === "scrollDown") { docControls.current?.scrollBy(-5); return; }
     if (match.action === "scrollTop") { docControls.current?.scrollToTop(); return; }
