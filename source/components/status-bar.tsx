@@ -4,6 +4,7 @@ import { getRandomHint } from "../utils/hints.js";
 import { formatOutputSpeed } from "../utils/output-speed.js";
 import { terminalRelativePaths } from "../utils/display-path.js";
 import type { ClipboardNotice } from "../ink/termio/clipboard.js";
+import type { PermissionMode } from "../config/config.js";
 import {
   defaultStatusBarLayout,
   enabledStatusBarItems,
@@ -34,6 +35,8 @@ interface Props {
   /** Background workflow activity, e.g. "workflows: 1 running · 2 need approval" (omitted when idle). */
   workflowStatus?: string;
   sandboxBackend?: string;
+  /** Effective session permission mode, after org-floor clamping. */
+  permissionMode?: PermissionMode;
   /** Pre-formatted workspace segment, e.g. "agav (feat/footer)". */
   workspace?: string;
   branchName?: string;
@@ -84,6 +87,11 @@ export function formatDuration(ms: number): string {
  */
 export type StatusBarSegments = Partial<Record<StatusBarItemId, string>>;
 
+/** Empty in the default `ask` mode, so ordinary footers do not grow. */
+export function formatPermissionSegment(mode?: PermissionMode): string {
+  return mode && mode !== "ask" ? mode : "";
+}
+
 /**
  * Join the enabled segments in the layout's order with the footer's separator,
  * skipping any segment that has no text for the current session (e.g. no
@@ -91,17 +99,21 @@ export type StatusBarSegments = Partial<Record<StatusBarItemId, string>>;
  * exact rendering the footer uses.
  */
 export function buildStatusBarText(segments: StatusBarSegments, layout?: StatusBarLayout): string {
+  return statusBarPieces(segments, layout).map((piece) => piece.text).join(" · ");
+}
+
+function statusBarPieces(segments: StatusBarSegments, layout?: StatusBarLayout): { id: StatusBarItemId; text: string }[] {
   const resolved = normalizeStatusBarLayout(layout ?? defaultStatusBarLayout());
   const inline = new Set<StatusBarItemId>(INLINE_STATUS_BAR_ITEMS);
-  const pieces: string[] = [];
+  const pieces: { id: StatusBarItemId; text: string }[] = [];
   for (const id of enabledStatusBarItems(resolved)) {
     // The hint is a separate line, never an inline segment, so it can never
     // join the comma-separated list even if its text is supplied.
     if (!inline.has(id)) continue;
     const text = segments[id];
-    if (text) pieces.push(text);
+    if (text) pieces.push({ id, text });
   }
-  return pieces.join(" · ");
+  return pieces;
 }
 
 /** Renders model, token, and hint status information. */
@@ -122,6 +134,7 @@ export default function StatusBar({
   loopStatus,
   workflowStatus,
   sandboxBackend,
+  permissionMode,
   workspace,
   branchName,
   turnStartTime,
@@ -190,9 +203,9 @@ export default function StatusBar({
   const hintEnabled = isStatusBarItemEnabled(normalizeStatusBarLayout(layout ?? defaultStatusBarLayout()), "hint");
 
   // Each segment's formatted text, keyed by its layout id. Empty strings are
-  // skipped by buildStatusBarText, so an absent sandbox/session/duration leaves
+  // skipped by statusBarPieces, so an absent sandbox/session/duration leaves
   // no dangling separator — identical to the historical footer.
-  const statusText = buildStatusBarText({
+  const statusPieces = statusBarPieces({
     workspace: workspace || "",
     model: `${provider}/${model}`,
     effort: `effort: ${effort}`,
@@ -200,13 +213,21 @@ export default function StatusBar({
     usage: parts.join(" "),
     duration: durationText,
     speed: formatOutputSpeed(outputSpeed),
+    permission: formatPermissionSegment(permissionMode),
     sandbox: sandboxBackend || "",
     session: branchName ? `session: ${branchName}` : "",
   }, layout);
 
   return (
     <Box flexDirection="column" marginTop={1}>
-      <Text dimColor>{statusText}</Text>
+      <Text dimColor>
+        {statusPieces.map(({ id, text }, index) => (
+          <React.Fragment key={id}>
+            {index > 0 ? " · " : ""}
+            {id === "permission" && permissionMode === "auto-accept" ? <Text color="yellow">{text}</Text> : text}
+          </React.Fragment>
+        ))}
+      </Text>
       {agentLock && (
         <Text color={agentLock.full ? "red" : "yellow"} dimColor>
           {"🔒 agent: "}{agentLock.name}{agentLock.full ? " (full)" : " (read-only)"}
