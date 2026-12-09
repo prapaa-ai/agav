@@ -37,7 +37,11 @@ export async function editInExternalEditor(
   const dir = await mkdtemp(join(tmpdir(), "agav-prompt-"));
   const file = join(dir, "prompt.md");
   try {
-    await writeFile(file, text, "utf-8");
+    try {
+      await writeFile(file, text, "utf-8");
+    } catch (error) {
+      return { ok: false, message: `Could not write the prompt for the editor: ${(error as Error).message}` };
+    }
     const failure = await new Promise<string | null>((resolve) => {
       const child = spawn(`${editor} ${quotePath(file)}`, { stdio: "inherit", shell: true, env });
       child.on("error", (error) => resolve(`Editor failed to start: ${error.message}`));
@@ -47,12 +51,15 @@ export async function editInExternalEditor(
       });
     });
     if (failure) return { ok: false, message: failure };
-    const saved = await readFile(file, "utf-8");
+    let saved: string;
+    try {
+      saved = await readFile(file, "utf-8");
+    } catch (error) {
+      return { ok: false, message: `Could not read the edited prompt: ${(error as Error).message}` };
+    }
     // Editors end a saved file with a newline the user never typed; drop it
     // unless the draft already ended with one.
     return { ok: true, text: /\n$/.test(text) ? saved : saved.replace(/\r?\n$/, "") };
-  } catch (error) {
-    return { ok: false, message: `Could not read the edited prompt: ${(error as Error).message}` };
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

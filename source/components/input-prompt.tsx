@@ -311,7 +311,7 @@ function matchingHistoryEntries(history: string[], prefix: string): string[] {
 
 /** Renders the interactive prompt with history, completion, and paste handling. */
 export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPaste, canExpandPaste = false, onRemoveAttachment, onClearAttachments, onRegisterInsert, onRegisterReplace, onRegisterRead, onRegisterExpand, onOpenAttachment, onNotice, disabled, readOnly = false, ownsVoiceControls, suppressHistory = false, commands = [], keybindings, enhancedKeyboard = false, resumeUserMessages, agentLock, agentNames = [] }: Props) {
-  const { isRawModeSupported, stdin } = useStdin();
+  const { isRawModeSupported } = useStdin();
   const { stdout } = useStdout();
   const { suspendTerminal } = useApp();
   const [, bumpCursor] = useState(0);
@@ -766,21 +766,11 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
           // Assigned inside the suspend callback, which TypeScript cannot follow.
           let result = { ok: false, message: "Editor failed; prompt left unchanged." } as ExternalEditResult;
           try {
+            // Ink hands the editor a normal tty and restores the alternate
+            // screen and bracketed paste the editor turns off on exit.
             await suspendTerminal(async () => {
-              // Suspending keeps raw mode and leaves stdin flowing. Give the
-              // editor a normal tty: cooked mode, stdin paused so Node does not
-              // take the editor's keystrokes, and a visible cursor. Resuming
-              // re-hides the cursor and resumes stdin.
-              const wasRaw = stdin.isTTY && stdin.isRaw;
-              if (wasRaw) stdin.setRawMode(false);
-              stdin.pause();
-              stdout?.write("\x1b[?25h");
-              try {
-                result = await editInExternalEditor(draft);
-              } finally {
-                if (wasRaw) stdin.setRawMode(true);
-              }
-            });
+              result = await editInExternalEditor(draft);
+            }, { childProcess: true });
           } catch (error) {
             result = { ok: false, message: `Editor failed: ${(error as Error).message}` };
           } finally {
