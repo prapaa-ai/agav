@@ -7,7 +7,7 @@ import { createProvider } from "../providers/registry.js";
 import { render } from "../ink/index.js";
 
 vi.mock("../config/config.js", async (original) => ({ ...await original<typeof import("../config/config.js")>(), loadConfig: vi.fn() }));
-vi.mock("../config/keybindings.js", () => ({ loadKeybindings: async () => ({}) }));
+vi.mock("../config/keybindings.js", () => ({ setKeyHintCapabilities: () => {}, loadKeybindings: async () => ({}) }));
 vi.mock("../config/history.js", () => ({ listSessions: async () => [] }));
 vi.mock("../providers/registry.js", () => ({ createProvider: vi.fn() }));
 vi.mock("../ink/index.js", () => ({ render: vi.fn(() => ({ waitUntilExit: async () => { } })) }));

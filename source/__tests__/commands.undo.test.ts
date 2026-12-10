@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -159,5 +159,108 @@ describe("commands/undo", () => {
   it("advertises list in its usage", () => {
     expect(undoCommand.usage).toContain("/undo list");
     expect(undoCommand.usage).toContain("/undo <n>");
+  });
+
+  it("shows the diff the selected entry would restore without reverting", async () => {
+    const dir = await tempDir("agav-undo-command-");
+    const file = join(dir, "note.txt");
+    await writeFile(file, "one\ntwo", "utf8");
+    await pushUndo(file, "edit_file");
+    await writeFile(file, "one\nTWO", "utf8");
+    await threeTrackedFiles();
+
+    // The edited file is now entry 4, the oldest of four.
+    const text = textOf(await undoCommand.execute("show 4", context));
+
+    expect(text).toBe(
+      `Undo entry 4: edit_file → ${file}\n` +
+      "Diff from the current file to the restored content:\n" +
+      "  one\n" +
+      "- TWO\n" +
+      "+ two",
+    );
+    await expect(readFile(file, "utf8")).resolves.toBe("one\nTWO");
+    expect(getUndoStack()).toHaveLength(4);
+  });
+
+  it("marks the diff as plain text so Markdown in the file is not rendered", async () => {
+    const dir = await tempDir("agav-undo-command-");
+    const file = join(dir, "README.md");
+    await writeFile(file, "Some intro text that is long enough to matter here.\n```ts\nconst a = 1;\n```\n- item one\n- item two", "utf8");
+    await pushUndo(file, "edit_file");
+    await writeFile(file, "Some intro text that is long enough to matter here.\n```ts\nconst a = 2;\n```\n- item one\n- item 2", "utf8");
+
+    const result = await undoCommand.execute("show 1", context);
+
+    expect(textOf(result)).toContain("```");
+    expect(textOf(result)).toContain("- - item 2");
+    expect(result).toMatchObject({ type: "message", plainText: true });
+  });
+
+  it("says when reverting would delete a newly created file", async () => {
+    const dir = await tempDir("agav-undo-command-");
+    const file = join(dir, "created.txt");
+    await pushUndo(file, "write_file");
+    await writeFile(file, "new", "utf8");
+
+    const text = textOf(await undoCommand.execute("show 1", context));
+
+    expect(text).toBe(`Undo entry 1: write_file → ${file}\nThe file was created by this change; reverting would delete it.`);
+    await expect(readFile(file, "utf8")).resolves.toBe("new");
+    expect(getUndoStack()).toHaveLength(1);
+  });
+
+  it("says when the file already matches the content it would restore", async () => {
+    const file = await trackedFile();
+    await writeFile(file, "before", "utf8");
+
+    const text = textOf(await undoCommand.execute("show 1", context));
+
+    expect(text).toBe(`Undo entry 1: file-write → ${file}\nThe file already matches the content reverting would restore.`);
+    expect(getUndoStack()).toHaveLength(1);
+  });
+
+  it("rejects invalid entry numbers for show like /undo <n> does", async () => {
+    const files = await threeTrackedFiles();
+
+    for (const bad of ["0", "4", "1.5", "-1", "2x", "+2", ""]) {
+      const args = `show ${bad}`.trim();
+      const text = textOf(await undoCommand.execute(args, context));
+      expect(text, `args=${args}`).toBe(
+        `Invalid undo entry: ${args}. Use /undo list to see entry numbers (1-3).\n\n${undoCommand.usage}`,
+      );
+    }
+
+    expect(getUndoStack()).toHaveLength(3);
+    for (let i = 0; i < 3; i++) {
+      await expect(readFile(files[i]!, "utf8")).resolves.toBe(`after-${i}`);
+    }
+  });
+
+  it("advertises show in its usage", () => {
+    expect(undoCommand.usage).toContain("/undo show <n>");
+    expect(undoCommand.usage).toMatch(/^Usage: \/undo \[list\|show <n>\|<n>\]/);
+  });
+
+  it("reports a filesystem failure without dropping the entry so retry succeeds", async () => {
+    const dir = await tempDir("agav-undo-cmd-fail-");
+    const target = join(dir, "created-path");
+    await pushUndo(target, "write_file");
+    await mkdir(target);
+
+    const bareFailure = textOf(await undoCommand.execute("", context));
+    expect(bareFailure).toContain("Undo failed:");
+    expect(getUndoStack()).toHaveLength(1);
+
+    const indexedFailure = textOf(await undoCommand.execute("1", context));
+    expect(indexedFailure).toContain("Undo failed:");
+    expect(getUndoStack()).toHaveLength(1);
+
+    await rm(target, { recursive: true, force: true });
+    await writeFile(target, "created", "utf8");
+
+    const retry = textOf(await undoCommand.execute("", context));
+    expect(retry).toContain("Reverted write_file");
+    expect(hasUndo()).toBe(false);
   });
 });

@@ -1,6 +1,6 @@
 import React from "react";
 import { Text } from "../ink/index.js";
-import { Marked } from "marked";
+import { Marked, type Token } from "marked";
 import { markedTerminal } from "marked-terminal";
 import chalk from "chalk";
 import stringWidth from "string-width";
@@ -23,9 +23,19 @@ function renderInlineToken(t: any): string {
     case "strong": return chalk.bold(inner);
     case "em": return chalk.italic(inner);
     case "del": return chalk.strikethrough(inner);
-    case "link": return t.title ? `${chalk.underline.blue(inner)} (${t.href})` : chalk.underline.blue(inner);
+    case "link": return renderLink(inner, t.href);
     default: return inner;
   }
+}
+
+/**
+ * Render a link as its label followed by the destination, or just the
+ * destination when the label already is the URL. Shared by prose and table
+ * cells so a link's destination stays visible wherever it appears.
+ */
+function renderLink(text: string, href: string): string {
+  const url = chalk.blue.underline(href);
+  return chalk.blue(text && stripAnsi(text) !== href ? `${text} (${url})` : url);
 }
 
 /** Matches a single SGR escape sequence — the only kind chalk emits. */
@@ -49,6 +59,22 @@ function stripVariationSelectors(s: string): string {
 function padToWidth(s: string, width: number): string {
   const current = stringWidth(s);
   return current >= width ? s : s + " ".repeat(width - current);
+}
+
+/** Column alignment from a table's delimiter row (`:--`, `:-:`, `--:`); `null` when undeclared. */
+type ColumnAlign = "left" | "center" | "right" | null;
+
+/**
+ * Pad a string to the given visible column width, placing it as the column's
+ * alignment asks. Undeclared and left alignment keep the text at the start.
+ * Centered text puts any odd leftover column on the right.
+ */
+function alignToWidth(s: string, width: number, align: ColumnAlign): string {
+  const gap = width - stringWidth(s);
+  if (gap <= 0 || align === null || align === "left") return padToWidth(s, width);
+  if (align === "right") return " ".repeat(gap) + s;
+  const left = Math.floor(gap / 2);
+  return " ".repeat(left) + s + " ".repeat(gap - left);
 }
 
 const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: "grapheme" });
@@ -251,7 +277,12 @@ export function fitColumns(
  * Render a table using unicode box-drawing characters with string-width v8
  * for accurate column padding across all scripts and emoji.
  */
-function renderUnicodeTable(headers: string[], rows: string[][], colWidths: number[]): string {
+function renderUnicodeTable(
+  headers: string[],
+  rows: string[][],
+  colWidths: number[],
+  aligns: ColumnAlign[],
+): string {
   function hLine(left: string, mid: string, right: string, fill: string): string {
     return left + colWidths.map((w) => fill.repeat(w + 2)).join(mid) + right;
   }
@@ -262,7 +293,7 @@ function renderUnicodeTable(headers: string[], rows: string[][], colWidths: numb
 
     const out: string[] = [];
     for (let line = 0; line < height; line++) {
-      const parts = wrapped.map((wc, i) => " " + padToWidth(wc[line] ?? "", colWidths[i]!) + " ");
+      const parts = wrapped.map((wc, i) => " " + alignToWidth(wc[line] ?? "", colWidths[i]!, aligns[i] ?? null) + " ");
       out.push("│" + parts.join("│") + "│");
     }
     return out.join("\n");
@@ -320,7 +351,8 @@ function makeTableExtension(termWidth: number) {
       if (minimumWidths.reduce((sum, width) => sum + width, 0) > available) {
         return renderStackedTable(headers, rows, termWidth);
       }
-      return renderUnicodeTable(headers, rows, fitColumns(naturalWidths, available, minimumWidths));
+      const aligns: ColumnAlign[] = headers.map((_, i) => token.align?.[i] ?? null);
+      return renderUnicodeTable(headers, rows, fitColumns(naturalWidths, available, minimumWidths), aligns);
     },
   };
 }
@@ -449,10 +481,49 @@ function getMarked(): Marked {
   // available to the transcript's own click detection, as with image paths.
   instance.use({
     renderer: {
+      // marked-terminal draws a rule as hyphens across the whole terminal width
+      // (nothing at all when the width is unknown), which overflows the message
+      // indent and wraps. Draw a single dim divider in the usable width instead.
+      hr() {
+        return chalk.dim("─".repeat(currentWidth())) + "\n\n";
+      },
+      text(token) {
+        // Tight list items carry parsed inline tokens inside a text block.
+        // Render those tokens so punctuation protection reaches the output.
+        return "tokens" in token && token.tokens ? this.parser.parseInline(token.tokens) : false;
+      },
+      // marked-terminal prefixes every heading with its `#` markers and only the
+      // post-processing in `renderMarkdown` strips them, for levels 1-3. Draw
+      // levels 4-6 without markers too, in plain bold so they stay subordinate
+      // to the bold cyan of levels 1-3.
+      heading({ tokens, depth }) {
+        if (depth < 4) return false;
+        return "\n" + chalk.bold(this.parser.parseInline(tokens)) + "\n\n\n";
+      },
+      // Fenced code is rendered up front in `renderMarkdown` with its
+      // punctuation protected; fall through to marked-terminal otherwise.
+      code(token) {
+        return (token as { protectedOutput?: string }).protectedOutput ?? false;
+      },
       link({ href, tokens }) {
-        const text = this.parser.parseInline(tokens);
-        const url = chalk.blue.underline(href);
-        return chalk.blue(text && stripAnsi(text) !== href ? `${text} (${url})` : url);
+        return renderLink(this.parser.parseInline(tokens), href);
+      },
+    },
+  });
+  // marked emits a `checkbox` token at the start of every task item, and
+  // marked-terminal's `listitem` prepends a checkbox of its own for items
+  // flagged `task`, so each item showed its marker twice. Clear the flag so
+  // only the token is drawn, and draw it as a glyph that tells done from open.
+  instance.use({
+    renderer: {
+      // renderMarkdown lexes and parses separately, so a walkTokens extension
+      // never runs; clear the flag here, then fall through to marked-terminal.
+      list(token) {
+        for (const item of token.items) item.task = false;
+        return false;
+      },
+      checkbox({ checked }: { checked: boolean }) {
+        return checked ? "[✓] " : "[ ] ";
       },
     },
   });
@@ -475,27 +546,43 @@ export function renderMarkdown(text: string): string {
   if (cached !== undefined) return cached;
 
   try {
-    // Hide ASCII punctuation in converted math until *all* Markdown passes
+    // Hide ASCII punctuation in converted math and inline code until *all* Markdown passes
     // finish, including the legacy emphasis cleanup below. Each placeholder
     // has the same terminal width as its character, so table sizing stays exact.
     // Choose characters absent from the input to avoid corrupting literal PUA.
-    const mathCharacters = new Map<string, string>();
+    const literalCharacters = new Map<string, string>();
     const placeholders = new Map<string, string>();
     let nextPlaceholder = 0xe000;
-    const protectMath = (rendered: string) => rendered.replace(/[!-/:-@\[-`{-~]/g, (character) => {
+    const protectLiteral = (rendered: string) => rendered.replace(/[!-/:-@\[-`{-~]/g, (character) => {
       let placeholder = placeholders.get(character);
       if (placeholder === undefined) {
         while (text.includes(String.fromCodePoint(nextPlaceholder))) nextPlaceholder++;
         // The private-use area is finite; fall back to the original Markdown
         // through renderMarkdown's catch rather than choose an unsafe marker.
-        if (nextPlaceholder > 0xf8ff) throw new Error("Math placeholder space exhausted");
+        if (nextPlaceholder > 0xf8ff) throw new Error("Literal placeholder space exhausted");
         placeholder = String.fromCodePoint(nextPlaceholder++);
         placeholders.set(character, placeholder);
-        mathCharacters.set(placeholder, character);
+        literalCharacters.set(placeholder, character);
       }
       return placeholder;
     });
-    const result = getMarked().parse(renderMathInMarkdown(stripUnsupportedFenceLanguages(text), protectMath));
+    const marked = getMarked();
+    const tokens = marked.lexer(renderMathInMarkdown(stripUnsupportedFenceLanguages(text), protectLiteral));
+    marked.walkTokens(tokens, (token) => {
+      if (token.type === "codespan") token.text = protectLiteral(token.text);
+      if (token.type === "code") {
+        // Render first so highlighting sees the real source, then hide the
+        // punctuation outside the SGR escapes from the prose cleanup below.
+        const rendered = marked.parser([token as Token]);
+        if (typeof rendered === "string") {
+          (token as { protectedOutput?: string }).protectedOutput = rendered
+            .split(new RegExp(`(${SGR_PATTERN})`))
+            .map((part, i) => (i % 2 === 1 ? part : protectLiteral(part)))
+            .join("");
+        }
+      }
+    });
+    const result = marked.parser(tokens);
     if (typeof result !== "string") return text;
     let cleaned = result.replace(/\n+$/, "");
     cleaned = cleaned.replace(/^(\s*)\* /gm, "$1• ");
@@ -503,6 +590,12 @@ export function renderMarkdown(text: string): string {
       // Skip lines containing box-drawing characters (table borders/rows) —
       // the bold/italic/code regexes would corrupt column alignment.
       const stripped = stripAnsi(line);
+      // A rule nested in a blockquote or list item is indented by marked-terminal;
+      // shorten it so indent plus rule still fits the usable width and never wraps.
+      const rule = /^(\s*)(─+)$/.exec(stripped);
+      if (rule && rule[1]!.length + rule[2]!.length > currentWidth()) {
+        return rule[1] + chalk.dim("─".repeat(Math.max(1, currentWidth() - rule[1]!.length)));
+      }
       if (BOX_DRAWING_RE.test(stripped)) return line;
 
       const headingMatch = stripped.match(/^(#{1,3})\s+(.+)$/);
@@ -514,7 +607,7 @@ export function renderMarkdown(text: string): string {
         .replace(/\*([^*]+)\*/g, (_match, em) => chalk.italic(em))
         .replace(/`([^`]+)`/g, (_match, code) => chalk.bold.yellow(code));
     });
-    const output = lines.join("\n").replace(/[\uE000-\uF8FF]/g, (character) => mathCharacters.get(character) ?? character);
+    const output = lines.join("\n").replace(/[\uE000-\uF8FF]/g, (character) => literalCharacters.get(character) ?? character);
     // Only cache if the text is short enough to benefit from caching.
     // Streaming text changes every token, so caching long strings wastes
     // memory on entries that will never be re-read.

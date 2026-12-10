@@ -20,6 +20,8 @@ export interface DebugState {
   mcpServers: string[]
   mcpResources: number
   mcpPrompts: number
+  /** `/usage` estimates; absent when no request has been attributed. */
+  usageAttribution?: import("../utils/usage-attribution.js").UsageAttribution
 }
 
 /** Provides command handlers with access to app state and control hooks. */
@@ -77,13 +79,19 @@ export interface CommandContext {
   /** The inspected subagent captured for this command invocation. */
   steerTargetId?: string
   getMCPAuthenticationRequired?: () => string[]
+  /** Every configured MCP server with its state, from what startup already found out. */
+  getMCPServerStatuses?: () => import("../mcp/manager.js").MCPServerStatus[]
   logoutMCPServer?: (name: string) => Promise<void>
   authenticateMCPServer?: (name: string) => Promise<void>
+  /** Restart a configured MCP server from the configuration Agav started with and return its tool count. */
+  reconnectMCPServer?: (name: string) => Promise<number>
   getDebugState: () => DebugState
   submit: (text: string) => void
   handleSubmit: (text: string, invocationReason?: InvocationReason) => void
   toolRegistry: ToolRegistry
   addTokenUsage: (usage: TokenUsage) => void
+  /** Record a `/usage` estimate for a request sent outside the agent loop. */
+  addUsageAttribution?: (components: import("../utils/usage-attribution.js").UsageComponents) => void
   setRunningSkill: (name: string | null) => void
   createSkillProgressTracker?: (title: string, task: string) => (event: import("../agent/loop.js").AgentEvent) => void
   setPickerActive: (active: boolean) => void
@@ -114,6 +122,8 @@ export interface CommandContext {
   showSkillsTUI: (onDone: () => void) => void
   /** Pick a session permission mode; undefined means cancelled. Interactive only. */
   showPermissionPicker?: (onDone: (mode?: AgavConfig["permissionMode"]) => void) => void
+  /** Pick a reasoning effort level; undefined means cancelled. Interactive only. */
+  showEffortPicker?: (onDone: (effort?: AgavConfig["effort"]) => void) => void
   /** Open the /customize overlay; only the interactive app supplies this. */
   showCustomizeTUI?: (onDone: () => void) => void
   /**
@@ -136,6 +146,12 @@ export type CommandResult =
        * working directory, which would otherwise be rewritten to ".".
        */
       preservePaths?: boolean;
+      /**
+       * Never render the text as Markdown, however long it is. Set by listings of
+       * user data, such as /history list, whose IDs and titles must appear exactly
+       * as stored (an ID like `notes*draft*2024` would otherwise lose its `*`s).
+       */
+      plainText?: boolean;
     }
   | { type: "clear" }
   | { type: "exit" }
@@ -164,5 +180,11 @@ export interface SlashCommand {
    * must leave this unset so the user can still type them.
    */
   autoSubmit?: boolean
+  /**
+   * Fixed values the first argument accepts (levels, modes, subcommand names).
+   * The composer offers them for completion after `/name `; choosing one fills
+   * it in without running the command. Other text is left as typed.
+   */
+  argumentChoices?: readonly string[]
   execute(args: string, context: CommandContext): Promise<CommandResult>
 }

@@ -68,7 +68,7 @@ Every node has an `id` (`[A-Za-z][A-Za-z0-9_-]{0,63}`, unique across the whole d
 
 | Job state | Node result |
 | --- | --- |
-| `completed`, exit code 0 | `passed`; `output` is the stdout tail (at most the last 64 KiB) |
+| `completed`, exit code 0 | `passed`; `output` is the stdout tail (at most the last 64 KiB). When stdout was longer, the checkpoint records `job.outputTruncated: true` and the status tree prefixes the output with `(stdout tail only)`. |
 | non-zero exit, or `failed` | `failed`; `error` holds the state, exit code and the last 8 KiB of stderr |
 | `interrupted` | `cancelled` |
 | `unknown`, `recovery-required`, foreign request id or unreadable state | `failed` with `uncertain: …`, never retried |
@@ -205,7 +205,7 @@ The consent (definition hash, cwd, permission mode, capabilities, env names) is 
 
 Consent for a tool name never covers an agent's sub-tool calls.
 
-The run is created only after consent. Its runner is launched as a supervised background job (`wf-run-<runId>-<attempt>`) that runs `agav --internal-workflow-runner <runId>`. At most `maxConcurrentWorkflowRuns` runners (default 2, separate from the background-job pool) execute at once; further runs wait as `queued` and are admitted first-in, first-out. Non-Windows hosts without the native process helper refuse to launch. Windows uses the background-jobs fallback with a warning: runners and job nodes run outside the shell sandbox, with no guaranteed Job Object ownership or descendant cleanup. The native restricted-token helper applies to shell/test tool calls, not to these background processes.
+The run is created only after consent. Its runner is launched as a supervised background job (`wf-run-<runId>-<attempt>`) that runs `agav --internal-workflow-runner <runId>`. At most `maxConcurrentWorkflowRuns` runners (default 2, separate from the background-job pool) execute at once; further runs wait as `queued` and are admitted first-in, first-out. A config value that is not a positive integer falls back to 2, and `-c maxConcurrentWorkflowRuns=` rejects anything but a positive integer. Non-Windows hosts without the native process helper refuse to launch. Windows uses the background-jobs fallback with a warning: runners and job nodes run outside the shell sandbox, with no guaranteed Job Object ownership or descendant cleanup. The native restricted-token helper applies to shell/test tool calls, not to these background processes.
 
 ### Run and node states
 
@@ -258,7 +258,7 @@ Agent sub-tool calls are confirmed as follows:
 ```text
 agav workflows validate <name|file>
 agav workflows run <name|file> [--input '{"key":"value"}'] [--wait] [--json]
-agav workflows list [--json]
+agav workflows list [--status <state>] [--json]
 agav workflows status <run-id> [--json]
 agav workflows inbox [<run-id>] [--json]
 agav workflows approve|deny <run-id> <node-id|decision-id> [--note <text>]
@@ -267,11 +267,13 @@ agav workflows resume|cancel <run-id>
 
 - `<run-id>` is the full UUID or any unique prefix of at least 4 characters. Lists show 8. An ambiguous prefix lists the candidates.
 - `--input-json` is accepted as an alias of `--input`.
+- `list --status <state>` (or `--status=<state>`) shows only runs in one state, after reconciliation: `pending`, `queued`, `running`, `passed`, `failed`, `timed_out`, `waiting_approval`, `cancelling`, `cancelled` or `interrupted`. A missing, unknown or repeated state is rejected. No match prints a message, or `[]` with `--json`.
 - `--json` prints machine-readable output:
   - `status`: the full checkpoint.
   - `list`: `[{id, status, workflow, createdAt, updatedAt}]`.
   - `inbox`: pending decisions.
-  - `run`: `{status, run}`.
+  - `run`: `{status, run}`. Stdout contains only this launch result; the consent prompt and `--wait` progress go to stderr, which must also be an interactive terminal.
+- `agav workflows help`, `--help`, `-h`, and `<command> --help` (or `-h`) print the usage without loading configuration or checking the opt-ins.
 - `--wait` follows the run and prints node and run status changes. It exits 0 when the run passed or is waiting for approval, and 1 when it failed, was cancelled, timed out or stays interrupted. Ctrl+C only detaches; the run keeps going.
 - Without `--wait`, `run` exits 0 once the run is started or queued, and 1 if consent is denied.
 - `approve`/`deny` name a node id (when it has exactly one pending decision) or a decision id.
@@ -293,7 +295,7 @@ Inside Agav, `/workflows` with no arguments opens the [Workflows TUI](#workflows
 /workflows resume|cancel <run-id>
 ```
 
-They behave like the CLI, including short ids, but have no `--json` or `--wait`. `run` returns immediately after the consent checklist. Double-quote paths that contain spaces. Input JSON is the remainder after `--input-json`, so do **not** wrap it in shell quotes. The status bar shows `workflows: N running · M need approval`. Run notifications (waiting for approval, passed, failed and so on) are shown once, in one session.
+They behave like the CLI, including short ids, but have no `--json`, `--wait` or `--status`. `run` returns immediately after the consent checklist. Double-quote paths that contain spaces. Input JSON is the remainder after `--input-json`, so do **not** wrap it in shell quotes. The status bar shows `workflows: N running · M need approval`. Run notifications (waiting for approval, passed, failed and so on) are shown once, in one session.
 
 ### Workflows TUI
 

@@ -1,10 +1,16 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from "vitest";
 
 vi.mock("node:fs/promises", () => ({
   readFile: vi.fn(),
 }));
 
 const readFile = vi.mocked((await import("node:fs/promises")).readFile);
+
+// These tests reset modules, so the key style is pinned through the
+// environment. Spelled-out names exercise the fallback for terminals without
+// key symbols; keybindings.mac-hints.test.ts covers the symbols.
+beforeAll(() => vi.stubEnv("AGAV_KEY_GLYPHS", "0"));
+afterAll(() => vi.unstubAllEnvs());
 
 describe("keybindings", () => {
   beforeEach(() => {
@@ -51,6 +57,59 @@ describe("keybindings", () => {
     expect(bindings.exit).toEqual(["ctrl+q"]);
     expect(bindings.cancel).toEqual(["escape"]);
     expect(bindings.openCommandPalette).toEqual(["ctrl+k ctrl+p"]);
+  });
+
+  it("unbinds an optional action set to an empty array and leaves other defaults alone", async () => {
+    readFile.mockResolvedValueOnce(JSON.stringify({ scrollTop: [], scrollUp: [] }));
+    const mod = await import("../config/keybindings.js");
+    const bindings = await mod.loadKeybindings();
+
+    expect(bindings).toEqual({ ...mod.DEFAULT_KEYBINDINGS, scrollTop: [], scrollUp: [] });
+    const resolver = new mod.KeybindingResolver(bindings, mod.GLOBAL_ACTIONS);
+    expect(resolver.feed("", { ...NO_KEY, upArrow: true, ctrl: true })).toMatchObject({ action: null, actions: [], pending: false });
+    expect(resolver.feed("", { ...NO_KEY, upArrow: true, shift: true })).toMatchObject({ action: null, actions: [], pending: false });
+    expect(resolver.feed("", { ...NO_KEY, downArrow: true, ctrl: true })).toMatchObject({ action: "scrollDown" });
+  });
+
+  it("lets a project file unbind a global binding and reuse its key", async () => {
+    readFile.mockResolvedValueOnce(JSON.stringify({ scrollTop: ["ctrl+k ctrl+t"], toggleThinking: [] }));
+    readFile.mockResolvedValueOnce(JSON.stringify({ scrollTop: [], scrollUp: ["ctrl+k ctrl+t"], toggleThinking: "ctrl+t" }));
+    const mod = await import("../config/keybindings.js");
+    const bindings = await mod.loadKeybindings();
+
+    expect(bindings.scrollTop).toEqual([]);
+    expect(bindings.toggleThinking).toEqual(["ctrl+t"]);
+    const resolver = new mod.KeybindingResolver(bindings, mod.GLOBAL_ACTIONS);
+    expect(resolver.feed("k", { ...NO_KEY, ctrl: true })).toMatchObject({ pending: true });
+    expect(resolver.feed("t", { ...NO_KEY, ctrl: true })).toMatchObject({ action: "scrollUp", actions: ["scrollUp"] });
+  });
+
+  it("keeps required actions bound when they are set to an empty array", async () => {
+    readFile.mockResolvedValueOnce(JSON.stringify({ submit: ["ctrl+s"], exit: [] }));
+    readFile.mockResolvedValueOnce(JSON.stringify({ submit: [], cancel: [], interrupt: [] }));
+    const mod = await import("../config/keybindings.js");
+    const bindings = await mod.loadKeybindings();
+
+    expect(bindings).toEqual({ ...mod.DEFAULT_KEYBINDINGS, submit: ["ctrl+s"] });
+  });
+
+  it("does not treat an invalid non-empty array as unbound", async () => {
+    readFile.mockResolvedValueOnce(JSON.stringify({ scrollTop: [42], scrollBottom: [""], scrollUp: [null], clearScreen: "" }));
+    readFile.mockResolvedValueOnce(JSON.stringify({ scrollDown: ["  "], toggleThinking: [[]] }));
+    const mod = await import("../config/keybindings.js");
+
+    expect(await mod.loadKeybindings()).toEqual(mod.DEFAULT_KEYBINDINGS);
+  });
+
+  it("lists an unbound action as unbound instead of a blank shortcut", async () => {
+    const mod = await import("../config/keybindings.js");
+    const bindings = { ...mod.DEFAULT_KEYBINDINGS, scrollTop: [] };
+
+    expect(mod.formatKeybinding(bindings, "scrollTop")).toBe("");
+    expect(mod.formatUsableKeybinding(bindings, "scrollTop", false)).toBe("");
+    const listing = mod.formatKeybindings(bindings).split("\n");
+    expect(listing).toContain("scrollTop: unbound");
+    expect(listing).toContain("clearScreen: Ctrl+L");
   });
 
   it("loads and routes a configurable detach shortcut without taking Ctrl+X or Ctrl+Q", async () => {

@@ -22,6 +22,8 @@ Set a default in configuration or use `--auto-accept` and `--deny-writes` at sta
 
 In an interactive session you can switch the permission mode at any time with [`/permission`](/reference/slash-commands). Run bare `/permission` to open a picker, or pass a mode directly (`/permission deny-writes`). In the picker, use the mouse wheel or arrow keys to move, and left-click a mode to preview it; click **Enter Apply** or use Enter to save. The chosen mode is saved with the session and **restored when you resume it**, so a session you escalated to `auto-accept` or tightened to `deny-writes` comes back in that mode. It does not change the launch default used for `/new` or for future sessions — set `permissionMode` in configuration for that.
 
+While a session runs in `auto-accept` or `deny-writes`, the footer shows that mode: the one actually in force, after any organization floor. In `ask` the segment is empty. Hide or move it with [`/customize`](/reference/slash-commands).
+
 Explicit `--auto-accept` (`-y`) and `--deny-writes` flags at startup take precedence over a session's saved mode. An organization `permissionMode` floor is always applied last: `/permission` and the picker let you choose a *stricter* mode but clamp any attempt to loosen below the floor, and report the mode actually in force. Changing the mode is only available in an interactive session — in headless `agav run` and print mode, `permissionMode` from configuration is authoritative.
 
 > `/permission` (the interactive session mode) is distinct from the `--permission <json>` CLI flag, which supplies a JSON tool policy for `agav run`. See [CLI reference](/reference/cli).

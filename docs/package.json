@@ -53,11 +53,12 @@
   },
   "pnpm": {
     "overrides": {
-      "dompurify": ">=3.4.17",
+      "dompurify": ">=3.5.0",
       "zod": "^4.6.6",
       "postcss-selector-parser": "^6.1.5",
-      "katex": "^0.18.2"
+      "katex": "^0.18.2",
+      "cross-spawn": "7.1.2"
     },
-    "overridesComment": "Force patched transitive deps: dompurify (>=3.4.17, GHSA-cg2g-xh64-v4q7 CRITICAL, GHSA-mrv2-3pqr-j5jr HIGH; via mermaid), zod (>=4.6.6, GHSA-mrhx-c7xc-m3w5; via eslint-plugin-react-hooks), postcss-selector-parser (>=6.1.5, GHSA-rj75-hqrm-r3gf; via @tailwindcss/typography), katex (>=0.18.2, GHSA-238p-pmpm-9mq7; via mermaid). Remove an entry once its dependents require a patched version on their own."
+    "overridesComment": "Force patched transitive deps: dompurify (>=3.5.0, GHSA-hrxw-jjj6-2g2j HIGH, GHSA-cg2g-xh64-v4q7 CRITICAL, GHSA-mrv2-3pqr-j5jr HIGH; via mermaid), zod (>=4.6.6, GHSA-mrhx-c7xc-m3w5; via eslint-plugin-react-hooks), postcss-selector-parser (>=6.1.5, GHSA-rj75-hqrm-r3gf; via @tailwindcss/typography), katex (>=0.18.2, GHSA-238p-pmpm-9mq7; via mermaid), cross-spawn (7.1.2, GHSA-ghv9-86vm-4v8m CRITICAL; via eslint). Remove an entry once its dependents require a patched version on their own."
   }
 }

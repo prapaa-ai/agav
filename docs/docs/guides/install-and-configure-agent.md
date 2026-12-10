@@ -77,7 +77,7 @@ For **JIRA_URL**: type or paste your Jira base URL (e.g. `https://your-org.atlas
 
 For **JIRA_EMAIL**: enter your Atlassian account email, then `ENTER`.
 
-For **JIRA_API_TOKEN**: paste your [Atlassian API token](https://id.atlassian.com/manage-profile/security/api-tokens) using your terminal's paste shortcut, then press `ENTER`.
+For **JIRA_API_TOKEN**: paste your [Atlassian API token](https://id.atlassian.com/manage-profile/security/api-tokens) — paste with `Cmd+V` on macOS, `Ctrl+Shift+V` in most Linux terminals, or `Ctrl+V` in Windows Terminal, then press `ENTER`.
 
 The editor saves each value in the agent's own encrypted `config.json` (for this install, `~/.agav/agents/jira/config.json`, or `$HOME\.agav\agents\jira\config.json` in PowerShell). Do not commit the credential file if you install into a project.
 

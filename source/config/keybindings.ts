@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { formatKeys } from "../utils/key-labels.js";
 
 export type KeybindingAction =
   | "detachSession"
@@ -17,6 +18,7 @@ export type KeybindingAction =
   | "clearInput"
   | "deleteWordBackward"
   | "editLastPrompt"
+  | "editExternal"
   | "retryLastTurn"
   | "openCommandPalette"
   | "showKeybindings"
@@ -44,6 +46,7 @@ const ACTIONS: KeybindingAction[] = [
   "clearInput",
   "deleteWordBackward",
   "editLastPrompt",
+  "editExternal",
   "retryLastTurn",
   "openCommandPalette",
   "showKeybindings",
@@ -69,8 +72,15 @@ export const GLOBAL_ACTIONS: KeybindingAction[] = [
 
 export const PROMPT_ACTIONS: KeybindingAction[] = [
   "cancel", "newline", "submit", "historyUp", "historyDown", "clearInput",
-  "deleteWordBackward", "editLastPrompt", "openCommandPalette",
+  "deleteWordBackward", "editLastPrompt", "editExternal", "openCommandPalette",
 ];
+
+/**
+ * Session controls that must stay reachable: they can be rebound, but an empty
+ * array does not unbind them, or a config typo could leave no way to send a
+ * prompt, stop a turn or leave.
+ */
+export const REQUIRED_ACTIONS: KeybindingAction[] = ["submit", "cancel", "interrupt", "exit"];
 
 export const DEFAULT_KEYBINDINGS: Keybindings = {
   detachSession: ["ctrl+d"],
@@ -92,6 +102,9 @@ export const DEFAULT_KEYBINDINGS: Keybindings = {
   clearInput: ["ctrl+u"],
   deleteWordBackward: ["ctrl+w"],
   editLastPrompt:  ["ctrl+p"],
+  // Readline's edit-and-execute chord, minus the execute: the draft comes back
+  // to the composer for review instead of being sent.
+  editExternal: ["ctrl+x ctrl+e"],
   retryLastTurn: ["ctrl+r"],
   openCommandPalette: ["ctrl+k ctrl+p"],
   showKeybindings: ["ctrl+k ctrl+s"],
@@ -126,6 +139,12 @@ async function loadKeybindingFile(path: string): Promise<Partial<Keybindings>> {
     const bindings: Partial<Keybindings> = {};
     for (const action of ACTIONS) {
       const configured = parsed[action];
+      // An explicit empty array unbinds an optional action. Checked on the raw
+      // value so an array of invalid entries is still ignored, not read as empty.
+      if (Array.isArray(configured) && configured.length === 0) {
+        if (!REQUIRED_ACTIONS.includes(action)) bindings[action] = [];
+        continue;
+      }
       const values = typeof configured === "string"
         ? [configured]
         : Array.isArray(configured) && configured.every((value) => typeof value === "string")
@@ -317,24 +336,62 @@ export class KeybindingResolver {
   }
 }
 
+/**
+ * Whether hints should also offer Cmd for Ctrl shortcuts. On macOS, a terminal
+ * that speaks the enhanced (kitty) keyboard protocol reports Cmd, and
+ * eventStroke treats Cmd as Ctrl there, so both keys work. Which one reaches
+ * Agav depends on the host app: VS Code and Cursor, for example, keep many Ctrl
+ * shortcuts for themselves. Without the protocol Cmd never reaches Agav.
+ */
+let offerCmdForCtrl = false;
+
+/** Record what the terminal can deliver; called once at startup after detection. */
+export function setKeyHintCapabilities({ enhancedKeyboard }: { enhancedKeyboard: boolean }): void {
+  offerCmdForCtrl = process.platform === "darwin" && enhancedKeyboard;
+}
+
+/**
+ * Cmd shortcuts macOS apps keep for themselves (quit, close, copy, paste, ...).
+ * Pressing Cmd+Q for Agav's Ctrl+Q would quit the terminal, so these are never
+ * offered as Cmd.
+ */
+const MAC_RESERVED_CMD_KEYS = new Set(["q", "w", "c", "v", "x", "z", "a", "h", "m", "tab", "space"]);
+
+/**
+ * Format one configured stroke. A bare letter binding is still a key name here
+ * ("q" binds the Q key), so it is shown as on the keycap.
+ */
+function formatStroke(stroke: string): string {
+  return stroke.length === 1 ? stroke.toUpperCase() : formatKeys(stroke);
+}
+
+/** The display forms of one binding: the Ctrl form, plus a Cmd form where macOS can deliver it. */
+function formatBinding(binding: string): string[] {
+  const strokes = binding.split(" ");
+  const ctrlForm = strokes.map(formatStroke).join(" ");
+  const usesCtrl = strokes.some((stroke) => stroke.split("+").includes("ctrl"));
+  const reserved = strokes.some((stroke) => {
+    const parts = stroke.split("+");
+    return parts.includes("ctrl") && MAC_RESERVED_CMD_KEYS.has(parts[parts.length - 1]!);
+  });
+  if (!offerCmdForCtrl || !usesCtrl || reserved) return [ctrlForm];
+  const cmdForm = strokes
+    .map((stroke) => formatStroke(stroke.split("+").map((part) => (part === "ctrl" ? "cmd" : part)).join("+")))
+    .join(" ");
+  return [ctrlForm, cmdForm];
+}
+
+/**
+ * Format one key stroke or chord that is not a configurable action (for example
+ * "ctrl+o"), with the same platform rules as formatKeybinding.
+ */
+export function formatKeyStroke(binding: string): string {
+  return formatBinding(binding).join(" / ");
+}
+
+/** Returns "" for an unbound action, so callers can leave its hint out. */
 export function formatKeybinding(bindings: Keybindings, action: KeybindingAction): string {
-  const names: Record<string, string> = {
-    ctrl: "Ctrl",
-    shift: "Shift",
-    meta: process.platform === "darwin" ? "Option" : "Alt",
-    escape: "Esc",
-    enter: process.platform === "darwin" ? "Return" : "Enter",
-    tab: "Tab",
-    up: "Up",
-    down: "Down",
-  };
-  return bindings[action]
-    .map((binding) => binding.split(" ")
-    .map((stroke) => stroke.split("+").map((part) => {
-      return names[part] ?? (part.length === 1 ? part.toUpperCase() : part);
-    }).join("+"))
-    .join(" "))
-    .join(" / ");
+  return bindings[action].flatMap(formatBinding).join(" / ");
 }
 
 /**
@@ -359,6 +416,6 @@ export function formatKeybindings(bindings: Keybindings): string {
     .map((action) => `${action}: ${bindings[action].map((binding) => {
       const single = { ...bindings, [action]: [binding] };
       return formatKeybinding(single, action);
-    }).join(", ")}`)
+    }).join(", ") || "unbound"}`)
     .join("\n");
 }

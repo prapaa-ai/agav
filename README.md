@@ -87,7 +87,7 @@ OPENAI_BASE_URL=http://127.0.0.1:8080/v1 OPENAI_API_KEY=local \
 
 Here, `openai` selects the API format, not the host. Inference runs locally when the loopback URL is the effective endpoint. `local` is a placeholder for an unauthenticated server. If your server requires authentication, use its actual key.
 
-[LM Studio](https://lmstudio.ai/docs/developer/openai-compat) works the same way for GGUF models and, on Apple Silicon, MLX models. Start its local server, use `http://127.0.0.1:1234/v1` (the default), and pass the model ID shown by LM Studio. For Agav to use tools, the model and chat template must support tool calling.
+[LM Studio](https://lmstudio.ai/docs/developer/openai-compat) loads and runs GGUF models and, on Apple Silicon, MLX models locally. Agav connects to LM Studio's OpenAI-compatible Chat Completions endpoint using `--provider openai --openai-api chat` (there is no `--provider mlx`). Start LM Studio's local server, use `http://127.0.0.1:1234/v1` (the default), and pass the model ID shown by LM Studio. See the [GGUF and MLX setup guide](docs/docs/getting-started/local-models.md#serve-a-gguf-or-mlx-model-with-lm-studio) for step-by-step instructions. For Agav to use tools, the model and chat template must support tool calling.
 
 ## Why harness efficiency matters
 
@@ -105,7 +105,7 @@ You choose the brain. Use Anthropic, OpenAI, OpenRouter, NVIDIA NIM, DeepSeek, G
 
 You control the data and actions. API keys are encrypted, local-first operation is supported, tools have per-action permissions, and shell and test tools can run in [platform-specific sandboxes](https://docs.agav.dev/reference/security). Windows release builds include a native helper and require sandboxing for these tools by default.
 
-You can verify the work. Agav creates and tracks plans, keeps sessions resumable, supports human approval for destructive actions, and provides non-interactive agav run for CI with optional JSON Schema output.
+You can verify the work. Agav creates and tracks plans, keeps sessions resumable, supports human approval for destructive actions, and provides non-interactive modes for CI, with optional JSON Schema output in print mode.
 
 ## Benchmarks and cost evidence
 
@@ -116,7 +116,7 @@ You can verify the work. Agav creates and tracks plans, keeps sessions resumable
 ## Highlights
 
 * **Providers** — switch mid-session with `/model`. Fast `/fast` and deep `/deep` shortcuts.
-* **Non-interactive mode** — `agav run` and `agav --print` with per-tool permissions and optional JSON Schema output.
+* **Non-interactive mode** — `agav run` and `agav --print` with per-tool permissions; print mode supports optional JSON Schema output.
 * **Sessions that survive** — resume, branch, name, search and export. `/compact` reclaims context without losing plans, and `/permission` switches between ask, auto-accept, and deny-writes mid-session and sticks on resume.
 * **Skills & Agents** — reusable instruction bundles and installable service agents from a marketplace. Delegate scoped work to fresh-context subagents.
 * **Memory** — cross-session memories per project: user preferences, feedback, project decisions, references.

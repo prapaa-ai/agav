@@ -233,7 +233,7 @@ export const PROJECT_CONFIG_TEMPLATE = {
     eg: false,
   },
   showThinking: {
-    description: "Whether to display the model's reasoning/thinking text as it streams. Toggle with Ctrl+T at runtime.",
+    description: "Whether to display the model's reasoning/thinking text as it streams. Toggle at runtime with the toggleThinking shortcut (Ctrl+T by default; on macOS, Cmd+T also works in terminals that report Cmd).",
     type: "boolean",
     eg: false,
   },
@@ -649,9 +649,12 @@ function resolveApiKey(
   return safeDecrypt(envValue ?? projectValue ?? globalValue ?? defaultValue ?? "");
 }
 
-/** Load config from global and project files, then apply environment-derived overrides. */
-export async function loadConfig(): Promise<AgavConfig> {
-  await ensureProjectConfigTemplate();
+/**
+ * Load config from global and project files, then apply environment-derived overrides.
+ * Pass `writeTemplate: false` from read-only commands so the cwd's `.agav/config.json` is not created.
+ */
+export async function loadConfig({ writeTemplate = true } = {}): Promise<AgavConfig> {
+  if (writeTemplate) await ensureProjectConfigTemplate();
   let globalConfig: Partial<AgavConfig> = {};
   try {
     const raw = await readFile(CONFIG_PATH, "utf-8");

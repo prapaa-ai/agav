@@ -1,21 +1,26 @@
 import { EventEmitter } from "node:events";
 import { createElement as h, useState } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi, beforeAll, afterAll } from "vitest";
 import render from "../ink/render.js";
 import RequestQueue from "../components/request-queue.js";
+import { setKeyLabelStyle } from "../utils/key-labels.js";
 
-async function mount(active = true) {
+// Pin how keys are written so these assertions read the same on every platform.
+beforeAll(() => setKeyLabelStyle({ platform: "mac", glyphs: true }));
+afterAll(() => setKeyLabelStyle());
+
+async function mount(active = true, withEdit = true) {
   const chunks: string[] = [];
   const stdout = new EventEmitter() as NodeJS.WriteStream;
   Object.assign(stdout, { isTTY: true, columns: 80, rows: 20, write: (text: string) => { chunks.push(text); return true; } });
   const stdin = new EventEmitter() as NodeJS.ReadStream;
   Object.assign(stdin, { isTTY: true, setRawMode: () => stdin, resume: () => stdin, pause: () => stdin, read: () => null });
-  const cancel = vi.fn(); const close = vi.fn();
+  const cancel = vi.fn(); const close = vi.fn(); const edit = vi.fn();
   let remove = (_ids: number[]) => {};
   function App() {
     const [requests, setRequests] = useState(Array.from({ length: 6 }, (_, i) => ({ id: 10 + i, text: `task${i}`, attachmentCount: 0 })));
     remove = ids => setRequests(prev => prev.filter(request => !ids.includes(request.id)));
-    return h(RequestQueue, { requests, active, onClose: close, onActivate: vi.fn(), columns: 80,
+    return h(RequestQueue, { requests, active, onClose: close, onEdit: withEdit ? edit : undefined, onActivate: vi.fn(), columns: 80,
       onCancel: (id: number) => { cancel(id); setRequests(prev => prev.filter(request => request.id !== id)); } });
   }
   const instance = render(h(App), { stdout, stdin, patchConsole: false, exitOnCtrlC: false });
@@ -23,7 +28,7 @@ async function mount(active = true) {
   const key = async (value: string) => { stdin.emit("data", Buffer.from(value)); await settle(); };
   await settle();
   const removeExternally = async (...ids: number[]) => { remove(ids); await settle(); };
-  return { instance, key, cancel, close, removeExternally, output: () => chunks.join("").replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, "") };
+  return { instance, key, cancel, close, edit, removeExternally, output: () => chunks.join("").replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, "") };
 }
 
 describe("queue controls", () => {
@@ -72,6 +77,30 @@ describe("queue controls", () => {
       await ui.removeExternally(15);
       expect(ui.close).toHaveBeenCalled();
     } finally { ui.instance.unmount(); }
+  });
+  it("Enter edits the highlighted request by ID and leaves cancellation to Delete", async () => {
+    const ui = await mount();
+    try {
+      expect(ui.output()).toContain("⏎ edit");
+      await ui.key("\x1b[B"); await ui.key("\x1b[B");
+      await ui.key("\r");
+      expect(ui.edit).toHaveBeenCalledExactlyOnceWith(12);
+      expect(ui.cancel).not.toHaveBeenCalled();
+      expect(ui.close).not.toHaveBeenCalled();
+    } finally { ui.instance.unmount(); }
+  });
+  it("ignores Enter, and omits its hint, when editing is not offered or the queue is inactive", async () => {
+    const plain = await mount(true, false);
+    try {
+      await plain.key("\r");
+      expect(plain.edit).not.toHaveBeenCalled();
+      expect(plain.output()).not.toContain("⏎ edit");
+    } finally { plain.instance.unmount(); }
+    const idle = await mount(false);
+    try {
+      await idle.key("\r");
+      expect(idle.edit).not.toHaveBeenCalled();
+    } finally { idle.instance.unmount(); }
   });
   it("Escape and Ctrl+Q return to the editor without cancelling requests", async () => {
     const ui = await mount();

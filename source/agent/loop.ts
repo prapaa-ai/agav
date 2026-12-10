@@ -9,6 +9,7 @@ import type { ConversationState } from "./conversation.js";
 import type { ToolRegistry } from "../tools/registry.js";
 import { clampPermissionMode } from "../config/org-config.js";
 import { isMutatingFetchCall } from "../utils/http-method.js";
+import { attributeRequest, type PromptSegment, type TextClaim, type UsageComponents } from "../utils/usage-attribution.js";
 import {
   MAX_STEPS_PROMPT,
   NEEDS_VERIFY_PROMPT,
@@ -40,7 +41,7 @@ export type AgentEvent =
   | { type: "tool_confirmation_request"; toolName: string; toolCallId: string; input: Record<string, unknown>; diffLines?: import("../utils/diff.js").DiffLine[]; warning?: string }
   | { type: "tool_result"; toolName: string; toolCallId?: string; output: string; isError: boolean; diffLines?: import("../utils/diff.js").DiffLine[] }
   | { type: "assistant_message_complete"; text: string }
-  | { type: "turn_complete" }
+  | { type: "turn_complete"; stepLimit?: number }
   | { type: "steer_applied"; directives: string[] }
   | { type: "usage"; inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number }
   | { type: "error"; error: Error; reason?: "iterations_exhausted" | "provider_idle_timeout" };
@@ -248,7 +249,41 @@ interface LoopParams {
    * When unset or <= 0, no timer is set and SDK defaults stay unchanged.
    */
   providerIdleTimeout?: number;
+  /**
+   * `/usage` attribution. When set, every model request this loop sends —
+   * including compaction summaries — is estimated by component and reported
+   * to `onRequest` as it is sent. Only numbers leave the loop.
+   */
+  usageAttribution?: {
+    onRequest: (components: UsageComponents) => void;
+    /** Component spans of `systemPrompt`; text outside them counts as the base prompt. */
+    systemPromptSegments?: PromptSegment[];
+    /** Assign known text blocks to components (a skill's instructions and arguments, for example). */
+    claimText?: TextClaim;
+  };
 }
+
+/** Instruction for compaction summaries; shared with the manual `/compact` command. */
+export const SUMMARY_SYSTEM_PROMPT =
+  "Summarize this conversation concisely. Structure your summary as:\n\n" +
+  "## Task\nWhat the user asked for (1 sentence)\n\n" +
+  "## Changes Made\n- File paths modified and what was changed\n\n" +
+  "## Key Findings\n- Bugs found, errors encountered, important observations\n\n" +
+  "## Current State\n- What has been completed vs what remains\n- Last approach tried and whether it worked\n\n" +
+  "Be brief but preserve ALL file paths, function names, and specific error messages. " +
+  "This summary replaces earlier messages — anything not included here is lost.";
+
+/**
+ * The summary instruction, with optional user guidance on what to keep (from
+ * `/compact <instructions>`). Blank guidance yields `SUMMARY_SYSTEM_PROMPT`
+ * unchanged. The guidance shapes the summary only; it does not change which
+ * messages are dropped.
+ */
+export const buildSummarySystemPrompt = (keepInstructions?: string): string => {
+  const guidance = keepInstructions?.trim();
+  if (!guidance) return SUMMARY_SYSTEM_PROMPT;
+  return `${SUMMARY_SYSTEM_PROMPT}\n\nThe user also asked that the summary specifically keep the following:\n${guidance}`;
+};
 
 /** Assumed window for a model no catalog can report and the user declined to specify. */
 export const DEFAULT_UNKNOWN_CONTEXT_WINDOW = 200_000;
@@ -391,9 +426,22 @@ export async function* runAgentLoop(
 
   let pendingSummarizeUsage: Record<string, number> | null = null;
 
+  const attribution = params.usageAttribution;
+  // MCP tools are told apart by registry metadata, matching `/context`.
+  const mcpToolMatcher = (): ((name: string) => boolean) => {
+    const names = new Set(toolRegistry.list().filter((tool) => tool.mcpServerName !== undefined).map((tool) => tool.schema.name));
+    return (name) => name === "mcp_read_resource" || names.has(name);
+  };
+
   const summarize = async (msgs: Message[]): Promise<string> => {
     let result = "";
     pendingSummarizeUsage = null;
+    // The summary instruction is Agav's, not the session's prompt; the
+    // summarized messages are the session's own content, sent once more.
+    attribution?.onRequest(attributeRequest({
+      systemPrompt: SUMMARY_SYSTEM_PROMPT, systemPromptFallback: "other",
+      messages: msgs, claimText: attribution.claimText,
+    }));
 
     const timeoutMs =
       typeof params.providerIdleTimeout === "number" && params.providerIdleTimeout > 0
@@ -412,14 +460,7 @@ export async function* runAgentLoop(
       for await (const event of provider.stream({
         model,
         messages: msgs,
-        systemPrompt:
-          "Summarize this conversation concisely. Structure your summary as:\n\n" +
-          "## Task\nWhat the user asked for (1 sentence)\n\n" +
-          "## Changes Made\n- File paths modified and what was changed\n\n" +
-          "## Key Findings\n- Bugs found, errors encountered, important observations\n\n" +
-          "## Current State\n- What has been completed vs what remains\n- Last approach tried and whether it worked\n\n" +
-          "Be brief but preserve ALL file paths, function names, and specific error messages. " +
-          "This summary replaces earlier messages — anything not included here is lost.",
+        systemPrompt: SUMMARY_SYSTEM_PROMPT,
         effort,
         maxTokens: 2048,
         signal: summarizeController.signal,
@@ -513,7 +554,7 @@ export async function* runAgentLoop(
 
     conversation.setContextWindow(resolved);
   }
-  conversation.setSystemPrompt?.(systemPrompt ?? "");
+  conversation.setSystemPrompt?.(systemPrompt ?? "", params.usageAttribution?.systemPromptSegments);
   let reservations = budgetReservations.get(iterationsBudget);
   if (!reservations) {
     reservations = { count: 0, waiters: new Set() };
@@ -606,6 +647,7 @@ export async function* runAgentLoop(
     }
 
     let textAccum = "";
+    let reasoningAccum = "";
     const assistantContent: ContentBlock[] = [];
     const toolCalls = new Map<
       string,
@@ -641,7 +683,8 @@ export async function* runAgentLoop(
 
     const commitPartialText = function* (): Generator<AgentEvent, void, unknown> {
       if (textAccum) {
-        conversation.addAssistantMessage([{ type: "text", text: textAccum }]);
+        if (reasoningAccum) conversation.addAssistantMessage([{ type: "text", text: textAccum }], reasoningAccum);
+        else conversation.addAssistantMessage([{ type: "text", text: textAccum }]);
         yield { type: "assistant_message_complete", text: textAccum };
       }
     };
@@ -654,10 +697,16 @@ export async function* runAgentLoop(
           model, messages: conversation.getMessages(), tools: toolRegistry.getSchemas(),
           systemPrompt, effort, maxTokens, signal: attemptController.signal,
         };
+        conversation.setTools?.(request.tools);
         const prefix = provider.getThinkingPrefix?.(request) ?? createHash("sha256")
           .update(JSON.stringify([provider.name, model, systemPrompt ?? "", request.tools, effort])).digest("hex");
         conversation.prepareThinkingPrefix?.(prefix);
         request.messages = conversation.getMessages();
+        attribution?.onRequest(attributeRequest({
+          systemPrompt, systemPromptSegments: attribution.systemPromptSegments,
+          tools: request.tools, isMcpTool: mcpToolMatcher(),
+          messages: request.messages, claimText: attribution.claimText,
+        }));
         if (continuationReserved) {
           continuationReserved = false;
           settleReservation();
@@ -689,6 +738,7 @@ export async function* runAgentLoop(
               break;
 
             case "thinking_delta":
+              reasoningAccum += event.text;
               yield { type: "thinking", text: event.text };
               break;
 
@@ -816,7 +866,14 @@ export async function* runAgentLoop(
       if (toolBlock) Object.assign(toolBlock, content);
       else assistantContent.push(content);
     }
-    conversation.addAssistantMessage(assistantContent);
+    const reasoning = reasoningAccum
+      || assistantContent
+        .filter((block) => block.type === "thinking" && block.thinking)
+        .map((block) => block.thinking!)
+        .join("")
+      || undefined;
+    if (reasoning) conversation.addAssistantMessage(assistantContent, reasoning);
+    else conversation.addAssistantMessage(assistantContent);
 
     // No tool calls — final response (unless edits are unverified or verification failed)
     if (toolCalls.size === 0) {
@@ -858,7 +915,12 @@ export async function* runAgentLoop(
         return;
       }
       if (lateSteers.length > 0) continue;
-      yield { type: "turn_complete" };
+      // A first response can finish naturally even when it uses the only step. That
+      // ambiguity exists only for a one-step budget: with a larger budget, a turn whose
+      // first step is its last (an automatic plan continuation, say) ran out of shared steps.
+      const stoppedAtLimit = isLastStep && !canContinue
+        && (iteration > 0 || initialToolCall !== undefined || iterationsBudget.total > 1);
+      yield { type: "turn_complete", ...(stoppedAtLimit ? { stepLimit: iterationsBudget.total } : {}) };
       return;
     }
 
@@ -1024,7 +1086,7 @@ export async function* runAgentLoop(
         entries.map(async (entry) => {
           const result = await toolRegistry.execute(entry.name, entry.input, {
             signal,
-            ...(dispatchContext ? { conversation: dispatchContext, systemPrompt, permissionMode } : {}),
+            ...(dispatchContext ? { conversation: dispatchContext, systemPrompt, systemPromptSegments: attribution?.systemPromptSegments, permissionMode } : {}),
             // Host-supplied, never from tool input.
             ...(entry.name === "run_background_job" && params.headless === true ? { headless: true } : {}),
             backgroundPolicy: entry.name === "run_background_job" ? {

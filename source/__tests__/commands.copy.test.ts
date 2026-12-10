@@ -43,6 +43,49 @@ describe("commands/copy", () => {
     vi.clearAllMocks();
   });
 
+  it("copies user prompts in reverse order using their original text", async () => {
+    const context = createContext([
+      { role: "user", content: [{ type: "text", text: "legacy one" }, { type: "text", text: "legacy two" }] },
+      { role: "user", content: [{ type: "text", text: "expanded" }], sourceText: "  ", displayText: " display \ntext " },
+      { role: "user", content: [{ type: "text", text: "expanded" }], displayText: "display", sourceText: " original \n@file " },
+      { role: "assistant", content: [{ type: "text", text: "answer" }] },
+      { role: "user", internal: true, content: [{ type: "text", text: "injected" }] },
+      { role: "user", content: [{ type: "text", text: "[Earlier conversation was compacted]" }] },
+      { role: "user", sourceText: "  ", displayText: "\n", content: [{ type: "text", text: "expanded secret" }] },
+      { role: "user", content: [{ type: "tool_result", toolCallId: "x", content: "tool" }] },
+    ] as Message[]);
+    await copyCommand.execute("prompt", context);
+    await copyCommand.execute("prompt 2", context);
+    await copyCommand.execute("prompt 3", context);
+    expect(writeClipboardMock.mock.calls.map((call) => call[1])).toEqual([
+      " original \n@file ", " display \ntext ", "legacy one\nlegacy two",
+    ]);
+  });
+
+  it("skips automatic plan continuations without skipping prompts that merely start with \"Do Step\"", async () => {
+    const context = createContext([
+      { role: "user", sourceText: "Do Step 1 carefully, please", content: [{ type: "text", text: "Do Step 1 carefully, please" }] },
+      { role: "assistant", content: [{ type: "text", text: "done" }] },
+      {
+        role: "user", autoContinuation: true, displayText: "▸ Plan step 2", sourceText: "Do Step 2 only: Verify",
+        content: [{ type: "text", text: "Do Step 2 only: Verify" }],
+      },
+    ] as Message[]);
+    await copyCommand.execute("prompt", context);
+    expect(writeClipboardMock).toHaveBeenLastCalledWith(process.stdout, "Do Step 1 carefully, please");
+    expect((await copyCommand.execute("prompt 2", context) as any).text).toContain("only 1 user prompt");
+  });
+
+  it("rejects invalid and unavailable prompt indexes without copying", async () => {
+    const context = createContext([{ role: "user", sourceText: "hello", content: [{ type: "text", text: "hello" }] }] as Message[]);
+    for (const index of ["0", "-1", "1.5", "2e0", "1 extra", "9007199254740992"]) {
+      expect((await copyCommand.execute("prompt " + index, context) as any).text).toContain("Invalid");
+    }
+    expect((await copyCommand.execute("prompt 2", context) as any).text).toContain("only 1");
+    expect((await copyCommand.execute("prompt", createContext([])) as any).text).toContain("no user prompts");
+    expect(writeClipboardMock).not.toHaveBeenCalled();
+  });
+
   it("reports when there are no assistant messages", async () => {
     const context = createContext([{ role: "user", content: [{ type: "text", text: "hello" }] } as any]);
     const result = await copyCommand.execute("", context);
@@ -213,6 +256,72 @@ describe("commands/copy", () => {
     const context = createContext([
       { role: "assistant", content: [{ type: "text", text: "~~~js\nbody\n~~~\u00a0" }] },
     ] as Message[]);
+    expect(await copyCommand.execute("code", context)).toEqual({
+      type: "message", text: "Nothing to copy (no complete fenced code blocks in the latest response).",
+    });
+    expect(writeClipboardMock).not.toHaveBeenCalled();
+  });
+
+  it("accepts trailing ASCII tabs and spaces on backtick and tilde closing fences", async () => {
+    const context = createContext([
+      {
+        role: "assistant",
+        content: [{
+          type: "text",
+          text: [
+            "```ts",
+            "const a = 1;",
+            "```\t",
+            "",
+            "~~~sh",
+            "echo ok",
+            "~~~ \t ",
+            "",
+            "````js",
+            "const longer = true;",
+            "````\t\t",
+          ].join("\n"),
+        }],
+      },
+    ] as Message[]);
+
+    expect(await copyCommand.execute("code", context)).toEqual({
+      type: "message", text: "Copied code block 1 to clipboard.",
+    });
+    expect(await copyCommand.execute("code 2", context)).toEqual({
+      type: "message", text: "Copied code block 2 to clipboard.",
+    });
+    expect(await copyCommand.execute("code 3", context)).toEqual({
+      type: "message", text: "Copied code block 3 to clipboard.",
+    });
+    expect(writeClipboardMock.mock.calls.map((call) => call[1])).toEqual([
+      "const a = 1;",
+      "echo ok",
+      "const longer = true;",
+    ]);
+  });
+
+  it("still rejects shorter, mismatched, indented, and unclosed fences with trailing tabs", async () => {
+    const context = createContext([
+      {
+        role: "assistant",
+        content: [{
+          type: "text",
+          text: [
+            "    indented()\t",
+            "",
+            "````ts",
+            "tooShort()",
+            "```\t",
+            "",
+            "~~~js",
+            "mismatched()",
+            "```\t",
+          ].join("\n"),
+        }],
+      },
+    ] as Message[]);
+
     expect(await copyCommand.execute("code", context)).toEqual({
       type: "message", text: "Nothing to copy (no complete fenced code blocks in the latest response).",
     });

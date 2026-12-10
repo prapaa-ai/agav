@@ -118,6 +118,104 @@ describe("ToolConfirm shell commands", () => {
     } finally { ui.instance.unmount(); }
   });
 
+  it.each(["run_command", "skill_shell_block"])("only hints when the %s compact preview is truncated", async (toolName) => {
+    for (const command of ["npm test", "npm test\nnpm run build", "x".repeat(80)]) {
+      const ui = await mount({ toolName, input: { command } });
+      try {
+        expect(ui.getFrame()).not.toContain("[E]xpand");
+        await renderAfterInput(ui.instance, () => { ui.stdin.emit("data", "e"); });
+        expect(ui.getFrame()).toContain("[E] Collapse");
+        await clickRow(ui, "command:");
+        expect(ui.getFrame()).not.toContain("[E]xpand");
+        expect(ui.getFrame()).not.toContain("[E] Collapse");
+        expect(ui.onConfirm).not.toHaveBeenCalled();
+      } finally { ui.instance.unmount(); }
+    }
+    const ui = await mount({ toolName, input: { command: "x".repeat(81) } });
+    try { expect(ui.getFrame()).toContain("[E]xpand"); }
+    finally { ui.instance.unmount(); }
+  });
+
+  it.each(["run_command", "skill_shell_block"])("toggles %s preview with E without deciding, even with conflicting bindings", async (toolName) => {
+    const command = `BEGIN_${"x".repeat(90)}_END`;
+    const ui = await mount({ toolName, input: { command }, keybindings: { ...DEFAULT_KEYBINDINGS, detachSession: ["e"], submit: ["e"], cancel: ["e"] } }, { columns: 160 });
+    try {
+      expect(ui.getFrame()).toContain("[E]xpand");
+      expect(ui.getFrame()).not.toContain("_END");
+      await renderAfterInput(ui.instance, () => { ui.stdin.emit("data", "e"); });
+      expect(ui.getFrame()).toContain(command);
+      expect(ui.getFrame()).toContain("[E] Collapse");
+      await renderAfterInput(ui.instance, () => { ui.stdin.emit("data", "E"); });
+      expect(ui.getFrame()).not.toContain("_END");
+      expect(ui.getFrame()).toContain("[E]xpand");
+      expect(ui.onConfirm).not.toHaveBeenCalled();
+    } finally { ui.instance.unmount(); }
+  });
+
+  it("keeps E in feedback and submits the denial normally", async () => {
+    const ui = await mount({ toolName: "run_command", input: { command: "echo hello" } });
+    try {
+      await renderAfterInput(ui.instance, () => { ui.stdin.emit("data", "d"); });
+      await renderAfterInput(ui.instance, () => { ui.stdin.emit("data", "eE"); });
+      expect(ui.getFrame()).toContain("eE");
+      expect(ui.onConfirm).not.toHaveBeenCalled();
+      await renderAfterInput(ui.instance, () => { ui.stdin.emit("data", "\r"); });
+      expect(ui.onConfirm).toHaveBeenCalledExactlyOnceWith({ choice: "no", feedback: "eE" });
+    } finally { ui.instance.unmount(); }
+  });
+
+  it("resets the scroll position on collapse and the preview for a new request", async () => {
+    const input = { command: `START_${"x".repeat(400)}_END` };
+    const ui = await mount({ toolName: "run_command", input }, { columns: 40, rows: 16 });
+    try {
+      await renderAfterInput(ui.instance, () => { ui.stdin.emit("data", "e"); });
+      expect(ui.getFrame()).toContain("START_");
+      await renderAfterInput(ui.instance, () => { for (let i = 0; i < 20; i++) ui.stdin.emit("data", "\x1b[B"); });
+      expect(ui.getFrame()).toContain("_END");
+      await renderAfterInput(ui.instance, () => { ui.stdin.emit("data", "e"); });
+      await renderAfterInput(ui.instance, () => { ui.stdin.emit("data", "e"); });
+      expect(ui.getFrame()).toContain("START_");
+      expect(ui.getFrame()).not.toContain("_END");
+      ui.instance.render(h(ToolConfirm, { toolName: "run_command", input: { ...input }, onConfirm: ui.onConfirm, keybindings: DEFAULT_KEYBINDINGS }));
+      await flush(ui.instance);
+      expect(ui.getFrame()).toContain("[E]xpand");
+      expect(ui.getFrame()).not.toContain("_END");
+      expect(ui.onConfirm).not.toHaveBeenCalled();
+    } finally { ui.instance.unmount(); }
+  });
+
+  it("shows the shortcut and scrollable command in a narrow terminal", async () => {
+    const ui = await mount({ toolName: "run_command", input: { command: `START_${"x".repeat(150)}_END` } }, { columns: 18, rows: 16 });
+    try {
+      expect(ui.getFrame()).toContain("[E]xpand");
+      await renderAfterInput(ui.instance, () => { ui.stdin.emit("data", "e"); });
+      expect(ui.getFrame()).toContain("[E] Collapse");
+      expect(ui.getFrame()).toContain("START_");
+      await renderAfterInput(ui.instance, () => { for (let i = 0; i < 20; i++) ui.stdin.emit("data", "\x1b[B"); });
+      expect(ui.getFrame()).toContain("_END");
+      expect(ui.onConfirm).not.toHaveBeenCalled();
+    } finally { ui.instance.unmount(); }
+  });
+
+  it("ignores modified, repeated and released E, and leaves other tools unchanged", async () => {
+    const ui = await mount({ toolName: "run_command", input: { command: "x".repeat(81) }, keybindings: { ...DEFAULT_KEYBINDINGS, submit: ["e"] } });
+    try {
+      for (const key of ["\x1b[101;5u", "\x1b[101;1:2u", "\x1b[101;1:3u"]) {
+        await renderAfterInput(ui.instance, () => { ui.stdin.emit("data", key); });
+        expect(ui.getFrame()).toContain("[E]xpand");
+        expect(ui.onConfirm).not.toHaveBeenCalled();
+      }
+    } finally { ui.instance.unmount(); }
+    const other = await mount();
+    try {
+      await renderAfterInput(other.instance, () => { other.stdin.emit("data", "e"); });
+      expect(other.getFrame()).not.toContain("[E]xpand");
+      expect(other.onConfirm).not.toHaveBeenCalled();
+      await renderAfterInput(other.instance, () => { other.stdin.emit("data", "y"); });
+      expect(other.onConfirm).toHaveBeenCalledExactlyOnceWith("yes");
+    } finally { other.instance.unmount(); }
+  });
+
   it.each([
     { length: 175, presses: 1 },
     { length: 400, presses: 20 },
@@ -176,6 +274,78 @@ describe("ToolConfirm shell commands", () => {
       await clickRow(ui, "command:");
       expect(ui.getFrame()).toContain("printf '\\x1b[2J\\x0d\\x09end'");
     } finally { ui.instance.unmount(); }
+  });
+});
+
+describe("ToolConfirm diff preview", () => {
+  const renderAfterInput = async (instance: Ink, sendInput: () => void) => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    try {
+      await act(sendInput);
+      await instance.waitUntilRenderFlush();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  };
+  const editInput = { path: "src/long.ts", old_string: "a", new_string: "b" };
+  const diffOf = (count: number) => Array.from({ length: count }, (_, i) => ({ type: "add" as const, lineNo: i + 1, text: `LINE_${i + 1}_` }));
+
+  it("shows a diff that fits in full, without a scroll hint", async () => {
+    const { instance, getFrame } = await mount({ toolName: "edit_file", input: editInput, diffLines: diffOf(8) });
+    try {
+      for (let i = 1; i <= 8; i++) expect(getFrame()).toContain(`  ${i} + LINE_${i}_`);
+      expect(getFrame()).not.toContain("Scroll diff");
+      expect(getFrame()).not.toContain("more lines");
+    } finally { instance.unmount(); }
+  });
+
+  it("scrolls a long diff with the arrow keys and keeps Y working", async () => {
+    const { instance, stdin, onConfirm, getFrame } = await mount({ toolName: "edit_file", input: editInput, diffLines: diffOf(180) }, { columns: 80, rows: 24 });
+    try {
+      const frame = getFrame();
+      expect(frame).toContain("  1 + LINE_1_");
+      expect(frame).not.toContain("LINE_180_");
+      expect(frame).not.toContain("more lines");
+      const shown = Number(/↑↓: Scroll diff \((\d+) of 180 lines\)/.exec(frame)?.[1]);
+      expect(shown).toBeGreaterThanOrEqual(3);
+      expect(frame).toContain(`LINE_${shown}_`);
+      expect(frame).not.toContain(`LINE_${shown + 1}_`);
+      expect(frame).toContain("[Y]es");
+      expect(frame.split("\n").length).toBeLessThanOrEqual(24);
+
+      await renderAfterInput(instance, () => { stdin.emit("data", "\x1b[B"); });
+      expect(getFrame()).not.toContain("LINE_1_");
+      expect(getFrame()).toContain(`LINE_${shown + 1}_`);
+      expect(getFrame()).toContain(`Scroll diff (${shown + 1} of 180 lines)`);
+
+      await renderAfterInput(instance, () => { for (let i = 0; i < 200; i++) stdin.emit("data", "\x1b[B"); });
+      expect(getFrame()).toContain("180 + LINE_180_");
+      expect(getFrame()).toContain("Scroll diff (180 of 180 lines)");
+
+      await renderAfterInput(instance, () => { stdin.emit("data", "\x1b[A"); });
+      expect(getFrame()).not.toContain("LINE_180_");
+      expect(onConfirm).not.toHaveBeenCalled();
+
+      await renderAfterInput(instance, () => { stdin.emit("data", "y"); });
+      expect(onConfirm).toHaveBeenCalledExactlyOnceWith("yes");
+    } finally { instance.unmount(); }
+  });
+
+  it("scrolls with the mouse wheel and keeps the region and shortcuts usable in a small terminal", async () => {
+    const { instance, stdin, onConfirm, getFrame } = await mount({ toolName: "edit_file", input: editInput, diffLines: diffOf(60) }, { columns: 40, rows: 10 });
+    try {
+      expect(getFrame()).toContain("Scroll diff (3 of 60 lines)");
+      expect(getFrame()).toContain("[Y]es");
+      const row = getFrame().split("\n").findIndex((line) => line.includes("LINE_1_"));
+      expect(row).toBeGreaterThanOrEqual(0);
+      await renderAfterInput(instance, () => { stdin.emit("data", `\x1b[<65;5;${row + 1}M`); });
+      expect(getFrame()).toContain("Scroll diff (6 of 60 lines)");
+      expect(getFrame()).toContain("LINE_6_");
+      expect(getFrame()).not.toContain("LINE_3_");
+
+      await renderAfterInput(instance, () => { stdin.emit("data", "a"); });
+      expect(onConfirm).toHaveBeenCalledExactlyOnceWith("always");
+    } finally { instance.unmount(); }
   });
 });
 
@@ -979,6 +1149,43 @@ describe("ToolConfirm clickable controls", () => {
     } finally { instance.unmount(); }
   });
 
+  it("says on the Always control that it switches the session to auto-accept", async () => {
+    const { instance, getFrame } = await mount();
+    try {
+      expect(getFrame()).toContain("[Y]es  [N]o  [D]eny with feedback  [A]lways (auto-accept this session)");
+    } finally { instance.unmount(); }
+  });
+
+  it("labels Always as one call under an org floor, without changing what the key sends", async () => {
+    const { instance, stdin, onConfirm, getFrame } = await mount({ alwaysApprovesOnce: true });
+    try {
+      expect(getFrame()).toContain("[A]lways (this call only: org policy)");
+      expect(getFrame()).not.toContain("auto-accept this session");
+      // The queue, not the prompt, downgrades the answer.
+      stdin.emit("data", "a");
+      await flush(instance);
+      expect(onConfirm).toHaveBeenCalledExactlyOnceWith("always");
+    } finally { instance.unmount(); }
+  });
+
+  it("keeps Always hidden where a blanket approval cannot apply, whatever the org floor", async () => {
+    const background = {
+      action: "start",
+      spec: {
+        invocation: { mode: "shell", commandText: "echo hi", interpreter: "cmd" },
+        cwd: process.cwd(), isolation: { backend: "none", required: false }, env: {}, credentialRefs: [],
+        ownershipScope: "unverified", limits: {}, headless: false,
+      },
+    };
+    for (const props of [{ explicitApprovalOnly: true, alwaysApprovesOnce: true }, { toolName: "run_background_job", input: background }]) {
+      const { instance, getFrame } = await mount(props);
+      try {
+        expect(getFrame()).toContain("[Y]es");
+        expect(getFrame()).not.toContain("[A]lways");
+      } finally { instance.unmount(); }
+    }
+  });
+
   it("opens the feedback editor by click, then submits or cancels by click", async () => {
     const first = await mount();
     try {
@@ -1104,7 +1311,7 @@ describe("ToolConfirm clickable controls", () => {
     it.each([
       ["within it", (start: { x: number; y: number }) => [drag({ x: start.x + 2, y: start.y }), drag({ x: start.x + 5, y: start.y }), release({ x: start.x + 5, y: start.y })]],
       ["to another row and back", (start: { x: number; y: number }) => [drag({ x: 0, y: start.y - 2 }), drag(start), release(start)]],
-      ["off it, released elsewhere", (start: { x: number; y: number }) => [drag({ x: start.x + 20, y: start.y }), release({ x: start.x + 20, y: start.y })]],
+      ["off it, released elsewhere", (start: { x: number; y: number }) => [drag({ x: start.x + 40, y: start.y }), release({ x: start.x + 40, y: start.y })]],
       // some terminals report only the press and the release
       ["within it, with no drag reports", (start: { x: number; y: number }) => [release({ x: start.x + 4, y: start.y })]],
     ])("answers nothing for a drag that starts on a control and moves %s", async (_name, gesture) => {
@@ -1133,7 +1340,7 @@ describe("ToolConfirm clickable controls", () => {
       const { instance, stdin, onConfirm } = await mount();
       try {
         const always = cellOf(instance, "[A]lways");
-        const beside = { x: always.x + 20, y: always.y };
+        const beside = { x: always.x + 40, y: always.y };
         const above = { x: always.x, y: always.y - 1 };
         await send(instance, stdin, press(beside), release(beside), press(above), release(above));
         expect(onConfirm).not.toHaveBeenCalled();
@@ -1158,6 +1365,42 @@ describe("ToolConfirm clickable controls", () => {
         const deny = cellOf(instance, "[D]eny with feedback", 1, 1);
         await send(instance, stdin, press(deny), release(deny));
         expect(findControl((instance as any).rootNode, "Submit denial")).not.toBeNull();
+      } finally { instance.unmount(); }
+    });
+
+    it.each([
+      ["auto-accept this session", {}],
+      ["this call only: org policy", { alwaysApprovesOnce: true }],
+    ])("gives the scoped Always label (%s) a whole row of its own at 40 columns", async (scope, props) => {
+      const { instance, stdin, onConfirm, getFrame } = await mount(props, { columns: 40, rows: 60 });
+      try {
+        const rows = getFrame().split("\n").map((row) => row.trim());
+        expect(rows).toContain("[Y]es  [N]o  [D]eny with feedback");
+        expect(rows).toContain(`[A]lways (${scope})`);
+        const node = findControl((instance as any).rootNode, "[A]lways");
+        expect(node.internal_x + node.internal_width).toBeLessThanOrEqual(40);
+        expect(node.internal_height).toBe(1);
+
+        const at = cellOf(instance, "[A]lways", node.internal_width - 2);
+        await send(instance, stdin, press(at), release(at));
+        expect(onConfirm).toHaveBeenCalledExactlyOnceWith("always");
+      } finally { instance.unmount(); }
+    });
+
+    it("wraps the scoped Always label inside its own control at 24 columns", async () => {
+      const { instance, stdin, onConfirm, getFrame } = await mount({}, { columns: 24, rows: 60 });
+      try {
+        const rows = getFrame().split("\n").map((row) => row.trim());
+        const first = rows.indexOf("[A]lways (auto-accept");
+        expect(first).toBeGreaterThan(rows.indexOf("[D]eny with feedback"));
+        expect(rows[first + 1]).toBe("this session)");
+        const node = findControl((instance as any).rootNode, "[A]lways");
+        expect(node.internal_x + node.internal_width).toBeLessThanOrEqual(24);
+
+        // the wrapped second row is still the control
+        const at = cellOf(instance, "[A]lways", 1, 1);
+        await send(instance, stdin, press(at), release(at));
+        expect(onConfirm).toHaveBeenCalledExactlyOnceWith("always");
       } finally { instance.unmount(); }
     });
 

@@ -1,9 +1,14 @@
 import { EventEmitter } from "node:events";
 import { createElement as h } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi, beforeAll, afterAll } from "vitest";
 import type { CommandContext } from "../commands/types.js";
 import type { ResourceAdapter, ResourceItem } from "../resources/types.js";
 import { BackgroundJobError, type JobSummary } from "../background-jobs/types.js";
+import { setKeyLabelStyle } from "../utils/key-labels.js";
+
+// Pin how keys are written so these assertions read the same on every platform.
+beforeAll(() => setKeyLabelStyle({ platform: "mac", glyphs: true }));
+afterAll(() => setKeyLabelStyle());
 
 const mocks = vi.hoisted(() => ({
   coordinator: {
@@ -128,6 +133,25 @@ describe("jobs adapter", () => {
     expect(detail).toContain("origin: independent run");
     expect(detail).toContain("── stdout (last 64 KB) ──\nout line");
     expect(detail).toContain("── stderr ──\n(no output captured)");
+  });
+
+  it.each(["stdout", "stderr"])("keeps job details when %s is unreadable", async (failed) => {
+    mocks.coordinator.poll.mockResolvedValue(summary);
+    mocks.coordinator.log.mockImplementation(async (_id, { stream }) => {
+      if (stream === failed) throw new Error("read failed");
+      return { text: "last line", truncated: true, cursor: "" };
+    });
+    const detail = (await createJobsAdapter().get(summary.jobId))!.detail;
+    const readable = failed === "stdout" ? "stderr" : "stdout";
+    expect(detail).toContain(`jobId: ${summary.jobId}`);
+    expect(detail).toContain(`── ${failed} ──\n(log unavailable)`);
+    expect(detail).toContain(`── ${readable} (last 64 KB) ──\nlast line`);
+  });
+
+  it("reports a missing job even when neither stream can be read", async () => {
+    mocks.coordinator.poll.mockRejectedValueOnce(new BackgroundJobError("not-found", "missing"));
+    mocks.coordinator.log.mockRejectedValue(new Error("read failed"));
+    await expect(createJobsAdapter().get("missing")).rejects.toThrow("No matching background job");
   });
 
   it("labels each job with the schedule that launched it, or as an independent run", async () => {
@@ -361,7 +385,7 @@ describe("JobsTUI", () => {
     try {
       const first = ui.action("x").run(jobItem) as Promise<unknown>;
       await ui.settle();
-      expect(mocks.props!.prompt).toBe("Stop running job: sleep 30? y: Approve · n/ESC: Deny");
+      expect(mocks.props!.prompt).toBe("Stop running job: sleep 30? y Approve · n/Esc Deny");
       await ui.key("q"); // unrelated keys leave the prompt pending
       expect(mocks.props!.prompt).toContain("Stop running job: sleep 30?");
       await ui.key("y");
@@ -394,7 +418,7 @@ describe("JobsTUI", () => {
       void mocks.props!.adapter.setEnabled!("sched-0123456789", true);
       await ui.settle();
       expect(mocks.engine.setScheduleEnabled).toHaveBeenCalledWith("sched-0123456789", true, expect.objectContaining({ permissionMode: "ask" }));
-      expect(mocks.props!.prompt).toBe("Allow schedule to launch: npm test? y: Approve · n/ESC: Deny");
+      expect(mocks.props!.prompt).toBe("Allow schedule to launch: npm test? y Approve · n/Esc Deny");
     } finally {
       ui.cleanup();
     }

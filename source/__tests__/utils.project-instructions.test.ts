@@ -8,7 +8,7 @@ vi.mock("../config/config.js", () => ({
   getAgavDir: () => mockAgavDir,
 }));
 
-import { loadProjectInstructions } from "../utils/project-instructions.js";
+import { describeInstructionSources, loadProjectInstructions } from "../utils/project-instructions.js";
 
 describe("utils/project-instructions", () => {
   let tmpProjectDir: string;
@@ -104,5 +104,51 @@ describe("utils/project-instructions", () => {
 
     const result = await loadProjectInstructions();
     expect(result).toBeNull();
+  });
+
+  describe("describeInstructionSources", () => {
+    it("reports no files when none exist", async () => {
+      expect(await describeInstructionSources()).toEqual({ global: null, project: null, skipped: [] });
+    });
+
+    it("reports the global and project files in use with their sizes, not their contents", async () => {
+      await writeFile(join(tmpGlobalDir, "AGAV.md"), "global rules é\n");
+      await writeFile(join(tmpProjectDir, "AGAV.md"), "project rules");
+
+      const sources = await describeInstructionSources();
+      expect(sources).toEqual({
+        global: { path: join(tmpGlobalDir, "AGAV.md"), bytes: 16 },
+        project: { path: join(tmpProjectDir, "AGAV.md"), bytes: 13 },
+        skipped: [],
+      });
+      expect(JSON.stringify(sources)).not.toContain("rules");
+    });
+
+    it("notes a non-empty .agavrc skipped because AGAV.md takes precedence", async () => {
+      await writeFile(join(tmpProjectDir, "AGAV.md"), "project AGAV.md instructions");
+      await writeFile(join(tmpProjectDir, ".agavrc"), "rc");
+
+      expect(await describeInstructionSources()).toEqual({
+        global: null,
+        project: { path: join(tmpProjectDir, "AGAV.md"), bytes: 28 },
+        skipped: [{ path: join(tmpProjectDir, ".agavrc"), bytes: 2, reason: "overridden" }],
+      });
+    });
+
+    it("notes empty files and uses .agavrc when project AGAV.md is empty", async () => {
+      await writeFile(join(tmpGlobalDir, "AGAV.md"), "  \n");
+      await writeFile(join(tmpProjectDir, "AGAV.md"), "");
+      await writeFile(join(tmpProjectDir, ".agavrc"), "rc rules");
+
+      expect(await describeInstructionSources()).toEqual({
+        global: null,
+        project: { path: join(tmpProjectDir, ".agavrc"), bytes: 8 },
+        skipped: [
+          { path: join(tmpGlobalDir, "AGAV.md"), bytes: 3, reason: "empty" },
+          { path: join(tmpProjectDir, "AGAV.md"), bytes: 0, reason: "empty" },
+        ],
+      });
+      expect(await loadProjectInstructions()).toBe("rc rules");
+    });
   });
 });

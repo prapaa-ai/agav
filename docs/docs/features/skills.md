@@ -184,7 +184,8 @@ Bundled skills ship **disabled by default**, so you opt into the ones you want:
 
 A disabled skill is excluded from the catalog the model sees, has no slash
 command, and cannot be activated — but it still appears in `/skills list` marked
-`[disabled]` so you can enable it. Enabling one records an explicit opt-in; the
+`[disabled]` so you can enable it, and `/skills info <name>` reports
+`Status: disabled` (`Status: enabled` otherwise). Enabling one records an explicit opt-in; the
 choice is stored in `~/.agav/skills/registry.json` and survives upgrades.
 Restart Agav after enabling or disabling a skill.
 
@@ -198,8 +199,11 @@ You can also toggle skills from the Installed tab of `/skills marketplace`
 
 ```bash
 agav skills list                 # all skills grouped by origin, with state
+agav skills list --origin project  # only bundled, global or project skills
+agav skills list --json          # JSON array of slug, origin and enabled (works with --origin; [] when none)
 agav skills disable pdf          # disable (bundled skills included)
 agav skills enable pdf           # re-enable
+agav skills info pdf             # show details, as /skills info does
 agav skills add <url|path>       # install
 agav skills remove <name>        # uninstall a global skill
 agav skills clear                # remove all user-installed skills

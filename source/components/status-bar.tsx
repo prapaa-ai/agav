@@ -1,8 +1,10 @@
 import React, { useState, useEffect } from "react";
 import { Box, Text, Spinner } from "../ink/index.js";
 import { getRandomHint } from "../utils/hints.js";
+import { formatOutputSpeed } from "../utils/output-speed.js";
 import { terminalRelativePaths } from "../utils/display-path.js";
 import type { ClipboardNotice } from "../ink/termio/clipboard.js";
+import type { PermissionMode } from "../config/config.js";
 import {
   defaultStatusBarLayout,
   enabledStatusBarItems,
@@ -28,19 +30,28 @@ interface Props {
   hint?: string;
   psResponse?: string;
   psLoading?: boolean;
-  loopStatus?: string;
+  /** Builds the loop line, countdown included, for the current moment; undefined without an active loop. */
+  loopStatus?: () => string | undefined;
   /** Background workflow activity, e.g. "workflows: 1 running · 2 need approval" (omitted when idle). */
   workflowStatus?: string;
   sandboxBackend?: string;
+  /** Effective session permission mode, after org-floor clamping. */
+  permissionMode?: PermissionMode;
+  /** Pre-formatted workspace segment, e.g. "agav (feat/footer)". */
+  workspace?: string;
   branchName?: string;
   turnStartTime?: number | null;
   lastTurnDurationMs?: number | null;
+  /** Output tokens per second for the most recent model response, when measured. */
+  outputSpeed?: number | null;
   isLoading?: boolean;
   isPaused?: boolean;
   agentLock?: { name: string; full: boolean };
   /** Customized footer layout; omitted/invalid falls back to the default. */
   layout?: StatusBarLayout;
 }
+
+export const LOOP_STATUS_REFRESH_MS = 5_000;
 
 /** Formats token counts into a compact display string. */
 function fmt(n: number): string {
@@ -52,7 +63,7 @@ function fmt(n: number): string {
 }
 
 /** Format milliseconds into a human-readable duration (e.g. "1.2s", "2m 15s"). */
-function formatDuration(ms: number): string {
+export function formatDuration(ms: number): string {
   if (ms < 1000) return `${ms}ms`;
   const totalSeconds = Math.floor(ms / 1000);
   if (totalSeconds < 60) {
@@ -76,6 +87,11 @@ function formatDuration(ms: number): string {
  */
 export type StatusBarSegments = Partial<Record<StatusBarItemId, string>>;
 
+/** Empty in the default `ask` mode, so ordinary footers do not grow. */
+export function formatPermissionSegment(mode?: PermissionMode): string {
+  return mode && mode !== "ask" ? mode : "";
+}
+
 /**
  * Join the enabled segments in the layout's order with the footer's separator,
  * skipping any segment that has no text for the current session (e.g. no
@@ -83,17 +99,21 @@ export type StatusBarSegments = Partial<Record<StatusBarItemId, string>>;
  * exact rendering the footer uses.
  */
 export function buildStatusBarText(segments: StatusBarSegments, layout?: StatusBarLayout): string {
+  return statusBarPieces(segments, layout).map((piece) => piece.text).join(" · ");
+}
+
+function statusBarPieces(segments: StatusBarSegments, layout?: StatusBarLayout): { id: StatusBarItemId; text: string }[] {
   const resolved = normalizeStatusBarLayout(layout ?? defaultStatusBarLayout());
   const inline = new Set<StatusBarItemId>(INLINE_STATUS_BAR_ITEMS);
-  const pieces: string[] = [];
+  const pieces: { id: StatusBarItemId; text: string }[] = [];
   for (const id of enabledStatusBarItems(resolved)) {
     // The hint is a separate line, never an inline segment, so it can never
     // join the comma-separated list even if its text is supplied.
     if (!inline.has(id)) continue;
     const text = segments[id];
-    if (text) pieces.push(text);
+    if (text) pieces.push({ id, text });
   }
-  return pieces.join(" · ");
+  return pieces;
 }
 
 /** Renders model, token, and hint status information. */
@@ -114,9 +134,12 @@ export default function StatusBar({
   loopStatus,
   workflowStatus,
   sandboxBackend,
+  permissionMode,
+  workspace,
   branchName,
   turnStartTime,
   lastTurnDurationMs,
+  outputSpeed,
   isLoading,
   isPaused,
   agentLock,
@@ -157,6 +180,16 @@ export default function StatusBar({
     return () => clearInterval(timer);
   }, [turnStartTime, isPaused]);
 
+  // The timer exists only while a loop is active; rendering re-reads the loop line.
+  const loopLine = loopStatus?.();
+  const hasLoop = Boolean(loopLine);
+  const [, refreshLoopLine] = useState(0);
+  useEffect(() => {
+    if (!hasLoop) return;
+    const timer = setInterval(() => refreshLoopLine((n) => n + 1), LOOP_STATUS_REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [hasLoop]);
+
   // Build the turn duration segment (without a leading separator; the layout
   // joiner inserts separators between enabled segments).
   let durationText = "";
@@ -170,28 +203,38 @@ export default function StatusBar({
   const hintEnabled = isStatusBarItemEnabled(normalizeStatusBarLayout(layout ?? defaultStatusBarLayout()), "hint");
 
   // Each segment's formatted text, keyed by its layout id. Empty strings are
-  // skipped by buildStatusBarText, so an absent sandbox/session/duration leaves
+  // skipped by statusBarPieces, so an absent sandbox/session/duration leaves
   // no dangling separator — identical to the historical footer.
-  const statusText = buildStatusBarText({
+  const statusPieces = statusBarPieces({
+    workspace: workspace || "",
     model: `${provider}/${model}`,
     effort: `effort: ${effort}`,
     messages: `${messageCount} msgs`,
     usage: parts.join(" "),
     duration: durationText,
+    speed: formatOutputSpeed(outputSpeed),
+    permission: formatPermissionSegment(permissionMode),
     sandbox: sandboxBackend || "",
     session: branchName ? `session: ${branchName}` : "",
   }, layout);
 
   return (
     <Box flexDirection="column" marginTop={1}>
-      <Text dimColor>{statusText}</Text>
+      <Text dimColor>
+        {statusPieces.map(({ id, text }, index) => (
+          <React.Fragment key={id}>
+            {index > 0 ? " · " : ""}
+            {id === "permission" && permissionMode === "auto-accept" ? <Text color="yellow">{text}</Text> : text}
+          </React.Fragment>
+        ))}
+      </Text>
       {agentLock && (
         <Text color={agentLock.full ? "red" : "yellow"} dimColor>
           {"🔒 agent: "}{agentLock.name}{agentLock.full ? " (full)" : " (read-only)"}
         </Text>
       )}
-      {loopStatus && (
-        <Text color="yellow" dimColor>{loopStatus}</Text>
+      {loopLine && (
+        <Text color="yellow" dimColor>{loopLine}</Text>
       )}
       {workflowStatus && (
         <Text color="yellow" dimColor>{workflowStatus}</Text>

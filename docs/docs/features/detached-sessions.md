@@ -45,9 +45,9 @@ With `backgroundJobsEnabled: true`, ordinary interactive prompts start execution
 
 You can also run `agav --resume` to open the picker at startup, or `/resume` inside Agav. `/resume <id>` selects a session directly; ID prefixes are supported, but the full printed ID avoids choosing the wrong session.
 
-**The detach shortcut works at a live worker’s approval prompt too.** It leaves the request pending; it is not Yes, No, or Always. Use it when the confirmation owns input and you cannot type `/detach`. The configurable `detachSession` action defaults to **Ctrl+D**. **Ctrl+X cuts prompt text; it is not detach.** **Ctrl+Q is not detach**: it opens the request queue when requests are queued, or exits while idle with an empty prompt.
+**The detach shortcut works at a live worker’s approval prompt too.** It leaves the request pending; it is not Yes, No, or Always. Use it when the confirmation owns input and you cannot type `/detach`. The configurable `detachSession` action defaults to **Ctrl+D**. **Ctrl+X is not detach**: at an approval prompt it cuts selected feedback text, and in the composer it starts the Ctrl+X Ctrl+E editor chord. **Ctrl+Q is not detach**: it opens the request queue when requests are queued, or exits while idle with an empty prompt.
 
-Detaching continues the **current worker-owned turn**, not an unattended stream of future chat requests. Unsent drafts and requests in the terminal queue are not handed off. The UI’s `/loop`, `/watch`, and `/schedule` triggers do not continue after it closes.
+Detaching continues the **current worker-owned turn**, not an unattended stream of future chat requests. Unsent drafts and requests in the terminal queue are not handed off to the worker. A draft left in the composer is saved with the session's history, when the session has saved history, and restored in the composer when you resume. The UI’s `/loop`, `/watch`, and `/schedule` triggers do not continue after it closes.
 
 ## Status and session management
 

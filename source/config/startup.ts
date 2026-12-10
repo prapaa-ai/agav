@@ -186,13 +186,13 @@ export function selectConfiguredProvider(
 export function providerSetupHints(): string {
   return [
     "  Set one of:",
-    `    ${setEnvHint("ANTHROPIC_API_KEY", "sk-ant-...")}`,
-    `    ${setEnvHint("OPENAI_API_KEY", "sk-...")}`,
-    `    ${setEnvHint("OPENROUTER_API_KEY", "sk-or-v1-...")}`,
-    `    ${setEnvHint("NVIDIA_API_KEY", "nvapi-...")}`,
-    `    ${setEnvHint("DEEPSEEK_API_KEY", "sk-...")}`,
-    `    ${setEnvHint("GEMINI_API_KEY", "...")}`,
-    `    ${setEnvHint("VERTEX_AI_CREDENTIALS_PATH", examplePath("path", "to", "service-account.json"))}`,
+    `    ${setEnvHint(PROVIDER_KEY_SETTINGS["anthropic"].envVar, "sk-ant-...")}`,
+    `    ${setEnvHint(PROVIDER_KEY_SETTINGS["openai"].envVar, "sk-...")}`,
+    `    ${setEnvHint(PROVIDER_KEY_SETTINGS["openrouter"].envVar, "sk-or-v1-...")}`,
+    `    ${setEnvHint(PROVIDER_KEY_SETTINGS["nvidia"].envVar, "nvapi-...")}`,
+    `    ${setEnvHint(PROVIDER_KEY_SETTINGS["deepseek"].envVar, "sk-...")}`,
+    `    ${setEnvHint(PROVIDER_KEY_SETTINGS["gemini"].envVar, "...")}`,
+    `    ${setEnvHint(PROVIDER_KEY_SETTINGS["vertex-ai"].envVar, examplePath("path", "to", "service-account.json"))}`,
     "  Or start Ollama: agav --provider ollama",
   ].join("\n");
 }
@@ -230,6 +230,51 @@ export function orgPolicyError(config: AgavConfig): string | null {
   return null;
 }
 
+/**
+ * The environment variable and config key that hold each provider's credential.
+ * Shared by the missing-key startup errors and the rejected-key hint so both
+ * name the same settings.
+ */
+const PROVIDER_KEY_SETTINGS: Record<ProviderName, { envVar: string; configKey: keyof AgavConfig }> = {
+  anthropic: { envVar: "ANTHROPIC_API_KEY", configKey: "anthropicApiKey" },
+  openai: { envVar: "OPENAI_API_KEY", configKey: "openaiApiKey" },
+  openrouter: { envVar: "OPENROUTER_API_KEY", configKey: "openrouterApiKey" },
+  nvidia: { envVar: "NVIDIA_API_KEY", configKey: "nvidiaApiKey" },
+  deepseek: { envVar: "DEEPSEEK_API_KEY", configKey: "deepseekApiKey" },
+  gemini: { envVar: "GEMINI_API_KEY", configKey: "geminiApiKey" },
+  "vertex-ai": { envVar: "VERTEX_AI_CREDENTIALS_PATH", configKey: "vertexAICredentialsPath" },
+  ollama: { envVar: "OLLAMA_API_KEY", configKey: "ollamaApiKey" },
+};
+
+/**
+ * True when a provider rejected the configured credentials: a 401/403 status,
+ * a Gemini 400 with reason API_KEY_INVALID, or a failed Vertex AI credential
+ * exchange (any status, e.g. 400 invalid_grant for a revoked service-account key).
+ */
+export function isAuthFailure(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const { status, statusCode } = error as { status?: unknown; statusCode?: unknown };
+  if (status === 401 || status === 403 || statusCode === 401 || statusCode === 403) return true;
+  // Fetch-based providers (Gemini, Vertex AI) put the status in the message only.
+  const message = error instanceof Error ? error.message : "";
+  if (message.includes("API_KEY_INVALID") || message.includes("authentication failed (")) return true;
+  return /\bAPI error\s*(?:401|403)\b/.test(message);
+}
+
+/**
+ * Guidance shown after a provider rejects the configured credentials. Names
+ * only the settings to check — never any part of the key itself.
+ */
+export function rejectedKeyHint(config: Pick<AgavConfig, "provider" | "openaiGatewayAuth">): string {
+  const { provider } = config;
+  // An org gateway token, not a personal key, authenticates these requests.
+  if (provider === "openai" && config.openaiGatewayAuth) {
+    return "Your organization's gateway token was rejected; it may have expired or been revoked. Run /login --auth-code (or /login --device on a headless machine) to re-enroll";
+  }
+  const { envVar, configKey } = PROVIDER_KEY_SETTINGS[provider];
+  return `Check ${envVar} or ${configKey} in config, or run /model to switch provider`;
+}
+
 export function providerConfigurationError(config: AgavConfig): string | null {
   const policyError = orgPolicyError(config);
   if (policyError) return policyError;
@@ -237,27 +282,27 @@ export function providerConfigurationError(config: AgavConfig): string | null {
   switch (config.provider) {
     case "anthropic":
       return config.anthropicApiKey ? null
-        : `Anthropic API key not found. Run ${setEnvHint("ANTHROPIC_API_KEY", "sk-ant-...")} or add it to ${agavHomePath("config.json")}`;
+        : `Anthropic API key not found. Run ${setEnvHint(PROVIDER_KEY_SETTINGS["anthropic"].envVar, "sk-ant-...")} or add it to ${agavHomePath("config.json")}`;
     case "openai":
       // Gateway auth (an enrollment token injected as the Authorization header)
       // satisfies the OpenAI credential requirement without a personal key.
       return config.openaiApiKey || config.openaiGatewayAuth ? null
-        : `OpenAI API key not found. Run ${setEnvHint("OPENAI_API_KEY", "sk-...")} or add it to ${agavHomePath("config.json")}`;
+        : `OpenAI API key not found. Run ${setEnvHint(PROVIDER_KEY_SETTINGS["openai"].envVar, "sk-...")} or add it to ${agavHomePath("config.json")}`;
     case "openrouter":
       return config.openrouterApiKey ? null
-        : `OpenRouter API key not found. Run ${setEnvHint("OPENROUTER_API_KEY", "sk-or-v1-...")} or add it to ${agavHomePath("config.json")}`;
+        : `OpenRouter API key not found. Run ${setEnvHint(PROVIDER_KEY_SETTINGS["openrouter"].envVar, "sk-or-v1-...")} or add it to ${agavHomePath("config.json")}`;
     case "nvidia":
       return config.nvidiaApiKey ? null
-        : `NVIDIA API key not found. Run ${setEnvHint("NVIDIA_API_KEY", "nvapi-...")} or add it to ${agavHomePath("config.json")}`;
+        : `NVIDIA API key not found. Run ${setEnvHint(PROVIDER_KEY_SETTINGS["nvidia"].envVar, "nvapi-...")} or add it to ${agavHomePath("config.json")}`;
     case "deepseek":
       return config.deepseekApiKey ? null
-        : `DeepSeek API key not found. Run ${setEnvHint("DEEPSEEK_API_KEY", "sk-...")} or add it to ${agavHomePath("config.json")}`;
+        : `DeepSeek API key not found. Run ${setEnvHint(PROVIDER_KEY_SETTINGS["deepseek"].envVar, "sk-...")} or add it to ${agavHomePath("config.json")}`;
     case "gemini":
       return config.geminiApiKey ? null
-        : `Gemini API key not found. Run ${setEnvHint("GEMINI_API_KEY", "...")} or add it to ${agavHomePath("config.json")}`;
+        : `Gemini API key not found. Run ${setEnvHint(PROVIDER_KEY_SETTINGS["gemini"].envVar, "...")} or add it to ${agavHomePath("config.json")}`;
     case "vertex-ai":
       return config.vertexAICredentialsPath ? null
-        : `Vertex AI service account credentials not found. Run ${setEnvHint("VERTEX_AI_CREDENTIALS_PATH", examplePath("path", "to", "service-account.json"))} or add it to ${agavHomePath("config.json")}`;
+        : `Vertex AI service account credentials not found. Run ${setEnvHint(PROVIDER_KEY_SETTINGS["vertex-ai"].envVar, examplePath("path", "to", "service-account.json"))} or add it to ${agavHomePath("config.json")}`;
     case "ollama": return null;
   }
 }

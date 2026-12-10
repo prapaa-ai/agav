@@ -8,7 +8,7 @@ order: 2
 
 One command, no Node.js required — Agav ships as a self-contained binary compiled with [Bun](https://bun.sh). Use the prebuilt release unless you are developing Agav itself.
 
-These docs describe the 0.2.9 release line. The default installer follows the latest **published stable** release, which can lag behind the source tree. Check [Releases](https://github.com/prapaa-ai/agav/releases) for available versions and use `agav --version` to see what you actually installed.
+These docs describe the 0.3.0 release line. The default installer follows the latest **published stable** release, which can lag behind the source tree. Check [Releases](https://github.com/prapaa-ai/agav/releases) for available versions and use `agav --version` to see what you actually installed.
 
 | Platform | Release binaries |
 | --- | --- |
@@ -93,6 +93,8 @@ On builds with channel-aware updates, both the startup check and untargeted `aga
 To switch explicitly, run `agav update <version>` with a published tag (with or without the leading `v`), or rerun the installer with `--version=<tag>`. To return to the latest stable with the installer, omit `--beta` and clear any `AGAV_BETA` or explicit version override first. If you need the Windows baseline build, **use the PowerShell installer to update**: the in-app updater in this release line requests the standard x64 asset, not the baseline asset. Set `$env:AGAV_NO_UPDATE = '1'` before launching Agav to disable the startup check in that PowerShell session.
 
 The startup check is skipped when `CI` is nonempty, `AGAV_NO_UPDATE=1`, or stdout is not a terminal. This does not disable explicit `agav update`. Source checkouts must be updated through Git, not by replacing the Node or Bun executable.
+
+Update downloads, like all of Agav's HTTPS requests, verify TLS certificates; release binaries trust the operating system's certificate store. If a corporate proxy's root CA is not installed there, see [certificate errors](/reference/troubleshooting#https-requests-fail-with-a-certificate-error).
 
 ## Uninstall
 

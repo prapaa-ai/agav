@@ -191,12 +191,12 @@ The workflow:
 **Typical release flow (example):**
 
 ```
-main: v0.2.8                            ← published stable
+main: v0.2.9                            ← published stable
   │
-  ├── beta: 0.2.8-beta.1                → Pre-release
-  ├── beta: 0.2.8-beta.2                → Pre-release
+  ├── beta: 0.2.9-beta.1                → Pre-release
+  ├── beta: 0.2.9-beta.2                → Pre-release
   │
-  └── release PR into main: 0.2.9       → Next stable release
+  └── release PR into main: 0.3.0       → Next stable release
 ```
 
 - **Pre-releases** are visible on the releases page but not served by `install.sh` by default
@@ -317,7 +317,7 @@ The flag includes pre-releases in the selection; it can still pick a stable buil
 - No comments unless the WHY is non-obvious
 - Prefer editing existing files over creating new ones
 - Don't add features beyond what the task requires
-- Security: no `eval()`, no template literal shell exec, no disabled TLS (except `cli.tsx`)
+- Security: no `eval()`, no template literal shell exec, no disabled TLS
 
 ## Testing
 

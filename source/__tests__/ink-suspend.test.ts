@@ -3,6 +3,18 @@ import {createElement} from "react";
 import {describe, it, expect, vi} from "vitest";
 import render, {type Instance} from "../ink/render.js";
 import Text from "../ink/components/Text.js";
+import useApp from "../ink/hooks/use-app.js";
+import usePaste from "../ink/hooks/use-paste.js";
+import {
+	DISABLE_BRACKETED_PASTE,
+	DISABLE_MOUSE_TRACKING,
+	ENABLE_BRACKETED_PASTE,
+	ENABLE_MOUSE_TRACKING,
+	ENTER_ALT_SCREEN,
+	ERASE_SCROLLBACK,
+	EXIT_ALT_SCREEN,
+	SHOW_CURSOR,
+} from "../ink/termio/dec.js";
 
 // A raw-stdout picker (/model, /resume) draws to the terminal itself. Ink has
 // to stop repainting *before* the picker's first write, otherwise the frame
@@ -163,6 +175,126 @@ describe("ink terminal suspension", () => {
 		expect(stdin.listenerCount("data")).toBe(listeners);
 		expect(stdout.chunks).toHaveLength(0);
 
+		instance.unmount();
+	});
+});
+
+// A full-screen editor (vim, nano) leaves the alternate screen and turns
+// bracketed paste off when it exits, and reads the tty in cooked mode. Ink must
+// hand it a normal terminal and re-arm its own modes afterwards; the raw-stdout
+// pickers above keep drawing on Ink's screen and must not see any of that.
+describe("ink terminal suspension for a child process", () => {
+	// Mounts like the app does: alternate screen, kitty flags, bracketed paste.
+	const mountApp = () => {
+		const stdout = makeStdout();
+		const stdin = makeStdin();
+		const setRawMode = vi.spyOn(stdin, "setRawMode");
+		const pause = vi.spyOn(stdin, "pause");
+		const Pasting = () => {
+			usePaste(() => {});
+			return createElement(Text, null, "app");
+		};
+		const instance = render(createElement(Pasting), {
+			stdout,
+			stdin,
+			patchConsole: false,
+			exitOnCtrlC: false,
+			alternateScreen: true,
+			kittyKeyboard: {mode: "enabled"},
+		});
+		return {instance, stdout, stdin, setRawMode, pause};
+	};
+
+	it("leaves the alternate screen with bracketed paste, mouse tracking and kitty flags off and a cooked, paused tty", async () => {
+		const {instance, stdout, setRawMode, pause} = mountApp();
+		await instance.waitUntilRenderFlush();
+		expect(stdout.text()).toContain(ENABLE_BRACKETED_PASTE);
+		stdout.chunks.length = 0;
+		setRawMode.mockClear();
+		pause.mockClear();
+
+		const resume = instance.suspendTerminal({childProcess: true});
+
+		const written = stdout.text();
+		expect(written).toContain(EXIT_ALT_SCREEN);
+		expect(written).toContain(DISABLE_BRACKETED_PASTE);
+		expect(written).toContain(DISABLE_MOUSE_TRACKING);
+		expect(written).toContain("\x1b[<u");
+		expect(written).toContain(SHOW_CURSOR);
+		// Modes go off before leaving, so the main screen never sees them.
+		expect(written.indexOf(DISABLE_MOUSE_TRACKING)).toBeLessThan(written.indexOf(EXIT_ALT_SCREEN));
+		expect(setRawMode).toHaveBeenLastCalledWith(false);
+		expect(pause).toHaveBeenCalled();
+
+		resume();
+		instance.unmount();
+	});
+
+	it("re-enters the alternate screen and re-arms bracketed paste, mouse tracking, kitty flags and raw mode on resume", async () => {
+		const {instance, stdout, stdin, setRawMode} = mountApp();
+		await instance.waitUntilRenderFlush();
+		const listeners = stdin.listenerCount("data");
+
+		const resume = instance.suspendTerminal({childProcess: true});
+		// What vim and nano write on exit.
+		stdout.write(EXIT_ALT_SCREEN + DISABLE_BRACKETED_PASTE);
+		stdout.chunks.length = 0;
+		setRawMode.mockClear();
+		resume();
+
+		const written = stdout.text();
+		expect(written).toContain(ENTER_ALT_SCREEN);
+		expect(written).toContain(ENABLE_BRACKETED_PASTE);
+		expect(written).toContain(ENABLE_MOUSE_TRACKING);
+		expect(written).toMatch(/\x1b\[>\d+u/);
+		expect(written).toContain("app");
+		// The repaint's scrollback erase lands on the alternate screen, not on
+		// the user's shell history.
+		expect(written.indexOf(ENTER_ALT_SCREEN)).toBeLessThan(written.indexOf(ERASE_SCROLLBACK));
+		expect(setRawMode).toHaveBeenLastCalledWith(true);
+		expect(stdin.listenerCount("data")).toBe(listeners);
+
+		instance.unmount();
+	});
+
+	it("leaves screen, paste and raw mode alone for a raw-stdout picker", async () => {
+		const {instance, stdout, setRawMode} = mountApp();
+		await instance.waitUntilRenderFlush();
+		stdout.chunks.length = 0;
+		setRawMode.mockClear();
+
+		const resume = instance.suspendTerminal();
+		resume();
+
+		const written = stdout.text();
+		expect(written).not.toContain(EXIT_ALT_SCREEN);
+		expect(written).not.toContain(ENTER_ALT_SCREEN);
+		expect(written).not.toContain(DISABLE_BRACKETED_PASTE);
+		expect(written).not.toContain(ENABLE_BRACKETED_PASTE);
+		expect(setRawMode).not.toHaveBeenCalled();
+
+		instance.unmount();
+	});
+
+	it("takes the option through useApp().suspendTerminal's callback form", async () => {
+		const stdout = makeStdout();
+		const stdin = makeStdin();
+		let suspendTerminal: ReturnType<typeof useApp>["suspendTerminal"] | undefined;
+		const Grab = () => {
+			suspendTerminal = useApp().suspendTerminal;
+			return createElement(Text, null, "app");
+		};
+		const instance = render(createElement(Grab), {stdout, stdin, patchConsole: false, exitOnCtrlC: false, alternateScreen: true});
+		await instance.waitUntilRenderFlush();
+		stdout.chunks.length = 0;
+
+		let during = "";
+		await suspendTerminal!(() => {
+			during = stdout.text();
+		}, {childProcess: true});
+
+		expect(during).toContain(EXIT_ALT_SCREEN);
+		expect(stdout.text().slice(during.length)).toContain(ENTER_ALT_SCREEN);
 		instance.unmount();
 	});
 });

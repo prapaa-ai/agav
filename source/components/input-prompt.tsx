@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from "react";
 import stringWidth from "string-width";
-import { Box, Text, useInput, useStdin, useStdout, type DOMElement, type MouseEventData } from "../ink/index.js";
+import { Box, Text, useApp, useInput, useStdin, useStdout, type DOMElement, type MouseEventData } from "../ink/index.js";
 import { pointerSelect, usePointerMotion } from "./hover-text.js";
 import { KeybindingResolver, PROMPT_ACTIONS, formatKeybinding, formatUsableKeybinding, normalizeKeyEvent, type Keybindings } from "../config/keybindings.js";
 import { loadPromptHistory, savePromptHistory } from "../config/prompt-history.js";
@@ -9,6 +9,7 @@ import { readdir, realpath } from "node:fs/promises";
 import { relative, resolve, sep } from "node:path";
 import { ATTACHMENT_TILE_RE, attachmentTileScanner, attachmentTileForId } from "../utils/attachments.js";
 import { submissionCarriesApiKey } from "../account/credential-input.js";
+import { NO_EDITOR_MESSAGE, editInExternalEditor, externalEditorCommand, type ExternalEditResult } from "../utils/external-editor.js";
 
 /** Metadata for a slash command suggestion. */
 export interface CommandInfo {
@@ -19,6 +20,8 @@ export interface CommandInfo {
   argumentHint?: string;
   /** Run immediately when chosen from the dropdown, instead of waiting for args. */
   autoSubmit?: boolean;
+  /** Fixed first-argument values offered for completion after `/name `. */
+  argumentChoices?: readonly string[];
 }
 
 interface Props {
@@ -28,7 +31,7 @@ interface Props {
   onPaste?: (text: string, insertLabel: (label: string) => void) => void;
   /** Whether App is tracking a compact paste eligible for immediate-repeat expansion. */
   canExpandPaste?: boolean;
-  onRemoveAttachment?: () => void;
+  onRemoveAttachment?: (id?: number) => void;
   onClearAttachments?: () => void;
   /** Replace externally owned text without reporting it as a user edit. */
   onRegisterReplace?: (replace: (text: string, preserveCursor?: boolean) => void) => void;
@@ -49,6 +52,8 @@ interface Props {
   onRegisterExpand?: (fn: (id: number, fullText: string) => boolean) => void;
   /** Opens/previews the attachment a tile click resolved to, instead of moving the caret. */
   onOpenAttachment?: (id: number) => void;
+  /** Shows a short notice, e.g. why the external editor could not be used. */
+  onNotice?: (message: string) => void;
   disabled?: boolean;
   /**
    * When true, arrow keys do not cycle through prompt history.
@@ -90,13 +95,32 @@ interface FileSuggestion {
 }
 
 /** Finds the current @file token being edited, if any. */
-function getActiveFileToken(value: string, cursorPos: number): ActiveFileToken | null {
+export function getActiveFileToken(value: string, cursorPos: number): ActiveFileToken | null {
   const before = value.slice(0, cursorPos);
   const match = before.match(/(^|[\s([{])@(?:(?:"([^"]*))|([^\s)\]}>,;]*))$/);
   if (!match || match[0].includes("@@")) return null;
   const prefixLength = (match[1] ?? "").length;
   const start = before.length - match[0].length + prefixLength;
-  return { start, end: cursorPos, query: match[2] ?? match[3] ?? "", quoted: match[2] !== undefined };
+  const after = value.slice(cursorPos);
+  const openingQuoteAfterCursor = match[2] === undefined && match[3] === "" && after.startsWith("\"");
+  const quoted = match[2] !== undefined || openingQuoteAfterCursor;
+
+  let end = cursorPos;
+  if (quoted) {
+    const scanStart = openingQuoteAfterCursor ? 1 : 0;
+    const closeQuote = after.slice(scanStart).search(/["\r\n]/);
+    if (closeQuote >= 0 && after[scanStart + closeQuote] === "\"") {
+      end = cursorPos + scanStart + closeQuote + 1;
+    } else {
+      const tail = after.slice(scanStart).match(/^[^\s)\]}>,;]*/)?.[0] ?? "";
+      end = cursorPos + scanStart + tail.length;
+    }
+  } else {
+    const tail = after.match(/^[^\s)\]}>,;]*/)?.[0] ?? "";
+    end = cursorPos + tail.length;
+  }
+
+  return { start, end, query: match[2] ?? match[3] ?? "", quoted };
 }
 
 /**
@@ -126,6 +150,7 @@ export function isEscapeResidue(input: string): boolean {
  * actually built.
  */
 const ATTACHMENT_BEFORE_CURSOR_RE = new RegExp(ATTACHMENT_TILE_RE.source + " ?$");
+const ATTACHMENT_AFTER_CURSOR_RE = new RegExp("^" + ATTACHMENT_TILE_RE.source + " ?");
 
 
 /**
@@ -279,11 +304,19 @@ function isWithinRoot(root: string, candidate: string): boolean {
   return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !rel.startsWith(sep));
 }
 
+/** Returns history entries matching `prefix` (oldest first), or all entries when `prefix` is empty. */
+function matchingHistoryEntries(history: string[], prefix: string): string[] {
+  return prefix === "" ? history : history.filter((entry) => entry.startsWith(prefix));
+}
+
 /** Renders the interactive prompt with history, completion, and paste handling. */
-export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPaste, canExpandPaste = false, onRemoveAttachment, onClearAttachments, onRegisterInsert, onRegisterReplace, onRegisterRead, onRegisterExpand, onOpenAttachment, disabled, readOnly = false, ownsVoiceControls, suppressHistory = false, commands = [], keybindings, enhancedKeyboard = false, resumeUserMessages, agentLock, agentNames = [] }: Props) {
+export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPaste, canExpandPaste = false, onRemoveAttachment, onClearAttachments, onRegisterInsert, onRegisterReplace, onRegisterRead, onRegisterExpand, onOpenAttachment, onNotice, disabled, readOnly = false, ownsVoiceControls, suppressHistory = false, commands = [], keybindings, enhancedKeyboard = false, resumeUserMessages, agentLock, agentNames = [] }: Props) {
   const { isRawModeSupported } = useStdin();
   const { stdout } = useStdout();
+  const { suspendTerminal } = useApp();
   const [, bumpCursor] = useState(0);
+  /** Set while the draft is open in the external editor, so the chord cannot stack editors. */
+  const externalEditRef = useRef(false);
 
   // The live buffer: the text and caret as of the last key we handled.
   //
@@ -538,8 +571,13 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
   const activeFileToken = getActiveFileToken(text, cursorPos);
   const showSuggestions = !activeFileToken && text.startsWith("/") && !text.includes(" ") && text.length >= 1;
   const partial = text.slice(1).toLowerCase();
-  const matchingCommands = showSuggestions
+  const prefixCommands = showSuggestions
     ? commands.filter((c) => c.name.startsWith(partial))
+    : [];
+  // Commands that contain the typed text elsewhere in the name come after the
+  // prefix matches, so Tab still picks the same command when one exists.
+  const matchingCommands = showSuggestions
+    ? [...prefixCommands, ...commands.filter((c) => !c.name.startsWith(partial) && c.name.includes(partial))]
     : [];
   const hasCommandSuggestions = matchingCommands.length > 0;
   const hasFileSuggestions = Boolean(activeFileToken) && fileSuggestions.length > 0;
@@ -557,24 +595,31 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
     // and the name isn't an exact single hit), defer to the dropdown's own hint
     // so the line doesn't show a hint for a command the user may not pick.
     const trailingSpace = exact[2] === " ";
-    if (!trailingSpace && matchingCommands.length > 1) return null;
+    if (!trailingSpace && prefixCommands.length > 1) return null;
     const name = exact[1]!.toLowerCase();
-    const command = matchingCommands.find((c) => c.name.toLowerCase() === name)
+    const command = prefixCommands.find((c) => c.name.toLowerCase() === name)
       ?? (trailingSpace ? commands.find((c) => c.name.toLowerCase() === name) : undefined);
     return command?.argumentHint ?? null;
   })();
 
-  // Agent argument suggestions for `/agent <partial>`
-  const agentArgMatch = text.match(/^\/agent\s+(\S*)$/i);
-  const agentArgPartial = agentArgMatch?.[1]?.toLowerCase() ?? "";
-  const matchingAgentArgs = agentArgMatch && agentNames.length > 0
-    ? agentNames
-        .filter((a) => a.name.toLowerCase().startsWith(agentArgPartial))
-        .slice(0, 10)
-    : [];
-  const hasAgentArgSuggestions = matchingAgentArgs.length > 0;
+  // Argument suggestions for `/<command> <partial>`: agent names for `/agent`,
+  // otherwise the fixed choices the command declares. Only the first argument
+  // is matched, so free-form text after it is never completed.
+  const argMatch = text.match(/^\/(\S+)\s+(\S*)$/);
+  const argCommand = argMatch?.[1]?.toLowerCase() ?? "";
+  const argPartial = argMatch?.[2]?.toLowerCase() ?? "";
+  const isAgentArg = argCommand === "agent";
+  const argCandidates: Array<{ name: string; description?: string }> = !argMatch
+    ? []
+    : isAgentArg
+      ? agentNames
+      : (commands.find((c) => c.name.toLowerCase() === argCommand)?.argumentChoices ?? []).map((name) => ({ name }));
+  const matchingArgs = argCandidates
+    .filter((a) => a.name.toLowerCase().startsWith(argPartial))
+    .slice(0, 10);
+  const hasArgSuggestions = matchingArgs.length > 0;
 
-  usePointerMotion(!readOnly && !disabled && (hasCommandSuggestions || hasAgentArgSuggestions || hasFileSuggestions));
+  usePointerMotion(!readOnly && !disabled && (hasCommandSuggestions || hasArgSuggestions || hasFileSuggestions));
 
   const completeSuggestionText = (completed: string) => {
     clearSelection();
@@ -596,14 +641,19 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
   const completeFileSuggestion = (selected: FileSuggestion, token: ActiveFileToken) => {
     const completedPath = `${selected.path}${selected.isDirectory ? "/" : ""}`;
     const needsQuotes = completedPath.includes(" ");
+    const buf = liveRef.current.value;
+    const hadClosingQuote = token.quoted && buf[token.end - 1] === "\"";
+    const keepClosingQuote = selected.isDirectory && needsQuotes && hadClosingQuote;
     const mention = needsQuotes
-      ? `@"${completedPath}${selected.isDirectory ? "" : "\""}`
+      ? `@"${completedPath}${!selected.isDirectory || keepClosingQuote ? "\"" : ""}`
       : `@${completedPath}`;
     const suffix = selected.isDirectory ? "" : " ";
-    const buf = liveRef.current.value;
     const nextValue = buf.slice(0, token.start) + mention + suffix + buf.slice(token.end);
+    const nextCursor = keepClosingQuote
+      ? token.start + mention.length - 1
+      : token.start + mention.length + suffix.length;
     clearSelection();
-    applyEdit(nextValue, token.start + mention.length + suffix.length);
+    applyEdit(nextValue, nextCursor);
     setSelectedSuggestion(0);
   };
 
@@ -701,6 +751,44 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
         }
         return;
       }
+      if (match.action === "editExternal") {
+        if (externalEditRef.current) return;
+        if (!externalEditorCommand()) {
+          onNotice?.(NO_EDITOR_MESSAGE);
+          return;
+        }
+        externalEditRef.current = true;
+        clearSelection();
+        // `value` here is the live buffer (shadowed above), so keys typed
+        // before the last commit go to the editor too.
+        const draft = value;
+        void (async () => {
+          // Assigned inside the suspend callback, which TypeScript cannot follow.
+          let result = { ok: false, message: "Editor failed; prompt left unchanged." } as ExternalEditResult;
+          try {
+            // Ink hands the editor a normal tty and restores the alternate
+            // screen and bracketed paste the editor turns off on exit.
+            await suspendTerminal(async () => {
+              result = await editInExternalEditor(draft);
+            }, { childProcess: true });
+          } catch (error) {
+            result = { ok: false, message: `Editor failed: ${(error as Error).message}` };
+          } finally {
+            externalEditRef.current = false;
+          }
+          // Loaded, not submitted: the user reviews the text in the composer first.
+          if (!result.ok) {
+            onNotice?.(result.message);
+            return;
+          }
+          applyEdit(result.text, result.text.length);
+          // A tile deleted in the editor drops its attachment, as Backspace over a tile does.
+          for (const [, id] of draft.matchAll(attachmentTileScanner())) {
+            if (!attachmentTileForId(Number(id)).test(result.text)) onRemoveAttachment?.(Number(id));
+          }
+        })();
+        return;
+      }
       if (match.action === "openCommandPalette") {
         applyEdit("/", 1);
         setSelectedSuggestion(0);
@@ -729,12 +817,14 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
         }
       }
 
-      // Agent argument suggestions (for `/agent <partial>`). As with command
+      // Argument suggestions (for `/<command> <partial>`). As with command
       // suggestions, yield up/down to history navigation while the user is
-      // actively browsing history.
-      if (hasAgentArgSuggestions && historyIndexRef.current < 0) {
+      // actively browsing history. The rows are from the last render, so they
+      // are skipped once a key has changed the text they were built for.
+      const argRowsCurrent = hasArgSuggestions && value === text;
+      if (argRowsCurrent && historyIndexRef.current < 0) {
         if (match.action === "historyDown") {
-          setSelectedSuggestion((prev) => Math.min(prev + 1, matchingAgentArgs.length - 1));
+          setSelectedSuggestion((prev) => Math.min(prev + 1, matchingArgs.length - 1));
           return;
         }
         if (match.action === "historyUp") {
@@ -742,18 +832,20 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
           return;
         }
       }
-      if (hasAgentArgSuggestions) {
+      if (argRowsCurrent) {
         if (key.tab) {
-          const selected = matchingAgentArgs[selectedSuggestion];
+          const selected = matchingArgs[selectedSuggestion];
           if (selected) {
-            completeSuggestionText(`/agent ${selected.name} `);
+            completeSuggestionText(`/${argCommand} ${selected.name} `);
           }
           return;
         }
         if (match.action === "submit") {
-          const selected = matchingAgentArgs[selectedSuggestion];
-          if (selected && selected.name.toLowerCase() !== agentArgPartial) {
-            completeSuggestionText(`/agent ${selected.name} `);
+          const selected = matchingArgs[selectedSuggestion];
+          // A bare `/command ` keeps running on Enter until a choice is typed or picked.
+          const chosen = isAgentArg || argPartial !== "" || selectedSuggestion > 0;
+          if (selected && chosen && selected.name.toLowerCase() !== argPartial) {
+            completeSuggestionText(`/${argCommand} ${selected.name} `);
             return;
           }
         }
@@ -785,8 +877,10 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
           const selected = matchingCommands[selectedSuggestion];
           if (selected) {
             // Argument-less commands run on selection; the rest complete to
-            // `/name ` so the user can type arguments.
-            if (selected.autoSubmit) {
+            // `/name ` so the user can type arguments. A substring-only match is
+            // offered, not assumed: complete it so the user confirms with a
+            // second Enter instead of running it right away.
+            if (selected.autoSubmit && selected.name.startsWith(partial)) {
               setSelectedSuggestion(0);
               onSubmit(`/${selected.name}`);
             } else {
@@ -797,7 +891,7 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
         }
         if (match.action === "submit") {
           const selected = matchingCommands[selectedSuggestion];
-          if (selected && selected.autoSubmit) {
+          if (selected && selected.autoSubmit && selected.name.startsWith(partial)) {
             setSelectedSuggestion(0);
             onSubmit(`/${selected.name}`);
             return;
@@ -818,11 +912,13 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
       // Modified arrows remain global transcript-scroll shortcuts.
       if ((key.upArrow || key.downArrow)
         && (!match.action || match.action === "historyUp" || match.action === "historyDown")
-        && historyIndexRef.current < 0
+        && (historyIndexRef.current < 0 || value.includes("\n"))
         && !key.ctrl && !key.meta && !key.super && !key.shift) {
         const lines = wrapPrompt(value, usable);
         const row = caretRow(lines, cursorPos);
-        if (lines.length > 1 && (!key.upArrow || row > 0)) {
+        // A recalled multiline entry keeps caret movement between its rows; only
+        // the top (Up) and bottom (Down) rows hand the key to history.
+        if (lines.length > 1 && (!key.upArrow || row > 0) && (!key.downArrow || row < lines.length - 1 || historyIndexRef.current < 0)) {
           const column = preferredColumnRef.current ?? stringWidth(lines[row]!.text.slice(0, cursorPos - lines[row]!.offset));
           const target = lines[Math.max(0, Math.min(lines.length - 1, row + (key.upArrow ? -1 : 1)))]!;
           let offset = 0;
@@ -847,17 +943,21 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
 
       // Up arrow — message history (suppressed during agent runs to prevent
       // mouse-wheel-as-arrow-key from triggering costly re-renders).
-      if (match.action === "historyUp" && !value.includes("\n") && !suppressHistory) {
-        const history = historyRef.current;
-        if (history.length === 0) return;
-        // Save the in-progress input the first time the user enters history,
+      // While already browsing, a recalled multiline entry must still allow Up
+      // once its caret is on the top row (the caret branch above handles the rest).
+      if (match.action === "historyUp" && (historyIndexRef.current >= 0 || !value.includes("\n")) && !suppressHistory) {
+        const prefix = historyIndexRef.current === -1 ? value : (draftRef.current ?? "");
+        const matches = matchingHistoryEntries(historyRef.current, prefix);
+        if (matches.length === 0) return;
+        // Save the in-progress input (which also anchors the prefix filter
+        // for subsequent Up/Down steps) the first time the user enters history,
         // so pressing Down all the way back restores it instead of clearing.
         if (historyIndexRef.current === -1) {
           draftRef.current = value;
         }
-        const nextIdx = Math.min(historyIndexRef.current + 1, history.length - 1);
+        const nextIdx = Math.min(historyIndexRef.current + 1, matches.length - 1);
         historyIndexRef.current = nextIdx;
-        const msg = history[history.length - 1 - nextIdx]!;
+        const msg = matches[matches.length - 1 - nextIdx]!;
         applyEdit(msg, msg.length, /* keepHistory */ true);
         return;
       }
@@ -866,9 +966,9 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
       // browsing history (historyIndexRef >= 0). Without this guard, pressing
       // Down while typing (historyIndexRef === -1) would wipe the input
       // because draftRef is null and the fallback is an empty string.
-      if (match.action === "historyDown" && historyIndexRef.current >= 0 && !value.includes("\n") && !suppressHistory) {
-        const history = historyRef.current;
-        if (historyIndexRef.current <= 0) {
+      if (match.action === "historyDown" && historyIndexRef.current >= 0 && !suppressHistory) {
+        const matches = matchingHistoryEntries(historyRef.current, draftRef.current ?? "");
+        if (historyIndexRef.current <= 0 || matches.length === 0) {
           historyIndexRef.current = -1;
           // Restore the draft the user was typing before they entered history.
           const draft = draftRef.current ?? "";
@@ -876,8 +976,9 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
           applyEdit(draft, draft.length);
           return;
         }
-        historyIndexRef.current--;
-        const msg = history[history.length - 1 - historyIndexRef.current]!;
+        const nextIdx = Math.min(historyIndexRef.current - 1, matches.length - 1);
+        historyIndexRef.current = nextIdx;
+        const msg = matches[matches.length - 1 - nextIdx]!;
         applyEdit(msg, msg.length, /* keepHistory */ true);
         return;
       }
@@ -937,7 +1038,7 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
           if (labelMatch && onRemoveAttachment) {
             const labelStart = cursorPos - labelMatch[0].length;
             applyEdit(value.slice(0, labelStart) + value.slice(cursorPos), labelStart);
-            onRemoveAttachment();
+            onRemoveAttachment(Number(labelMatch[1]));
           } else {
             const prev = prevGraphemeOffset(value, cursorPos);
             applyEdit(value.slice(0, prev) + value.slice(cursorPos), prev);
@@ -953,8 +1054,15 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
           return;
         }
         if (cursorPos < value.length) {
-          const next = nextGraphemeOffset(value, cursorPos);
-          applyEdit(value.slice(0, cursorPos) + value.slice(next), cursorPos);
+          const textAfter = value.slice(cursorPos);
+          const labelMatch = textAfter.match(ATTACHMENT_AFTER_CURSOR_RE);
+          if (labelMatch && onRemoveAttachment) {
+            applyEdit(value.slice(0, cursorPos) + value.slice(cursorPos + labelMatch[0].length), cursorPos);
+            onRemoveAttachment(Number(labelMatch[1]));
+          } else {
+            const next = nextGraphemeOffset(value, cursorPos);
+            applyEdit(value.slice(0, cursorPos) + value.slice(next), cursorPos);
+          }
           setSelectedSuggestion(0);
         }
         return;
@@ -1026,6 +1134,7 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
   const visibleLines = wrappedLines.slice(startRow, startRow + maxRows);
   wrappedLinesRef.current = visibleLines;
   const isMultiline = wrappedLines.length > 1;
+  const newlineKey = formatUsableKeybinding(keybindings, "newline", enhancedKeyboard);
 
   // ---------------------------------------------------------------------------
   // Mouse handlers for caret placement and drag-to-select.
@@ -1253,17 +1362,17 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
           </Box>
         );
       })()}
-      {hasAgentArgSuggestions && (
+      {hasArgSuggestions && (
         <Box flexDirection="column">
-          {matchingAgentArgs.map((agent, i) => {
+          {matchingArgs.map((arg, i) => {
             const isSelected = i === selectedSuggestion;
             return (
-              <Text key={agent.name} onMouseMove={readOnly || disabled ? undefined : pointerSelect(() => setSelectedSuggestion(i))} onClick={clickSuggestion(() => completeSuggestionText(`/agent ${agent.name} `))}>
+              <Text key={arg.name} onMouseMove={readOnly || disabled ? undefined : pointerSelect(() => setSelectedSuggestion(i))} onClick={clickSuggestion(() => completeSuggestionText(`/${argCommand} ${arg.name} `))}>
                 <Text dimColor={!isSelected}>{"  "}</Text>
-                <Text color={isSelected ? "magenta" : undefined} bold={isSelected} inverse={isSelected}>
-                  {` ${agent.name} `}
+                <Text color={isSelected ? (isAgentArg ? "magenta" : "cyan") : undefined} bold={isSelected} inverse={isSelected}>
+                  {` ${arg.name} `}
                 </Text>
-                <Text dimColor={!isSelected} color={isSelected ? "white" : undefined}> {agent.description}</Text>
+                {arg.description !== undefined && <Text dimColor={!isSelected} color={isSelected ? "white" : undefined}> {arg.description}</Text>}
               </Text>
             );
           })}
@@ -1293,7 +1402,7 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
       )}
       {isMultiline && (
         <Box marginTop={1}>
-          <Text dimColor>  ↑↓ move · {formatKeybinding(keybindings, "submit")} send · {formatUsableKeybinding(keybindings, "newline", enhancedKeyboard)} newline</Text>
+          <Text dimColor>  ↑↓ move · {formatKeybinding(keybindings, "submit")} send{newlineKey ? ` · ${newlineKey} newline` : ""}</Text>
         </Box>
       )}
     </Box>

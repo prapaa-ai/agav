@@ -1,10 +1,13 @@
 import React, { useEffect, useState } from "react";
 import { Box, Text, useInput } from "../ink/index.js";
 import { wrapToWidth } from "../utils/wrap-text.js";
+import { joinHints, keyHint } from "../utils/key-labels.js";
 
 interface Props {
   requests: { id: number; text: string; attachmentCount: number }[];
   onCancel: (id: number) => void;
+  /** Enter on the selected request: move it back into the composer. */
+  onEdit?: (id: number) => void;
   active: boolean;
   onClose: () => void;
   onActivate: () => void;
@@ -31,7 +34,7 @@ function selectedIndex(requests: Props["requests"], selection: Selection) {
 }
 
 /** A bounded footer queue with stable-ID cancellation, independent of the editor. */
-export default function RequestQueue({ requests, onCancel, active, onClose, onActivate, columns }: Props) {
+export default function RequestQueue({ requests, onCancel, onEdit, active, onClose, onActivate, columns }: Props) {
   const [selection, setSelection] = useState<Selection>(() => ({ id: requests[0]?.id, ids: requests.map(request => request.id) }));
   const index = selectedIndex(requests, selection);
   const selectedId = requests[index]?.id;
@@ -48,6 +51,10 @@ export default function RequestQueue({ requests, onCancel, active, onClose, onAc
     if (key.escape || (key.ctrl && input === "q")) { onClose(); return; }
     if (key.upArrow) select(Math.max(0, index - 1));
     if (key.downArrow) select(Math.min(requests.length - 1, index + 1));
+    if (key.return && onEdit) {
+      const request = requests[index];
+      if (request) onEdit(request.id);
+    }
     if (key.delete || key.backspace) {
       const request = requests[index];
       if (request) onCancel(request.id);
@@ -61,7 +68,9 @@ export default function RequestQueue({ requests, onCancel, active, onClose, onAc
     return lines[0] + (lines.length > 1 || text.length > Math.max(16, width * 4) ? "…" : "");
   };
   return <Box flexDirection="column">
-    <Text color="cyan" onClick={onActivate}>Queued {requests.length} · {active ? "↑↓ select · Delete cancel · Esc back" : "Ctrl+Q manage · click × to cancel"}</Text>
+    <Text color="cyan" onClick={onActivate}>Queued {requests.length} · {active
+      ? joinHints([keyHint(["up", "down"], "select"), onEdit && keyHint("enter", "edit"), keyHint("backspace", "cancel"), keyHint("escape", "back")])
+      : joinHints([keyHint("ctrl+q", "manage"), "click × to cancel"])}</Text>
     {visible.map((request, row) => <Box key={request.id} flexDirection="row">
       <Text color={active && start + row === index ? "cyan" : undefined}>{active && start + row === index ? "› " : "  "}{start + row + 1}. {summary(request.text || "Attached content", columns - 20)}{request.attachmentCount ? ` [${request.attachmentCount}]` : ""} </Text>
       <Text color="red" onClick={() => onCancel(request.id)}>×</Text>
@@ -69,7 +78,9 @@ export default function RequestQueue({ requests, onCancel, active, onClose, onAc
     {!active && requests.length > visible.length && <Text dimColor>  +{requests.length - visible.length} more</Text>}
     {active && <Text dimColor>{start + 1}–{Math.min(start + 4, requests.length)} of {requests.length}</Text>}
     {active && requests[index] && <Text dimColor>{wrapToWidth(
-      requests[index]!.text.slice(0, Math.max(16, columns * 6)).replace(/[\x00-\x1f\x7f]/g, " "),
+      // Keep line breaks (\n, \r) so wrapToWidth preserves the text's line boundaries and indentation.
+      // Leading blank lines would otherwise use up the two-row budget and hide the text.
+      requests[index]!.text.slice(0, Math.max(16, columns * 6)).replace(/^(?:[ \t]*(?:\r\n|\r|\n))+/, "").replace(/\t/g, "  ").replace(/[\x00-\x09\x0b\x0c\x0e-\x1f\x7f]/g, " "),
       Math.max(1, columns - 2),
     ).slice(0, 2).join("\n")}</Text>}
   </Box>;

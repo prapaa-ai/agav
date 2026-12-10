@@ -122,9 +122,10 @@ if [ "$VOICE_TARGET" = "win32-x64" ]; then OUTNAME="$OUTNAME.exe"; fi
 echo "Building for $TARGET (native voice: $WITH_VOICE)..."
 # Windows must build natively to preserve console initialization and avoid
 # Bun's Windows --target cache bug. Both variants select CPU features at runtime.
+# --use-system-ca trusts the OS certificate store with TLS verification left on.
 if [ "$TARGET" = "native" ] || { [ "$HOST" = "win32-x64" ] && [ "$VOICE_TARGET" = "$HOST" ]; }; then
-  bun build source/cli.tsx --compile --outfile "dist/$OUTNAME"
+  bun build source/cli.tsx --compile --compile-exec-argv=--use-system-ca --outfile "dist/$OUTNAME"
 else
-  bun build source/cli.tsx --compile --target="bun-$TARGET" --outfile "dist/$OUTNAME"
+  bun build source/cli.tsx --compile --compile-exec-argv=--use-system-ca --target="bun-$TARGET" --outfile "dist/$OUTNAME"
 fi
 echo "Built: dist/$OUTNAME ($(du -sh "dist/$OUTNAME" | cut -f1))"

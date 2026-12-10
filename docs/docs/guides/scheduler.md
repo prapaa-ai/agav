@@ -19,7 +19,7 @@ While working on a new feature, ask Agav to recheck the tests every 15 minutes:
 /loop 15m run the tests and report any failures with the relevant file and line
 ```
 
-Stop future checks with `/loop stop`. See [Automation](/workflows/automation#repeat-a-prompt) for supported intervals and limits.
+Run `/loop` to see when the next check is due, and stop future checks with `/loop stop`. See [Automation](/workflows/automation#repeat-a-prompt) for supported intervals and limits.
 
 ### React to module edits
 
@@ -45,7 +45,7 @@ Use `/schedule list` to find the task ID. To move the review to 10 a.m. and chan
 /schedule update <id> --cron "0 10 * * 1-5" --prompt review counter.py and greeting.py for missing error handling
 ```
 
-Use either flag on its own to change only the time or only the prompt. The task keeps its ID, display name, enabled or disabled state, creation time, and last-run time. You can also enable, disable, or remove it by ID. See [Automation](/workflows/automation#schedule-persistent-tasks) for the cron format and more examples.
+Use either flag on its own to change only the time or only the prompt. The task keeps its ID, display name, enabled or disabled state, creation time, and last-run time. You can also enable, disable, or remove it by its full ID or a unique prefix. See [Automation](/workflows/automation#schedule-persistent-tasks) for the cron format and more examples.
 
 ## Choose the right mechanism
 

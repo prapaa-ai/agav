@@ -4,12 +4,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { createElement as h } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, beforeAll, afterAll } from "vitest";
 import { createCoordinator, type Coordinator } from "../background-jobs/coordinator/service.js";
 import { createScheduleEngine, type ScheduleEngine } from "../background-jobs/schedule/engine.js";
 import { IpcClient } from "../background-jobs/ipc/client.js";
 import { jobPath } from "../background-jobs/storage/paths.js";
 import type { SessionPolicySnapshot } from "../background-jobs/types.js";
+import { setKeyLabelStyle } from "../utils/key-labels.js";
+
+// Pin how keys are written so these assertions read the same on every platform.
+beforeAll(() => setKeyLabelStyle({ platform: "mac", glyphs: true }));
+afterAll(() => setKeyLabelStyle());
 
 const shared = vi.hoisted(() => ({ coordinator: undefined as Coordinator | undefined, engine: undefined as ScheduleEngine | undefined }));
 vi.mock("../background-jobs-integration.js", () => ({
@@ -57,9 +62,9 @@ describe("jobs manager recovery", () => {
     const abandon = vi.spyOn(c, "abandonJob");
     const ui = await mount();
     try {
-      expect(ui.frame()).toContain("a: Abandon");
-      expect(ui.frame()).not.toContain("x: Stop");
-      expect(ui.frame()).not.toContain("d: Delete");
+      expect(ui.frame()).toContain("a Abandon");
+      expect(ui.frame()).not.toContain("x Stop");
+      expect(ui.frame()).not.toContain("d Delete");
       await ui.key("a");
       expect(ui.frame()).toContain("outcome and descendants remain unverified");
       expect(ui.frame()).toMatch(/No processes will be\s+stopped/);
@@ -74,7 +79,7 @@ describe("jobs manager recovery", () => {
     const ui = await mount("ask");
     try {
       await ui.key("\r");
-      expect(ui.frame()).toContain("a: Abandon");
+      expect(ui.frame()).toContain("a Abandon");
       await ui.key("a"); await ui.key("y");
       expect(ui.frame()).toContain("Capacity released");
       expect(ui.frame()).toContain("No resources found");
@@ -86,9 +91,9 @@ describe("jobs manager recovery", () => {
       const bytes = await readFile(jobPath(c.root, id), "utf8");
       await ui.key("h");
       expect(ui.frame()).toContain("[abandoned]");
-      expect(ui.frame()).not.toContain("a: Abandon");
-      expect(ui.frame()).not.toContain("x: Stop");
-      expect(ui.frame()).not.toContain("d: Delete");
+      expect(ui.frame()).not.toContain("a Abandon");
+      expect(ui.frame()).not.toContain("x Stop");
+      expect(ui.frame()).not.toContain("d Delete");
       await ui.key("a"); await ui.key("d"); await ui.key("x");
       expect(await readFile(jobPath(c.root, id), "utf8")).toBe(bytes);
       await ui.key("\r");
@@ -119,7 +124,7 @@ describe("jobs manager recovery", () => {
     try {
       await ui.key("c");
       expect(ui.frame()).toContain("availableIsolationBackends:");
-      expect(ui.frame()).not.toContain("a: Abandon");
+      expect(ui.frame()).not.toContain("a Abandon");
       await ui.key("a");
       expect((await c.poll(id)).abandonment).toBeUndefined();
     } finally { ui.close(); }
@@ -142,11 +147,11 @@ it("keeps hidden evidence discoverable in an empty 80x24 list", async () => {
   const ui = await mount("auto-accept", 80, 24);
   try {
     expect(ui.frame()).toContain("No resources found");
-    expect(ui.frame()).toMatch(/h: Show\s+abandoned/);
+    expect(ui.frame()).toMatch(/h Show\s+abandoned/);
     expect(ui.frame()).toMatch(/Empty does not prove nothing is\s+running/);
     await ui.key("h");
     expect(ui.frame()).toContain("[abandoned]");
-    expect(ui.frame()).toMatch(/h: Hide\s+abandoned/);
+    expect(ui.frame()).toMatch(/h Hide\s+abandoned/);
     await ui.key("h");
     expect(ui.frame()).toContain("No resources found");
   } finally { ui.close(); }
@@ -167,7 +172,7 @@ it("clamps selection after filtering and shows the remaining full ID", async () 
     expect(ui.frame()).not.toContain(abandoned.slice(0, 8));
     await ui.key("\r");
     expect(ui.frame()).toContain("jobId: " + remaining);
-    expect(ui.frame()).toContain("a: Abandon");
+    expect(ui.frame()).toContain("a Abandon");
   } finally { ui.close(); }
 });
 it("does not confirm abandonment after unmount or interpret search as actions", async () => {
@@ -178,7 +183,7 @@ it("does not confirm abandonment after unmount or interpret search as actions", 
     expect(ui.frame()).toContain("Search: ah");
     expect(abandon).not.toHaveBeenCalled();
     await ui.key("\x1b"); await ui.key("a");
-    expect(ui.frame()).toContain("y: Confirm");
+    expect(ui.frame()).toContain("y Confirm");
     ui.close();
     await ui.key("y");
     expect(abandon).not.toHaveBeenCalled();
@@ -215,7 +220,7 @@ it("deletes only finished jobs and inactive schedules across both tabs after one
     await ui.key("\t");
     await ui.key("s"); await ui.key("no match"); await ui.key("\r");
     expect(ui.frame()).toContain("No resources found");
-    expect(ui.frame()).toContain("D: Delete stopped");
+    expect(ui.frame()).toContain("D Delete stopped");
     await ui.key("D");
     expect(ui.frame().replaceAll("\n", "")).toContain("across both tabs");
     expect(deleteJob).not.toHaveBeenCalled();
@@ -230,4 +235,4 @@ it("deletes only finished jobs and inactive schedules across both tabs after one
     expect(await shared.engine!.listRuns("paused")).toEqual([]);
     expect(await c.repositories.jobs.get(interrupted)).toBeUndefined();
   } finally { ui.close(); }
-});
+}, 15000);

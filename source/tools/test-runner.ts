@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { stat } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { ToolDefinition, ToolResult } from "./types.js";
 import { buildSandboxedCommand, executeBufferedCommand, isSandboxRequired, requireSandbox } from "../utils/sandbox.js";
@@ -15,19 +15,46 @@ interface TestResults {
   passed: number;
   failed: number;
   errors: number;
+  /** Only pytest reports this; a skip is neither a pass nor a failure. */
+  skipped?: number;
   failures: TestFailure[];
   raw?: string;
 }
 
 type Framework = "pytest" | "vitest" | "jest" | "go" | "cargo" | "unknown";
 
-async function detectFramework(path: string): Promise<Framework> {
+/**
+ * Section headers that mark pytest configuration in shared Python project
+ * metadata files. Leading `#`/`;` comments never match because the header must
+ * start the line (after optional whitespace).
+ */
+const PYTEST_SECTION_PATTERNS: Record<string, RegExp> = {
+  "pyproject.toml": /^[ \t]*\[[ \t]*tool[ \t]*\.[ \t]*pytest(?:[ \t]*\.[ \t]*ini_options)?[ \t]*\][ \t]*(?:#.*)?$/m,
+  "setup.cfg": /^[ \t]*\[tool:pytest\][ \t]*(?:[#;].*)?$/m,
+};
+
+async function hasPytestSection(file: string, path: string): Promise<boolean> {
+  const pattern = PYTEST_SECTION_PATTERNS[file];
+  if (!pattern) return true;
+  try {
+    const raw = await readFile(join(path, file), "utf-8");
+    return pattern.test(raw.replace(/\r\n?/g, "\n"));
+  } catch {
+    return false;
+  }
+}
+
+export async function detectFramework(path: string): Promise<Framework> {
   const checks: [string, Framework][] = [
     ["pytest.ini", "pytest"],
     ["setup.cfg", "pytest"],
     ["pyproject.toml", "pytest"],
     ["vitest.config.ts", "vitest"],
     ["vitest.config.js", "vitest"],
+    ["vitest.config.mts", "vitest"],
+    ["vitest.config.cts", "vitest"],
+    ["vitest.config.mjs", "vitest"],
+    ["vitest.config.cjs", "vitest"],
     ["jest.config.ts", "jest"],
     ["jest.config.js", "jest"],
     ["jest.config.cjs", "jest"],
@@ -38,6 +65,7 @@ async function detectFramework(path: string): Promise<Framework> {
   for (const [file, fw] of checks) {
     try {
       await stat(join(path, file));
+      if (fw === "pytest" && !(await hasPytestSection(file, path))) continue;
       return fw;
     } catch {}
   }
@@ -109,6 +137,7 @@ function parsePytest(output: string): TestResults {
   passed = Number(summary.match(/(\d+)\s+passed/)?.[1] ?? 0);
   failed = Number(summary.match(/(\d+)\s+failed/)?.[1] ?? 0);
   errors = Number(summary.match(/(\d+)\s+errors?/)?.[1] ?? 0);
+  const skipped = Number(summary.match(/(\d+)\s+skipped/)?.[1] ?? 0);
 
   const failureBlocks = output.split(/^FAILED\s+/m).slice(1);
   for (const block of failureBlocks) {
@@ -140,7 +169,7 @@ function parsePytest(output: string): TestResults {
     }
   }
 
-  return { framework: "pytest", passed, failed, errors, failures };
+  return { framework: "pytest", passed, failed, errors, skipped, failures };
 }
 
 function parseJsTest(output: string, framework: string): TestResults {
@@ -175,20 +204,85 @@ function parseJsTest(output: string, framework: string): TestResults {
   return { framework, passed, failed, errors: 0, failures };
 }
 
-function parseGoTest(output: string): TestResults {
+export function parseGoTest(output: string): TestResults {
   const failures: TestFailure[] = [];
   let passed = 0;
   let failed = 0;
 
-  for (const line of output.split("\n")) {
+  const lines = output.split("\n");
+  const isGoStatusLine = (l: string) =>
+    /^(?:=== (?:RUN|PAUSE|CONT|NAME)\b|--- (?:PASS|FAIL|SKIP):)/.test(l.trim());
+  // `go test ./...` ends each package's output with its result line, e.g.
+  // "ok  \texample.com/pkg\t0.01s" or "FAIL\texample.com/pkg\t0.01s". A bare
+  // "FAIL" line has no package path, so it does not end a block.
+  const isPackageResultLine = (l: string) => /^(?:ok|FAIL|\?)\s+\S/.test(l);
+
+  // Attribute diagnostics to the active test/subtest so failing siblings never borrow each other's errors.
+  // Test names repeat across packages, so diagnostics are keyed by package block as well.
+  const diagnosticsByTest = new Map<string, string>();
+  const diagnosticKey = (block: number, test: string) => `${block}\u0000${test}`;
+  let activeTest: string | undefined;
+  let block = 0;
+  for (const line of lines) {
+    if (isPackageResultLine(line)) {
+      activeTest = undefined;
+      block++;
+      continue;
+    }
+    const trimmed = line.trim();
+    const runMatch = trimmed.match(/^=== (?:RUN|CONT|NAME)\s+(\S+)/);
+    if (runMatch) {
+      activeTest = runMatch[1];
+      continue;
+    }
+    if (/^=== PAUSE\b/.test(trimmed) || /^--- (?:PASS|SKIP):/.test(trimmed)) {
+      activeTest = undefined;
+      continue;
+    }
+    const failStatusMatch = trimmed.match(/^--- FAIL:\s+(\S+)/);
+    if (failStatusMatch) {
+      activeTest = failStatusMatch[1];
+      continue;
+    }
+    if (/^(?:FAIL|PASS|ok\s|\?\s)/.test(trimmed)) {
+      activeTest = undefined;
+      continue;
+    }
+    if (activeTest && trimmed.length > 0) {
+      diagnosticsByTest.set(diagnosticKey(block, activeTest), line);
+    }
+  }
+
+  block = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (isPackageResultLine(line)) {
+      block++;
+      continue;
+    }
     if (line.startsWith("--- PASS")) passed++;
-    if (line.startsWith("--- FAIL")) {
-      failed++;
-      const nameMatch = line.match(/--- FAIL:\s+(\S+)/);
-      const testName = nameMatch?.[1] ?? "unknown";
-      const idx = output.indexOf(line);
-      const context = output.slice(Math.max(0, idx - 200), idx).trim();
-      const errLine = context.split("\n").reverse().find((l) => l.trim().length > 0);
+    if (line.startsWith("--- FAIL")) failed++;
+
+    const nameMatch = line.match(/^\s*--- FAIL:\s+(\S+)/);
+    if (nameMatch) {
+      const testName = nameMatch[1] ?? "unknown";
+      let errLine = diagnosticsByTest.get(diagnosticKey(block, testName));
+
+      // Only fall back to scanning preceding lines for top-level tests; subtests must not borrow a sibling's diagnostic.
+      // The scan stays inside this package's output block.
+      if (!errLine && !testName.includes("/")) {
+        let chars = 0;
+        for (let j = i - 1; j >= 0 && chars < 200; j--) {
+          const candidate = lines[j]!;
+          if (isPackageResultLine(candidate)) break;
+          chars += candidate.length + 1;
+          if (candidate.trim().length > 0 && !isGoStatusLine(candidate)) {
+            errLine = candidate;
+            break;
+          }
+        }
+      }
+
       failures.push({
         test: testName,
         error: errLine ?? "Test failed",
@@ -203,24 +297,33 @@ function parseCargoTest(output: string): TestResults {
   const failures: TestFailure[] = [];
   let passed = 0;
   let failed = 0;
+  let targetStart = 0;
 
-  for (const summaryMatch of output.matchAll(/^test result:.*?(\d+)\s+passed.*?(\d+)\s+failed/gm)) {
+  for (const summaryMatch of output.matchAll(/^test result:.*?(\d+)\s+passed.*?(\d+)\s+failed[^\r\n]*/gm)) {
+    const targetFailed = parseInt(summaryMatch[2]!, 10);
     passed += parseInt(summaryMatch[1]!, 10);
-    failed += parseInt(summaryMatch[2]!, 10);
-  }
+    failed += targetFailed;
 
-  const failSection = output.split("failures:").slice(1);
-  if (failSection.length > 0) {
-    const lines = failSection[0]!.split("\n");
-    for (const line of lines) {
-      const match = line.match(/^\s{4}(\S+)/);
-      if (match && match[1] && !match[1].startsWith("---")) {
-        failures.push({ test: match[1], error: "Test failed" });
+    if (targetFailed > 0) {
+      const targetOutput = output.slice(targetStart, summaryMatch.index);
+      for (const test of parseCargoFailureNames(targetOutput)) {
+        failures.push({ test, error: "Test failed" });
       }
     }
+    targetStart = summaryMatch.index + summaryMatch[0].length;
   }
 
   return { framework: "cargo test", passed, failed, errors: 0, failures };
+}
+
+function parseCargoFailureNames(output: string): string[] {
+  // Stop at libtest's first failures header, where captured output begins.
+  const [statusOutput = "", ...failureSections] = output.split(/^failures:\r?$/m);
+  const names = Array.from(statusOutput.matchAll(/^test (.+) \.\.\. FAILED\r?$/gm), (match) => match[1]!);
+  if (names.length > 0) return names;
+
+  const failureList = failureSections.at(-1) ?? "";
+  return Array.from(failureList.matchAll(/^ {4}(\S[^\r\n]*)/gm), (match) => match[1]!);
 }
 
 function parseOutput(framework: Framework, output: string): TestResults {
@@ -237,7 +340,7 @@ function parseOutput(framework: Framework, output: string): TestResults {
 function formatResults(results: TestResults): string {
   const lines: string[] = [];
   lines.push(`Framework: ${results.framework}`);
-  lines.push(`Passed: ${results.passed} | Failed: ${results.failed}${results.errors ? ` | Errors: ${results.errors}` : ""}`);
+  lines.push(`Passed: ${results.passed} | Failed: ${results.failed}${results.errors ? ` | Errors: ${results.errors}` : ""}${results.skipped ? ` | Skipped: ${results.skipped}` : ""}`);
 
   if (results.failures.length > 0) {
     lines.push("");

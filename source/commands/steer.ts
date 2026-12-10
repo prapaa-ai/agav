@@ -70,12 +70,14 @@ export const steerCommand: SlashCommand = {
   name: "steer",
   description: "Add context or direction to guide the agent",
   argumentHint: "<directive>",
+  argumentChoices: ["list", "remove", "clear"],
   usage: "Usage: /steer <directive>\n\n  /steer be concise       Add a steering directive\n  /steer list             Show active steers\n  /steer remove <N>       Remove a specific steer\n  /steer clear            Remove all steers\n\nTargets the main agent, or only the inspected subagent while its inspector is open.\nWorks during foreground and background-worker turns, before the next safe step.\nMain-agent steers persist for subsequent main turns; they are not inherited by children.\nList/remove/clear management is unavailable in a worker or subagent inspector.",
   async execute(args: string, contextArg?: CommandContext): Promise<CommandResult> {
     const trimmed = args.trim();
     const targetId = contextArg?.steerTargetId;
     const workerAttached = contextArg?.isWorkerAttached?.();
-    const management = !trimmed || trimmed === "list" || trimmed === "clear" || trimmed.startsWith("remove ");
+    const isRemove = /^remove(?:\s|$)/.test(trimmed);
+    const management = !trimmed || trimmed === "list" || trimmed === "clear" || isRemove;
     if (management && (targetId !== undefined || workerAttached)) {
       return {
         type: "message",
@@ -100,8 +102,9 @@ export const steerCommand: SlashCommand = {
       return { type: "message", text: count > 0 ? `Cleared ${count} steer(s).` : "No steers to clear." };
     }
 
-    if (trimmed.startsWith("remove ")) {
-      const num = parseInt(trimmed.slice(7).trim(), 10);
+    if (isRemove) {
+      const arg = trimmed.slice(6).trim();
+      const num = /^\d+$/.test(arg) ? Number(arg) : NaN;
       if (isNaN(num) || num < 1 || num > activeSteers.length) {
         return { type: "message", text: `Invalid number. Use 1-${activeSteers.length}.` };
       }

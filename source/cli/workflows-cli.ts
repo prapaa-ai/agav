@@ -4,7 +4,7 @@ import { cancelRun, decideRunDecision, decisionSummary, resolveDecisionTarget } 
 import { listPendingDecisions } from "../workflows/decisions.js";
 import { loadDefinition, WORKFLOW_TOOLS } from "../workflows/definition.js";
 import { resolveWorkflow } from "../workflows/discovery.js";
-import { WorkflowStore, type WorkflowRun } from "../workflows/store.js";
+import { RUN_STATUS_VALUES, WorkflowStore, type RunStatus, type WorkflowRun } from "../workflows/store.js";
 import type { JobCoordinatorLike } from "../workflows/job-node.js";
 import { launchRun, type RunnerCoordinator } from "../workflows/launch.js";
 import { consentEnvNames, promptWorkflowConsent } from "../workflows/consent-prompt.js";
@@ -17,15 +17,19 @@ import type { ToolRegistry } from "../tools/registry.js";
 import { applySandboxRequiredPolicy } from "../utils/sandbox-startup.js";
 import { detectSandboxBackend, isSandboxRequired, setSandboxRequired, setSandboxNetwork, setWindowsSandboxEnabled } from "../utils/sandbox.js";
 import { getSharedCoordinator } from "../background-jobs-integration.js";
+import { formatKeys } from "../utils/key-labels.js";
 
 const USAGE = `Usage
   agav workflows validate <name|file>
   agav workflows run <name|file> [--input '{"key":"value"}'] [--wait] [--json]
-  agav workflows list [--json]
+  agav workflows list [--status <state>] [--json]
   agav workflows status <run-id> [--json]
 
 <run-id> is the full UUID or any unique prefix of at least 4 characters (list shows 8).
 --json prints the machine-readable form (status: full checkpoint; list/inbox: arrays).
+list --status shows only runs in one state: ${RUN_STATUS_VALUES.join(", ")}.
+For run --json, stdout contains one launch result; consent and --wait progress use stderr.
+Consent still requires interactive stdin and stderr and explicit approval.
   agav workflows inbox [<run-id>] [--json]
   agav workflows approve|deny <run-id> <node-id|decision-id> [--note <text>]
   agav workflows resume|cancel <run-id>
@@ -33,13 +37,18 @@ const USAGE = `Usage
 Runs execute in the background as supervised jobs and outlive this terminal. Every run asks
 for consent (capabilities and which environment variable names reach the runner), so run
 needs an interactive terminal. --wait follows the run until it finishes or needs approval;
-Ctrl+C detaches without cancelling. A run that needs a decision (approval, tool consent, an
+${formatKeys("ctrl+c")} detaches without cancelling. A run that needs a decision (approval, tool consent, an
 interrupted tool) parks and shows up in inbox; deciding it from any session resumes the run.
 A bare name is looked up in ./.agav/workflows then ~/.agav/workflows (*.json, *.yaml, *.yml).
 Enable both backgroundJobsEnabled and workflowsEnabled in ~/.agav/config.json. Approval nodes
 do not grant tool permissions.
 `;
 const COMMANDS = ["validate", "run", "list", "status", "inbox", "approve", "deny", "resume", "cancel"];
+export function isWorkflowHelp(argv: string[]): boolean {
+  const [command, next] = argv;
+  return !command || ["help", "--help", "-h"].includes(command)
+    || (COMMANDS.includes(command) && (next === "--help" || next === "-h"));
+}
 type Coordinator = RunnerCoordinator & JobCoordinatorLike;
 
 export interface WorkflowCliOptions {
@@ -49,6 +58,7 @@ export interface WorkflowCliOptions {
   cliPath?: string;
   stdin?: NodeJS.ReadableStream & { isTTY?: boolean };
   stdout?: NodeJS.WritableStream & { isTTY?: boolean };
+  stderr?: NodeJS.WritableStream & { isTTY?: boolean };
   env?: NodeJS.ProcessEnv;
   /** `--wait` poll interval (default 1000 ms). */
   pollIntervalMs?: number;
@@ -68,15 +78,29 @@ function parseRunArgs(rest: string[]): { inputs: Record<string, unknown>; wait: 
 }
 
 export async function runWorkflowsCli(argv: string[], options: WorkflowCliOptions = {}): Promise<number> {
-  const [command, ...args] = argv;
-  if (!command || ["help", "--help", "-h"].includes(command)) { process.stdout.write(USAGE); return 0; }
+  const [command, ...allArgs] = argv;
+  if (isWorkflowHelp(argv)) { process.stdout.write(USAGE); return 0; }
   const out = options.stdout ?? process.stdout;
+  const err = options.stderr ?? process.stderr;
   const write = (text: string): void => { out.write(text); };
-  const warn = (text: string): void => { process.stderr.write(`warning: ${text}\n`); };
+  const warn = (text: string): void => { err.write(`warning: ${text}\n`); };
   try {
     const config = options.config ?? await loadConfig();
     if (config.backgroundJobsEnabled !== true || config.workflowsEnabled !== true) throw new Error("Workflows require backgroundJobsEnabled=true AND workflowsEnabled=true.");
     if (!COMMANDS.includes(command)) throw new Error(`Unsupported workflow command: ${command}`);
+    // `list` takes --status <state> (or --status=<state>) to show only the runs in that state.
+    let statusFilter: RunStatus | undefined;
+    const args: string[] = [];
+    for (let i = 0; i < allArgs.length; i++) {
+      const arg = allArgs[i]!;
+      if (command !== "list" || (arg !== "--status" && !arg.startsWith("--status="))) { args.push(arg); continue; }
+      const value = arg === "--status" ? allArgs[++i] : arg.slice("--status=".length);
+      if (statusFilter !== undefined) throw new Error("--status can be given only once.");
+      if (!value || !(RUN_STATUS_VALUES as readonly string[]).includes(value)) {
+        throw new Error(`--status requires one of: ${RUN_STATUS_VALUES.join(", ")}.`);
+      }
+      statusFilter = value as RunStatus;
+    }
     const json = args.includes("--json") && ["list", "status", "run", "inbox"].includes(command);
     const [operand, ...rest] = command === "run" ? args : args.filter(arg => !(json && arg === "--json"));
     let target = operand;
@@ -102,7 +126,9 @@ export async function runWorkflowsCli(argv: string[], options: WorkflowCliOption
         write((json ? JSON.stringify(run, null, 2) : formatRunTree(run)) + "\n");
         return 0;
       }
-      const runs = await listRuns(store, registry);
+      const allRuns = await listRuns(store, registry);
+      const runs = statusFilter === undefined ? allRuns : allRuns.filter(run => run.status === statusFilter);
+      if (statusFilter !== undefined && runs.length === 0 && !json) { write(`No workflow runs with status ${statusFilter}.\n`); return 0; }
       write(json ? JSON.stringify(runs.map(({ id, status, createdAt, updatedAt, definition }) => ({ id, status, workflow: definition.name, createdAt, updatedAt })), null, 2) + "\n" : runs.length ? runs.map(run => formatRunSummary(run)).join("\n") + "\n" : "No workflow runs.\n");
       return 0;
     }
@@ -121,7 +147,7 @@ export async function runWorkflowsCli(argv: string[], options: WorkflowCliOption
       return result.won ? 0 : 1;
     }
     setWindowsSandboxEnabled(config.windowsSandbox === true);
-    applySandboxRequiredPolicy({ flagSet: sandboxRequired, configValue: config.sandboxRequired, detectBackend: detectSandboxBackend, setRequired: setSandboxRequired, warn: message => { process.stderr.write(message); } });
+    applySandboxRequiredPolicy({ flagSet: sandboxRequired, configValue: config.sandboxRequired, detectBackend: detectSandboxBackend, setRequired: setSandboxRequired, warn: message => { err.write(message); } });
     setSandboxNetwork(sandboxNetwork);
     if (command === "cancel") {
       // The run's own consent covers stopping its runner and job nodes; without it nothing is pre-approved.
@@ -140,20 +166,22 @@ export async function runWorkflowsCli(argv: string[], options: WorkflowCliOption
     const { inputs, wait, json: asJson } = parseRunArgs(rest);
     // Consent is per invocation and never inferred: without a terminal there is no one to ask.
     const input = options.stdin ?? process.stdin;
-    if (input.isTTY !== true || out.isTTY !== true) throw new Error("workflow run requires interactive consent");
+    const prompt = asJson ? err : out;
+    const report = (text: string): void => { prompt.write(text); };
+    if (input.isTTY !== true || prompt.isTTY !== true) throw new Error("workflow run requires interactive consent");
     const resolved = await resolveWorkflow(target!, process.cwd());
     // Validated before consent; the run is only created once the user approves.
     const prepared = await prepareLaunch(await loadDefinition(resolved.path, registry), inputs, resolved.name, config, consentEnvNames(options.env));
     const deps = await launchDeps();
     await assertBackgroundRunsAvailable(deps.coordinator);
-    const envNames = await promptWorkflowConsent(prepared.request, input, out);
-    if (!envNames) { write("Workflow run not approved.\n"); return 1; }
+    const envNames = await promptWorkflowConsent(prepared.request, input, prompt);
+    if (!envNames) { report("Workflow run not approved.\n"); return 1; }
     const result = await startBackgroundRun(store, prepared, config.permissionMode, envNames, deps);
     write(asJson ? JSON.stringify({ status: result.status, run: result.run }, null, 2) + "\n" : launchSummary(result) + "\n");
     if (!wait) return 0;
-    return await waitForRun(store, result.run, deps, options.pollIntervalMs ?? 1000, write, warn);
+    return await waitForRun(store, result.run, deps, options.pollIntervalMs ?? 1000, report, warn);
   } catch (error) {
-    process.stderr.write(`error: ${error instanceof Error ? error.message : String(error)}\n`);
+    err.write(`error: ${error instanceof Error ? error.message : String(error)}\n`);
     return 1;
   }
 }

@@ -34,6 +34,8 @@ export interface Message {
   thinkingPrefix?: string;
   role: Role;
   content: ContentBlock[];
+  /** Full reasoning/thinking trace captured for this assistant turn (for export/distillation; not replayed to providers). */
+  reasoning?: string;
   displayText?: string;
   sourceText?: string;
   invocationReason?: InvocationReason;
@@ -43,6 +45,12 @@ export interface Message {
    * by role alone — but the transcript must never attribute it to the user.
    */
   internal?: boolean;
+  /**
+   * An automatic plan continuation ("Do Step N only: …"). Unlike `internal`, it
+   * stays visible in the transcript as its "▸ Plan step N" marker, but it is not
+   * something the user typed, so `/copy prompt` skips it.
+   */
+  autoContinuation?: boolean;
 }
 
 export type StreamEvent =

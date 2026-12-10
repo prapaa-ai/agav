@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("../config/memory.js", () => ({ loadMemories: vi.fn(async () => []), saveMemory: vi.fn(), deleteMemory: vi.fn(async () => true), deleteAllMemories: vi.fn(), getProjectMemoryPath: vi.fn() }));
-vi.mock("../config/scheduler.js", () => ({ loadScheduledTasks: vi.fn(async () => []), addScheduledTask: vi.fn(async () => ({ id: "task" })), removeScheduledTask: vi.fn(async () => true), setTaskEnabled: vi.fn(async () => true) }));
+vi.mock("../config/scheduler.js", async (importOriginal) => ({ ...await importOriginal<typeof import("../config/scheduler.js")>(), loadScheduledTasks: vi.fn(async () => []), addScheduledTask: vi.fn(async () => ({ id: "task" })), removeScheduledTask: vi.fn(async () => true), setTaskEnabled: vi.fn(async () => true) }));
 vi.mock("../config/history.js", () => ({ listSessions: vi.fn(async () => []), loadSession: vi.fn(), renameSession: vi.fn(), deleteSession: vi.fn() }));
 vi.mock("../skills/loader.js", () => ({ loadAllSkills: vi.fn(async () => []), getSkill: vi.fn() }));
 vi.mock("../agents/loader.js", () => ({ loadAgents: vi.fn(async () => []), setCachedAgents: vi.fn() }));

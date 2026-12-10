@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from "react";
-import { Box, Text, useInput } from "../ink/index.js";
+import { Box, Text, useInput, usePaste } from "../ink/index.js";
 import type { MarketplaceAgent } from "../agents/types.js";
 import { installAgent, uninstallAgent } from "../agents/installer.js";
 import { getDefaultMarketplaceUrl } from "../config/config.js";
@@ -9,8 +9,14 @@ import { useSearch, filterMarketplaceAgents, SearchBar } from "./agents-search.j
 import { MarketplaceInspectView } from "./agents-inspect.js";
 import { wheelSelect, stepIndex } from "./wheel-select.js";
 import { pointerSelect } from "./hover-text.js";
+import { formatKeys, HINT_SEPARATOR, keyHint } from "../utils/key-labels.js";
 
 const PAGE_SIZE = 3;
+
+// The search field is one line: pasted line breaks and tabs become spaces, other control characters are dropped.
+function toSearchText(text: string): string {
+  return text.replace(/[\r\n\t]+/g, " ").replace(/[\x00-\x1f\x7f]/g, "");
+}
 
 export function MarketplaceTab({
   onReloadAgents,
@@ -35,7 +41,7 @@ export function MarketplaceTab({
   const [pendingInstallAgent, setPendingInstallAgent] = useState<MarketplaceAgent | null>(null);
   const [reinstallCandidate, setReinstallCandidate] = useState<{ agent: MarketplaceAgent; destination: "global" | "project" } | null>(null);
   const [resolvedMarketplaceUrl, setResolvedMarketplaceUrl] = useState("");
-  const { searchQuery, searching, handleSearchKey } = useSearch();
+  const { searchQuery, searching, handleSearchKey, handleSearchPaste } = useSearch();
 
   const busy = Boolean(pendingInstallAgent || reinstallCandidate || inspecting || searching || installing);
 
@@ -198,6 +204,12 @@ export function MarketplaceTab({
   };
   const stepSelection = (delta: number) => selectAgent((i) => stepIndex(i, delta, filteredAgents.length));
 
+  usePaste((text) => {
+    if (reinstallCandidate || pendingInstallAgent || inspecting) return;
+    const query = toSearchText(text);
+    if (query && handleSearchPaste(query)) setSelectedIndex(0);
+  });
+
   useInput(async (input, key) => {
     if (reinstallCandidate) {
       if (input === "y" || input === "Y") await doReinstall();
@@ -294,7 +306,7 @@ export function MarketplaceTab({
       } else if (entry) {
         setInstallStatus(`${target.name} is already up to date (v${target.version}).`);
       } else {
-        setInstallStatus(`${target.name} is not installed. Press ENTER to install.`);
+        setInstallStatus(`${target.name} is not installed. Press ${formatKeys("enter")} to install.`);
       }
     } else if (input === "r") {
       await loadMarketplace();
@@ -322,7 +334,7 @@ export function MarketplaceTab({
       <Box flexDirection="column">
         <Text color="red">Error loading marketplace: {error}</Text>
         <Box marginTop={1}>
-          <Text dimColor>Press 'r' to retry</Text>
+          <Text dimColor>Press r to retry</Text>
         </Box>
         <Box marginTop={1}>
           <Text dimColor>Configure marketplace URL in {agavHomePath("config.json")}:</Text>
@@ -337,7 +349,7 @@ export function MarketplaceTab({
       <Box flexDirection="column">
         <Text>No agents found in marketplace.</Text>
         <Box marginTop={1}>
-          <Text dimColor>Press 'r' to refresh</Text>
+          <Text dimColor>Press r to refresh</Text>
         </Box>
       </Box>
     );
@@ -368,7 +380,7 @@ export function MarketplaceTab({
         <Box flexDirection="column" marginBottom={1} borderStyle="single" padding={1}>
           <Text bold color="yellow">{reinstallCandidate.agent.name} is already installed.</Text>
           <Text>Reinstall / update to the latest version?</Text>
-          <Text>[Y]es — uninstall and reinstall | [N]o / ESC — cancel</Text>
+          <Text>[Y]es — uninstall and reinstall{HINT_SEPARATOR}[N]o/{formatKeys("escape")} — cancel</Text>
         </Box>
       )}
 
@@ -380,7 +392,7 @@ export function MarketplaceTab({
             <Box flexDirection="column" marginBottom={1} borderStyle="single" padding={1}>
               <Text bold color="yellow">{pendingInstallAgent.name} is already installed globally.</Text>
               <Text dimColor>Global installation is available in all projects — no action needed.</Text>
-              <Text dimColor>ESC: Cancel</Text>
+              <Text dimColor>{keyHint("escape", "Cancel")}</Text>
             </Box>
           );
         }
@@ -390,7 +402,7 @@ export function MarketplaceTab({
               <Text bold>{pendingInstallAgent.name} is installed in this project.</Text>
               <Text>[1] Promote to Global — removes project copy, installs globally</Text>
               <Text dimColor>[2] Project — already installed, no change</Text>
-              <Text dimColor>ESC: Cancel</Text>
+              <Text dimColor>{keyHint("escape", "Cancel")}</Text>
             </Box>
           );
         }
@@ -399,7 +411,7 @@ export function MarketplaceTab({
             <Text bold>Install {pendingInstallAgent.name}:</Text>
             <Text>[1] Global (~/.agav/agents/) — available in all projects</Text>
             <Text>[2] Project (.agav/agents/) — this project only</Text>
-            <Text dimColor>ESC: Cancel</Text>
+            <Text dimColor>{keyHint("escape", "Cancel")}</Text>
           </Box>
         );
       })()}

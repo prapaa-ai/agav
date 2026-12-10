@@ -8,7 +8,7 @@ import {
   type ConfigOverride,
 } from "./config/cli-overrides.js";
 import { findClosest } from "./utils/suggestions.js";
-import { parseMaxTurns } from "./utils/cli-args.js";
+import { parseMaxTurns, parseOllamaPort } from "./utils/cli-args.js";
 import { createProvider } from "./providers/registry.js";
 import type { LLMProvider } from "./providers/types.js";
 import { fetchAvailableModels, findMatchingModels, type FetchedModel } from "./commands/model.js";
@@ -19,12 +19,14 @@ import { loadTheme } from "./config/theme.js";
 import { ConversationState } from "./agent/conversation.js";
 import { runAgentLoop } from "./agent/loop.js";
 import { writeAgavTrajectory, type AgavRunUsage } from "./utils/trajectory.js";
+import { buildOpenAISftRecord, describeMissingReasoning, formatOpenAISftJsonl, writeSftJsonlFile } from "./utils/sft-export.js";
 import { NO_EDITS_PROMPT, schemaRetryPrompt } from "./agent/internal-prompts.js";
 import { createToolRegistry } from "./tools/registry-factory.js";
 import { getToolLabel } from "./utils/tool-labels.js";
 import { tempOutputManager } from "./utils/temp-output.js";
-import { loadKeybindings } from "./config/keybindings.js";
+import { loadKeybindings, setKeyHintCapabilities } from "./config/keybindings.js";
 import { dim, icons } from "./utils/color.js";
+import { joinHints, keyHint } from "./utils/key-labels.js";
 import { stopAllA2AAgents } from "./agents/a2a-client.js";
 import {
   createOutputValidator,
@@ -50,7 +52,7 @@ const KNOWN_FLAGS = [
   "--help", "-h", "--version", "-v", "--provider", "-p", "--model", "-m",
   "--effort", "--auto-accept", "-y", "--stream", "--output-schema", "--deny-writes",
   "--resume", "-r", "--ollama-host", "--ollama-port", "--ollama-endpoint",
-  "--cwd", "--ollama-api-key", "--print", "-P", "--permission", "--openai-api", "--max-turns", "--trajectory",
+  "--cwd", "--ollama-api-key", "--print", "-P", "--permission", "--openai-api", "--max-turns", "--trajectory", "--export-jsonl", "--export-openai",
   "--name", "--search","--provider-idle-timeout","--sandbox-required",
   "--sandbox-allow-network","--sandbox-no-network","--revoke-windows-sandbox","--config", "-c"
 ];
@@ -98,7 +100,7 @@ function pickProviderForModel(model: string, matches: FetchedModel[]): Promise<F
     if (rendered) process.stdout.write(`\x1b[${lineCount}A`);
     rendered = true;
     process.stdout.write(`\x1b[2K  Select provider for ${model}\n`);
-    process.stdout.write("\x1b[2K  ↑↓ navigate · Enter select · Esc cancel\n");
+    process.stdout.write(`\x1b[2K  ${joinHints([keyHint(["up", "down"], "navigate"), keyHint("enter", "select"), keyHint("escape", "cancel")])}\n`);
     process.stdout.write("\x1b[2K\n");
     for (let i = 0; i < matches.length; i++) {
       process.stdout.write(`\x1b[2K${i === selected ? "  ❯" : "   "} ${matches[i]!.provider}\n`);
@@ -124,6 +126,32 @@ function pickProviderForModel(model: string, matches: FetchedModel[]): Promise<F
     };
     stdin.on("data", onData);
   });
+}
+
+export type ResumeLookupResult<T extends { id: string }> =
+  | { kind: "empty" }
+  | { kind: "match"; session: T }
+  | { kind: "ambiguous"; prefix: string }
+  | { kind: "not_found"; prefix: string };
+
+/** Resolve an explicit `--resume <id|prefix>` lookup against saved sessions. */
+export function resolveResumeLookup<T extends { id: string }>(
+  sessions: T[],
+  resume: true | string,
+): ResumeLookupResult<T> {
+  if (resume === true) {
+    return { kind: "empty" };
+  }
+  const prefix = String(resume);
+  const matches = sessions.filter((s) => s.id.startsWith(prefix));
+  const match = sessions.find((s) => s.id === prefix) ?? (matches.length === 1 ? matches[0] : undefined);
+  if (!match && matches.length > 1) {
+    return { kind: "ambiguous", prefix };
+  }
+  if (!match) {
+    return { kind: "not_found", prefix };
+  }
+  return { kind: "match", session: match };
 }
 
 export function parseArgs(argv: string[]) {
@@ -161,25 +189,59 @@ export function parseArgs(argv: string[]) {
     } else if (arg === "--version" || arg === "-v") {
       flags.version = true;
     } else if (arg === "--provider" || arg === "-p") {
-      flags.provider = argv[++i] ?? "";
+      const nextArg = argv[i + 1];
+      if (!nextArg?.trim() || nextArg.startsWith("-")) {
+        process.stderr.write(`Error: ${arg} requires a provider name.\n`);
+        process.exit(1);
+      }
+      flags.provider = argv[++i]!;
     } else if (arg === "--model" || arg === "-m") {
-      flags.model = argv[++i] ?? "";
+      const nextArg = argv[i + 1];
+      if (!nextArg?.trim() || nextArg.startsWith("-")) {
+        process.stderr.write(`Error: ${arg} requires a model name.\n`);
+        process.exit(1);
+      }
+      flags.model = argv[++i]!;
     } else if (arg.startsWith("--provider=")) {
-      flags.provider = arg.slice("--provider=".length);
+      const val = arg.slice("--provider=".length);
+      if (!val.trim()) {
+        process.stderr.write("Error: --provider requires a provider name.\n");
+        process.exit(1);
+      }
+      flags.provider = val;
     } else if (arg.startsWith("--model=")) {
-      flags.model = arg.slice("--model=".length);
-    } else if (arg === "--effort") {
-      flags.effort = argv[++i] ?? "";
-    } else if (arg.startsWith("--effort=")) {
-      flags.effort = arg.slice("--effort=".length);
+      const val = arg.slice("--model=".length);
+      if (!val.trim()) {
+        process.stderr.write("Error: --model requires a model name.\n");
+        process.exit(1);
+      }
+      flags.model = val;
+    } else if (arg === "--effort" || arg.startsWith("--effort=")) {
+      const effort = arg === "--effort" ? argv[++i] : arg.slice("--effort=".length);
+      const trimmedEffort = effort?.trim();
+      if (!trimmedEffort || trimmedEffort.startsWith("-")) {
+        process.stderr.write("Error: --effort requires a reasoning effort level.\n");
+        process.exit(1);
+      }
+      flags.effort = effort;
     } else if (arg === "--auto-accept" || arg === "-y") {
       flags.autoAccept = true;
     } else if (arg === "--stream") {
       flags.stream = true;
     } else if (arg === "--output-schema") {
-      flags.outputSchema = argv[++i] ?? "";
+      const schema = argv[i + 1];
+      if (!schema?.trim() || schema.startsWith("-")) {
+        process.stderr.write("Error: --output-schema requires a non-empty JSON schema or @file path.\n");
+        process.exit(1);
+      }
+      flags.outputSchema = argv[++i]!;
     } else if (arg.startsWith("--output-schema=")) {
-      flags.outputSchema = arg.slice("--output-schema=".length);
+      const schema = arg.slice("--output-schema=".length);
+      if (!schema.trim() || schema.startsWith("-")) {
+        process.stderr.write("Error: --output-schema requires a non-empty JSON schema or @file path.\n");
+        process.exit(1);
+      }
+      flags.outputSchema = schema;
     } else if (arg === "--name") {
       const nextArg = argv[i + 1];
       if (nextArg !== undefined && !nextArg.startsWith("-")) {
@@ -196,6 +258,20 @@ export function parseArgs(argv: string[]) {
         process.exit(1);
       }
       flags.trajectoryPath = path;
+    } else if (/^--export-(?:jsonl|openai)(?:=|$)/.test(arg)) {
+      const flag = arg.split("=", 1)[0]!;
+      const path = arg === flag ? argv[++i] : arg.slice(flag.length + 1);
+      if (!path?.trim() || (arg === flag && path.startsWith("-"))) {
+        process.stderr.write(`Error: ${flag} requires a non-empty file path.\n`);
+        process.exit(1);
+      }
+      const format = flag === "--export-openai" ? "openai" : "distillation";
+      if (flags.exportFormat && flags.exportFormat !== format) {
+        process.stderr.write("Error: Choose --export-jsonl or --export-openai, not both.\n");
+        process.exit(1);
+      }
+      flags.exportFormat = format;
+      flags.exportJsonlPath = path;
     } else if (arg === "--cwd") {
       const nextArg = argv[i + 1];
       if (!nextArg || nextArg.startsWith("-")) {
@@ -234,9 +310,9 @@ export function parseArgs(argv: string[]) {
     } else if (arg.startsWith("--ollama-host=")) {
       flags.ollamaHost = arg.slice("--ollama-host=".length);
     } else if (arg === "--ollama-port") {
-      flags.ollamaPort = argv[++i] ?? "";
+      flags.ollamaPort = parseOllamaPort(argv[++i] ?? "");
     } else if (arg.startsWith("--ollama-port=")) {
-      flags.ollamaPort = arg.slice("--ollama-port=".length);
+      flags.ollamaPort = parseOllamaPort(arg.slice("--ollama-port=".length));
     } else if (arg === "--ollama-endpoint") {
       flags.ollamaEndpoint = argv[++i] ?? "";
     } else if (arg.startsWith("--ollama-endpoint=")) {
@@ -325,8 +401,18 @@ export function parseArgs(argv: string[]) {
     i++;
   }
 
+  if (flags.outputSchema !== undefined && !flags.print && !flags.help && !flags.version) {
+    process.stderr.write("Error: --output-schema is only supported with --print (-P).\n");
+    process.exit(1);
+  }
+
   if (flags.trajectoryPath && !flags.run && !flags.print && !flags.help && !flags.version) {
     process.stderr.write("Error: --trajectory is only supported with run or --print (-P).\n");
+    process.exit(1);
+  }
+
+  if (flags.exportJsonlPath && !flags.run && !flags.print && !flags.help && !flags.version) {
+    process.stderr.write("Error: --export-jsonl and --export-openai are only supported with run or --print (-P).\n");
     process.exit(1);
   }
 
@@ -394,7 +480,7 @@ export async function runPipeMode(
   prompt: string,
   config: AgavConfig,
   provider: LLMProvider,
-  options: { trajectoryPath?: string; stream?: boolean; outputSchema?: OutputSchema; stdinContent?: string; includeDynamicContext?: boolean; permissionOverride?: import("./config/config.js").PermissionMode; allowedToolsOverride?: string[]; } = {},
+  options: { trajectoryPath?: string; exportJsonlPath?: string; exportFormat?: import("./utils/sft-export.js").SftExportFormat; stream?: boolean; outputSchema?: OutputSchema; stdinContent?: string; includeDynamicContext?: boolean; permissionOverride?: import("./config/config.js").PermissionMode; allowedToolsOverride?: string[]; } = {},
 ): Promise<number> {
   const startedAt = new Date().toISOString();
   const usage: AgavRunUsage = { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 };
@@ -425,7 +511,7 @@ export async function runPipeMode(
   // Headless execution has no session plan creation or plan context injection.
   // Do not advertise an updater that cannot work (or mutate another session's plan).
   toolRegistry.unregister("update_plan");
-  const conversation = new ConversationState(!!options.trajectoryPath);
+  const conversation = new ConversationState(!!(options.trajectoryPath || options.exportJsonlPath));
   conversation.setModel(config.model);
   conversation.addUserMessage(fullPrompt, expansion.contentBlocks, undefined, prompt);
 
@@ -590,7 +676,7 @@ export async function runPipeMode(
   try {
     exitCode = await execute();
   } catch (error) {
-    if (!options.trajectoryPath) throw error;
+    if (!options.trajectoryPath && !options.exportJsonlPath) throw error;
     process.stderr.write(`Error: ${error instanceof Error ? error.message : String(error)}\n`);
     exitCode = 1;
   }
@@ -606,6 +692,26 @@ export async function runPipeMode(
       });
     } catch (error) {
       process.stderr.write(`Error: Failed to write trajectory: ${error instanceof Error ? error.message : String(error)}\n`);
+      exitCode = 1;
+    }
+  }
+  if (options.exportJsonlPath) {
+    try {
+      const { record, reasoning } = buildOpenAISftRecord(conversation.getTranscript(), {
+        format: options.exportFormat,
+        systemPrompt: conversation.getSystemPrompt(),
+        tools: conversation.getTools(),
+      });
+      if (record) {
+        await writeSftJsonlFile(options.exportJsonlPath, formatOpenAISftJsonl([record]));
+        const reasoningWarning = options.exportFormat !== "openai" && describeMissingReasoning(reasoning);
+        if (reasoningWarning) process.stderr.write(`Warning: ${reasoningWarning}\n`);
+      } else {
+        process.stderr.write("No trainable assistant turn; JSONL output was not written.\n");
+        exitCode = 1;
+      }
+    } catch (error) {
+      process.stderr.write(`Error: Failed to write JSONL export: ${error instanceof Error ? error.message : String(error)}\n`);
       exitCode = 1;
     }
   }
@@ -665,7 +771,10 @@ export async function main() {
     $ agav update                  Update to the latest version
     $ agav agents [command]        Manage service agents
     $ agav skills [command]        Manage skills
+    $ agav sessions show <id-or-prefix> [--json]  Show saved session metadata
+    $ agav sessions export <id|--all> [-o path] [--sanitize] [--format jsonl|openai]  Export training JSONL
     $ agav sessions delete <id>    Delete a saved session (alias: rm)
+    $ agav mcp list [--json]       List configured MCP servers without connecting
     $ agav mcp auth <name>         Sign in to an OAuth-protected MCP server
     $ agav mcp logout <name>       Remove cached MCP OAuth credentials
     $ agav workflows help          Background JSON/YAML tool/approval/job workflows (opt-in)
@@ -707,6 +816,8 @@ export async function main() {
     --help, -h           Show this help
     --version, -v        Show version
     --trajectory <path> Export run/print transcript, token usage, and timing as JSON
+    --export-jsonl <path> Export distillation JSONL with available reasoning
+    --export-openai <path> Export strict OpenAI supervised fine-tuning JSONL without reasoning
     --max-turns <number> Cap agent-loop model requests per prompt (interactive, print, and run)
                          Shared allowance for subagents, native agents, and skills;
                          continuations and retries retain it, new prompts reset it.
@@ -730,6 +841,7 @@ export async function main() {
     $ agav skills remove <name>    Uninstall a global skill
     $ agav skills disable <name>   Disable a skill (bundled skills included)
     $ agav skills enable <name>    Re-enable a disabled skill
+    $ agav skills info <name>      Show a skill's details (disabled skills too)
     $ agav skills clear            Remove all user-installed skills
 
   Examples
@@ -782,7 +894,7 @@ export async function main() {
     return;
   }
 
-  // MCP authentication does not require an LLM provider or a running TUI.
+  // MCP commands do not require an LLM provider or a running TUI.
   if (flags.mcp) {
     const { runMCPCommand } = await import("./cli/mcp-cli.js");
     const args = (flags._ as string[]).slice(1);
@@ -796,14 +908,18 @@ export async function main() {
 
   // Foreground workflows need neither an LLM provider nor the interactive host.
   if (flags.workflows) {
-    const { runWorkflowsCli } = await import("./cli/workflows-cli.js");
+    const { isWorkflowHelp, runWorkflowsCli } = await import("./cli/workflows-cli.js");
+    if (isWorkflowHelp(flags._ as string[])) {
+      process.exitCode = await runWorkflowsCli(flags._ as string[]);
+      return;
+    }
     const config = await loadConfig();
     // Clamp to the org floor: `-y` must not loosen a managed permission policy.
     if (flags.autoAccept) config.permissionMode = clampPermissionMode("auto-accept", config.orgPermissionFloor);
     if (flags.denyWrites) config.permissionMode = "deny-writes";
     if (flags.sandboxRequired) config.sandboxRequired = true;
     if (flags.sandboxNetwork) config.sandboxNetwork = flags.sandboxNetwork;
-    process.exit(await runWorkflowsCli([...(flags._ as string[])], { config }));
+    process.exitCode = await runWorkflowsCli([...(flags._ as string[])], { config });
     return;
   }
 
@@ -977,9 +1093,8 @@ export async function main() {
   if (typeof flags.ollamaHost === "string" && flags.ollamaHost) {
     config.ollamaHost = flags.ollamaHost as string;
   }
-  if (typeof flags.ollamaPort === "string" && flags.ollamaPort) {
-    const p = parseInt(flags.ollamaPort as string, 10);
-    if (!isNaN(p)) config.ollamaPort = p;
+  if (typeof flags.ollamaPort === "number") {
+    config.ollamaPort = flags.ollamaPort;
   }
   if (typeof flags.ollamaApiKey === "string" && flags.ollamaApiKey) {
     config.ollamaApiKey = flags.ollamaApiKey as string;
@@ -1041,22 +1156,23 @@ export async function main() {
   let resumeMessages: import("./providers/types.js").Message[] | undefined;
   let resumeSessionId: string | undefined;
   let resumeTokenUsage: import("./config/history.js").SessionTokenUsage | undefined;
+  let resumeUsageAttribution: import("./utils/usage-attribution.js").UsageAttribution | undefined;
   let resumeCompacted: boolean | undefined;
   let resumeSessionName: string | undefined;
   let resumeRuntime: import("./config/history.js").SessionRecord["runtime"];
   let resumePermissionMode: import("./config/config.js").PermissionMode | undefined;
-  let resumeSelection: Pick<import("./config/history.js").SessionRecord, "provider" | "model"> | undefined;
+  let resumeDraft: string | undefined;
+  let resumeSelection: import("./config/history.js").SessionRecord | undefined;
 
   if (flags.resume) {
     const { listResumableSessions, loadResumableSession } = await import("./sessions/history.js");
     const sessions = await listResumableSessions();
 
-    if (sessions.length === 0) {
-      console.error("\n  No saved sessions found.\n");
-      process.exit(0);
-    }
-
     if (flags.resume === true) {
+      if (sessions.length === 0) {
+        console.error("\n  No saved sessions found.\n");
+        process.exit(0);
+      }
       const { pickSession, START_NEW_SESSION } = await import("./utils/session-picker.js");
       const picked = await pickSession(sessions);
       if (!picked) {
@@ -1073,38 +1189,41 @@ export async function main() {
         resumeMessages = session.messages;
         resumeSessionId = session.id;
         resumeTokenUsage = session.tokenUsage;
+        resumeUsageAttribution = session.usageAttribution;
         resumeCompacted = session.compacted;
         resumeSessionName = session.name;
         resumeRuntime = session.runtime;
         resumePermissionMode = session.permissionMode;
+        resumeDraft = session.draft;
         resumeSelection = session;
       }
     } else {
       // ID prefix given — find matching session
-      const prefix = String(flags.resume);
-      const matches = sessions.filter((s) => s.id.startsWith(prefix));
-      const match = sessions.find((s) => s.id === prefix) ?? (matches.length === 1 ? matches[0] : undefined);
-      if (!match && matches.length > 1) {
-        console.error(`\n  Ambiguous session ID prefix "${prefix}". Use a longer ID.\n`);
+      const lookup = resolveResumeLookup(sessions, flags.resume);
+      if (lookup.kind === "ambiguous") {
+        console.error(`\n  Ambiguous session ID prefix "${lookup.prefix}". Use a longer ID.\n`);
         process.exit(1);
       }
-      if (!match) {
+      if (lookup.kind !== "match") {
+        const prefix = lookup.kind === "not_found" ? lookup.prefix : String(flags.resume);
         console.error(`\n  No session matching "${prefix}". Use --resume to list all.\n`);
         process.exit(1);
       }
-      const session = await loadResumableSession(match.id);
+      const session = await loadResumableSession(lookup.session.id);
       if (!session) {
-        console.error(`\n  Failed to load session ${match.id}.\n`);
+        console.error(`\n  Failed to load session ${lookup.session.id}.\n`);
         process.exit(1);
       }
       console.error(`\n  Resuming: ${session.title} (${session.messages.length} msgs)\n`);
       resumeMessages = session.messages;
       resumeSessionId = session.id;
       resumeTokenUsage = session.tokenUsage;
+      resumeUsageAttribution = session.usageAttribution;
       resumeCompacted = session.compacted;
       resumeSessionName = session.name;
       resumeRuntime = session.runtime;
       resumePermissionMode = session.permissionMode;
+      resumeDraft = session.draft;
       resumeSelection = session;
     }
   }
@@ -1217,6 +1336,8 @@ export async function main() {
       stream: flags.stream === true,
       outputSchema,
       trajectoryPath: flags.trajectoryPath,
+      exportJsonlPath: flags.exportJsonlPath,
+      exportFormat: flags.exportFormat,
     });
     process.exit(exitCode);
   }
@@ -1227,6 +1348,8 @@ export async function main() {
       stream: true,
       includeDynamicContext: true,
       trajectoryPath: flags.trajectoryPath,
+      exportJsonlPath: flags.exportJsonlPath,
+      exportFormat: flags.exportFormat,
     };
 
     // Parse permission from --permission flag or AGAV_PERMISSION env var
@@ -1344,6 +1467,8 @@ export async function main() {
   // The keyboard probe waits on the terminal, so overlap it with the git lookup
   // rather than adding its timeout to startup. Both settle rather than reject.
   const [gitContext, enhancedKeyboard] = await Promise.all([getGitContext(), detectKittyKeyboard()]);
+  // Shortcut hints offer Cmd on macOS only when the terminal can report it.
+  setKeyHintCapabilities({ enhancedKeyboard });
 
   const initialSessionName = resolveInitialSessionName(
     typeof flags.name === "string" ? flags.name : undefined,
@@ -1362,7 +1487,7 @@ export async function main() {
     // Never block startup on changelog/launch-state failures.
   }
 
-  const instance = render(<App config={config} keybindings={keybindings} resumeMessages={resumeMessages} resumeSessionId={resumeSessionId} resumeTokenUsage={resumeTokenUsage} resumeCompacted={resumeCompacted} resumeSessionName={initialSessionName} resumePermissionMode={resumePermissionMode} resumeRuntime={resumeRuntime} repoBranch={gitContext?.branch} enhancedKeyboard={enhancedKeyboard} showChangelogOnLaunch={showChangelogOnLaunch} startupWarning={startupWarning} shutdownRef={shutdownRef} detachedSessionRef={detachedSessionRef} />, {
+  const instance = render(<App config={config} keybindings={keybindings} resumeMessages={resumeMessages} resumeExportContext={resumeSelection} resumeSessionId={resumeSessionId} resumeTokenUsage={resumeTokenUsage} resumeUsageAttribution={resumeUsageAttribution} resumeCompacted={resumeCompacted} resumeSessionName={initialSessionName} resumePermissionMode={resumePermissionMode} resumeDraft={resumeDraft} resumeRuntime={resumeRuntime} repoBranch={gitContext?.branch} enhancedKeyboard={enhancedKeyboard} showChangelogOnLaunch={showChangelogOnLaunch} startupWarning={startupWarning} shutdownRef={shutdownRef} detachedSessionRef={detachedSessionRef} />, {
     // App owns Ctrl+C so foreground workflows can abort and checkpoint before exit.
     exitOnCtrlC: false,
     // Alt-screen keeps the UI self-contained (no scrollback pollution, no

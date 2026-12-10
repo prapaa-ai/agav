@@ -63,18 +63,20 @@ Registered overrides also propagate privately to interactive session workers, us
 | `--cwd <dir>` | Set the working directory before loading session/project context and resolving relative paths (for example, `agav --cwd "my project"`) |
 | `--effort` | `minimal`, `low`, `medium`, `high`, or `max` |
 | `--ollama-host` | Ollama host when no complete endpoint is set |
-| `--ollama-port` | Ollama port |
+| `--ollama-port` | Ollama port: digits only, 1–65535 |
 | `--ollama-endpoint` | Complete Ollama base URL |
 | `--ollama-api-key` | Ollama bearer token |
 | `--print`, `-P` | Print mode |
 | `--stream` | Stream print-mode response text |
-| `--output-schema <json\|@file>` | Validate print-mode output against JSON Schema |
+| `--output-schema <json\|@file>` | Validate print-mode output against JSON Schema; rejected without `-P` |
 | `--trajectory <path>` | Write a JSON transcript, token usage, and timing for `agav run` or print mode only. See [Trajectory export](/workflows/non-interactive#trajectory-export). |
+| `--export-jsonl <path>` | Write the run as distillation JSONL with available reasoning, for `agav run` or print mode only |
+| `--export-openai <path>` | Write the run as strict OpenAI supervised fine-tuning JSONL without reasoning, for `agav run` or print mode only. Choose one export flag. See [Training JSONL](/workflows/sessions-and-memory#training-jsonl-distillation-vs-openai-sft). |
 | `--permission <json>` | JSON tool policy for `agav run` (distinct from the interactive [`/permission`](/reference/slash-commands) session mode) |
 | `--max-turns <number>` | Limit the number of agent iterations per prompt in interactive, print, and run modes |
 | `--config`, `-c key=value` | Override one config value for the session; repeatable ([details](#--config--c)) |
 | `--provider-idle-timeout <ms>` | Idle timeout in milliseconds waiting for provider stream activity (1–2147483647 or `disabled`) |
-| `--resume`, `-r [id]` | Open the session picker or resume by exact ID or unique prefix |
+| `--resume`, `-r [id]` | Open the session picker or resume by exact ID or unique prefix. An ID that matches no saved session, including when there are none, exits with an error. |
 | `--name <title>` | Set the initial name for a new interactive session. Interactive mode only; rejected with `-P`/`run`. |
 | `--search` | Enable the web search tool for this session |
 | `--auto-accept`, `-y` | Skip normal tool confirmations |
@@ -88,6 +90,8 @@ Registered overrides also propagate privately to interactive session workers, us
 
 Both `--option value` and `--option=value` are accepted for provider, model, effort, Ollama values, output schema, permissions, max turns, provider idle timeout, working directory, and trajectory path.
 `--config` accepts `--config key=value` and `--config=key=value`; `-c` takes its `key=value` argument as a single token.
+
+Values are checked before startup. `--provider`, `--model`, `--effort`, `--output-schema`, and `--trajectory` exit with an error when the value is missing or empty, or when the next argument starts with `-` (so `agav --model --print` is rejected rather than using `--print` as the model). `--ollama-port` and `-c ollamaPort=` accept only digits from 1 to 65535. An effort level outside `minimal`, `low`, `medium`, `high`, and `max` is rejected, as is an output schema that is not valid JSON or not a valid JSON Schema object or boolean.
 
 ## Startup provider and model selection
 
@@ -116,6 +120,8 @@ When you start a plain `agav` session, the provider and model are resolved in th
 | `OLLAMA_ENDPOINT` | Complete Ollama endpoint |
 | `OLLAMA_HOST` / `OLLAMA_PORT` | Ollama address components |
 | `OLLAMA_API_KEY` | Ollama bearer token |
+| `AGAV_OLLAMA_NUM_CTX` | Cap on the Ollama context length (default 32768); values other than a positive whole number are ignored |
+| `AGAV_GEMINI_API=generate-content` | Keep Gemini and Vertex AI Gemini 3+ models off the Interactions API (see [Google Gemini](/getting-started/providers#google-gemini)) |
 | `NO_COLOR` | Any defined value disables Agav's color helpers, taking precedence over `FORCE_COLOR`. |
 | `FORCE_COLOR` | Force colored output even without a TTY or with `TERM=dumb`. Empty, `0`, or `false` disables it (case-insensitive, surrounding whitespace ignored). |
 | `TERM=dumb` | Disable color unless `FORCE_COLOR` enables it. Without an override, color helpers use whether stderr is a TTY. |
@@ -167,10 +173,13 @@ Local paths and GitHub repository URLs are both supported for `install`. For Git
 ```bash
 agav skills                            # Alias for agav skills list
 agav skills list                       # List all skills grouped by origin, with state
+agav skills list --origin project      # Only one origin: bundled, global or project
+agav skills list --json                # Machine-readable: [{ slug, origin, enabled }]
 agav skills add <url|path>             # Install from a URL or local path
 agav skills remove <name>             # Uninstall a global skill
 agav skills disable <name>            # Disable a skill (bundled skills included)
 agav skills enable <name>             # Re-enable a disabled skill
+agav skills info <name>               # Show a skill's details, disabled skills included
 agav skills clear                     # Remove all user-installed skills
 ```
 
@@ -179,21 +188,27 @@ Bundled skills are compiled into the binary and cannot be removed, but `disable`
 ## Session subcommands
 
 ```bash
+agav sessions show <id-or-prefix>      # Show saved session metadata
+agav sessions show <id-or-prefix> --json  # Print the metadata as a JSON object
+agav sessions export <id-or-prefix|--all> [-o <path>] [--sanitize] [--format jsonl|openai]
 agav sessions delete <id>              # Delete a saved session by ID or unique prefix
 agav sessions rm <id>                  # Alias for delete
 ```
 
-`delete` (and its `rm` alias) accept an exact session ID or a unique ID prefix. An unknown ID returns an error; an ambiguous prefix that matches more than one session is rejected rather than guessing. List session IDs with `--resume` or the `/resume` slash command.
+`show` displays the ID, title, provider, model, creation time, last activity time, and message count without resuming the session or printing its transcript. With `--json`, it writes a single JSON object (`id`, `title`, `provider`, `model`, `createdAt`, `updatedAt` for the last activity, and a numeric `messageCount`) to stdout instead; a time that was not recorded is `null` (`Unknown` in the text form). It accepts an exact ID (which takes precedence) or a unique ID prefix. `delete` (and its `rm` alias) also accept an ID or unique prefix. An unknown ID returns an error; an ambiguous prefix that matches more than one session is rejected rather than guessing. List session IDs with `--resume` or the `/resume` slash command.
+
+`export` writes training JSONL (`jsonl` distillation by default, or `openai`) for one session or, with `--all`, every saved session, to stdout or to the `--output`/`-o` file. See [Training JSONL](/workflows/sessions-and-memory#training-jsonl-distillation-vs-openai-sft).
 
 ## MCP and workflow subcommands
 
 ```text
+agav mcp list [--json]     List configured MCP servers without connecting to them
 agav mcp auth <name>       Sign in to a configured OAuth-protected MCP server
 agav mcp logout <name>     Remove the server's cached local OAuth credentials
 agav workflows help        Show workflow commands and options
 ```
 
-After CLI MCP sign-in or sign-out, restart running Agav sessions to apply the change. See [MCP](/features/mcp) and the [Workflow reference](/reference/workflows) for setup, consent, and run management.
+`agav mcp list` prints each configured server name with `local` or `remote`; `--json` prints a `[{"name", "kind"}]` array. It never starts a server and does not print URLs, commands, environment values, or headers. `agav workflows <command> --help` (or `-h`) also prints the workflow usage. After CLI MCP sign-in or sign-out, restart running Agav sessions to apply the change. See [MCP](/features/mcp) and the [Workflow reference](/reference/workflows) for setup, consent, and run management.
 
 ## Consumer account sign-in
 

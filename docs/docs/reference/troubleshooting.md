@@ -18,6 +18,8 @@ Set the [credential for your chosen provider](/getting-started/providers) in the
 
 Use the user config (`~/.agav/config.json`, or `$HOME\.agav\config.json` in PowerShell), not a repository config, for saved keys. If your user config still contains a legacy `keychain:` reference, re-enter the key or set the matching environment variable. Do not include credentials in diagnostics you share.
 
+If the provider rejects a key that is set, the error ends with a hint naming the variable and config field to check, for example `Check OPENAI_API_KEY or openaiApiKey in config, or run /model to switch provider`. An environment variable takes precedence over the saved key. With an organization gateway, the hint asks you to re-enroll with `/login --auth-code` (or `/login --device`) instead.
+
 ## No Ollama models found
 
 Confirm the server is reachable and has a model:
@@ -29,6 +31,15 @@ agav --provider ollama --model llama3.2
 ```
 
 Use `OLLAMA_ENDPOINT` for remote or hosted installations. If the server requires authentication, set `OLLAMA_API_KEY` and pass `--model` explicitly; automatic model discovery does not send that key. For errors from llama.cpp or LM Studio instead, see [local model troubleshooting](/getting-started/local-models#troubleshooting).
+
+## HTTPS requests fail with a certificate error
+
+Agav always verifies TLS certificates, including for provider requests, account and MCP sign-in, and update downloads. Release binaries trust the operating system's certificate store, so a corporate or proxy root CA installed there is accepted. If your network uses a root CA that is not in the system store, point `NODE_EXTRA_CA_CERTS` at its PEM file:
+
+```bash
+export NODE_EXTRA_CA_CERTS=/path/to/corporate-root-ca.pem
+agav
+```
 
 ## A file mention is rejected
 
@@ -42,9 +53,11 @@ Use `read_file` with a narrower line or page range. PDF and Office page requests
 
 Press the show-keybindings chord (default **Ctrl+K**, then **Ctrl+S**) and inspect global and project JSON overrides. Terminal encoding may collapse `Ctrl+M` into Enter or hide `Shift+Enter`; use `Ctrl+J` for a newline, or try `Option+Return` on macOS / `Alt+Enter` elsewhere if your terminal sends it.
 
+On macOS, Ctrl shortcuts use the Control key. In terminals that report Cmd (Kitty, Ghostty, WezTerm, recent iTerm2, and the VS Code or Cursor terminal), Cmd works too, and hints show both forms. In VS Code and Cursor the editor takes many shortcuts before the terminal sees them, so if `Ctrl+T` does nothing, try `Cmd+T`, or pass the key to the terminal with `terminal.integrated.commandsToSkipShell` or `terminal.integrated.sendKeybindingsToShell`. See [Ctrl, Cmd, and Option on macOS](/reference/keybindings#ctrl-cmd-and-option-on-macos).
+
 ## Interrupting a task exits Agav
 
-Use **Esc** to cancel the current turn and stay in Agav. **Ctrl+C** with no Agav text selection exits; with a selection, it copies instead. In an actual `subagent` detail view, Esc targets that worker; skill and named-agent entries have no individual focused-cancel handler, so return to the overview before cancelling the parent; in a confirmation prompt, it denies that tool call. Close a picker or preview first if it consumes Esc. See [Keybindings](/reference/keybindings#cancel-versus-exit).
+Use **Esc** to cancel the current turn and stay in Agav. **Ctrl+C** with no Agav text selection exits; with a selection, it copies instead. If no turn is running and the composer holds an unsent draft, the first Ctrl+C keeps the draft and asks you to press Ctrl+C again to exit. In an actual `subagent` detail view, Esc targets that worker; skill and named-agent entries have no individual focused-cancel handler, so return to the overview before cancelling the parent; in a confirmation prompt, it denies that tool call. Close a picker or preview first if it consumes Esc. See [Keybindings](/reference/keybindings#cancel-versus-exit).
 
 For worker-owned turns, interrupting requests durable, generation-bound cancellation; it does not synchronously kill execution. Use `/detach` or the configured detach shortcut (default Ctrl+D) to exit without requesting cancellation. See [Detached sessions](/features/detached-sessions#detach-versus-cancellation).
 
@@ -84,7 +97,7 @@ Manual-only slash-command skills receive neither a turn cancellation signal nor 
 
 ## An MCP server is missing
 
-Check its command and arguments outside Agav, then inspect `/debug`. MCP startup failures are non-fatal, and configuration changes require a restart.
+Run `/mcp`: it lists every configured server with its state, and a server that failed to start shows its startup error. Check its command and arguments outside Agav, then run `/mcp reconnect <name>` to start it again without restarting Agav, or inspect `/debug`. MCP startup failures are non-fatal. Configuration and environment changes require a restart, because a reconnect uses the configuration Agav started with. To check which servers your configuration defines without starting any, run `agav mcp list`.
 
 ## A scheduled task did not run
 
@@ -102,7 +115,7 @@ Agav tries `$BROWSER` first when configured, then the platform opener. On headle
 
 ## The startup logo looks wrong
 
-The startup banner is static, not a thinking animation or an image-protocol asset. It uses a 12×5 braille shell on macOS/Linux and a 16×7 block-character shell on Windows. If you see boxes or uneven cells, try a monospace terminal font that supports those characters. The name, version, and tagline stack below the mark on narrow terminals; the thinking spinner is unchanged.
+The startup banner is static, not a thinking animation or an image-protocol asset. It uses a 12×5 braille shell on macOS/Linux and a 16×7 block-character shell on Windows. If you see boxes or uneven cells, try a monospace terminal font that supports those characters. The name, version, tagline, and active model and project line stack below the mark on narrow terminals; the thinking spinner is unchanged.
 
 ## Gather diagnostics
 

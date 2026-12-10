@@ -21,6 +21,7 @@ import { WorkflowStore } from "../workflows/store.js";
 import { createBuiltinToolRegistry } from "../tools/registry-factory.js";
 import { getSharedCoordinator, reconcileWorkflowRunsNow, type WorkflowReconcileOptions } from "../background-jobs-integration.js";
 import { isSandboxRequired } from "../utils/sandbox.js";
+import { joinHints, keyHint } from "../utils/key-labels.js";
 
 /** The app's real dependencies: the shared coordinator, the user's run store and the cwd's workflows. */
 export function defaultWorkflowResourceDeps(config: WorkflowsTUIProps["config"]): WorkflowResourceDeps {
@@ -39,7 +40,7 @@ export const WORKFLOW_TABS = ["workflows", "runs", "inbox"] as const;
 export type WorkflowTab = typeof WORKFLOW_TABS[number];
 const TAB_LABELS: Record<WorkflowTab, string> = { workflows: "Workflows", runs: "Runs", inbox: "Inbox" };
 /** Footer for a confirmation that names the chosen action, so `n/ESC` never reads as the action itself. */
-export function confirmControls(yes: string, no = "Go back"): string { return `y: Yes, ${yes} · n/ESC: ${no}`; }
+export function confirmControls(yes: string, no = "Go back"): string { return joinHints([keyHint("y", `Yes, ${yes}`), keyHint(["n", "escape"], no)]); }
 const RUN_REFRESH_MS = 1000;
 const BADGE_POLL_MS = 5000;
 const RESUMABLE = new Set(["interrupted", "waiting_approval", "queued", "pending"]);
@@ -73,6 +74,14 @@ interface InputStage { kind: "inputs"; definition: WorkflowDefinition; values: R
 interface ConsentStage { kind: "consent"; prepared: PreparedLaunch }
 type Stage = InputStage | ConsentStage;
 
+const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+function dropLastGrapheme(text: string): string {
+  const segments = [...graphemeSegmenter.segment(text)];
+  if (segments.length === 0) return "";
+  return text.slice(0, segments[segments.length - 1]!.index);
+}
+
 function InputForm({ stage, onChange, onSubmit, onCancel }: {
   stage: InputStage;
   onChange(stage: InputStage): void;
@@ -88,7 +97,7 @@ function InputForm({ stage, onChange, onSubmit, onCancel }: {
     if (key.return) { onSubmit(stage); return; }
     if (key.tab || key.downArrow) { onChange({ ...stage, field: (stage.field + 1) % fields.length }); return; }
     if (key.upArrow) { onChange({ ...stage, field: (stage.field + fields.length - 1) % fields.length }); return; }
-    if ((key.backspace || key.delete) && field) onChange({ ...stage, error: undefined, values: { ...stage.values, [field.name]: (stage.values[field.name] ?? "").slice(0, -1) } });
+    if ((key.backspace || key.delete) && field) onChange({ ...stage, error: undefined, values: { ...stage.values, [field.name]: dropLastGrapheme(stage.values[field.name] ?? "") } });
     else if (input && !key.ctrl && !key.meta) append(input);
   });
   return <Box flexDirection="column">
@@ -98,7 +107,7 @@ function InputForm({ stage, onChange, onSubmit, onCancel }: {
       <Text dimColor>    {f.hint}</Text>
     </Box>)}
     {stage.error && <Text color="yellow">{stage.error}</Text>}
-    <Text dimColor>Tab/↑↓: Field | ENTER: Continue to consent | ESC: Cancel</Text>
+    <Text dimColor>{joinHints([keyHint(["tab", "up", "down"], "Field"), keyHint("enter", "Continue to consent"), keyHint("escape", "Cancel")])}</Text>
   </Box>;
 }
 
@@ -114,6 +123,8 @@ export function WorkflowsTUI({ onExit, config, deps: provided, initialTab = "wor
   const pendingRef = useRef<PendingConfirmation | null>(null);
   pendingRef.current = pending;
   const mounted = useRef(true);
+  // Changes whenever an input form opens or is cancelled, so a check started from an older form drops its result.
+  const inputForm = useRef(0);
   const { stdout } = useStdout();
 
   const workflows = useMemo(() => createWorkflowsAdapter(deps), [deps]);
@@ -180,6 +191,7 @@ export function WorkflowsTUI({ onExit, config, deps: provided, initialTab = "wor
   const beginRun = async (definition: WorkflowDefinition, inputs?: Record<string, unknown>): Promise<void> => {
     setNotice("");
     if (inputs === undefined && inputFields(definition).length > 0) {
+      inputForm.current++;
       setStage({ kind: "inputs", definition, values: {}, field: 0 });
       return;
     }
@@ -188,15 +200,23 @@ export function WorkflowsTUI({ onExit, config, deps: provided, initialTab = "wor
   };
 
   const submitInputs = (current: InputStage) => {
+    const form = inputForm.current;
+    const isCurrent = () => mounted.current && form === inputForm.current;
     void (async () => {
       try {
         const inputs = parseInputValues(current.definition, current.values);
         const prepared = await prepareWorkflowLaunch(deps, current.definition, inputs, consentEnvNames());
-        if (mounted.current) setStage({ kind: "consent", prepared });
+        if (isCurrent()) setStage({ kind: "consent", prepared });
       } catch (error) {
-        if (mounted.current) setStage({ ...current, error: error instanceof Error ? error.message : String(error) });
+        if (isCurrent()) setStage({ ...current, error: error instanceof Error ? error.message : String(error) });
       }
     })();
+  };
+
+  const cancelInputs = () => {
+    inputForm.current++;
+    setStage(null);
+    setNotice("Run cancelled.");
   };
 
   const onConsent = (prepared: PreparedLaunch, envNames: string[] | undefined) => {
@@ -237,7 +257,7 @@ export function WorkflowsTUI({ onExit, config, deps: provided, initialTab = "wor
     const decisionOf = (item: ResourceItem) => item.values?.decisionId;
     actions.push(
       { key: "x", label: "Cancel", inDetail: true, when: (item) => item.stoppable === true, run: async (item: Target) => item ? cancelWithConfirm(item.id) : undefined },
-      { key: "a", label: "Approve", hint: "a/D: Approve/Deny", inDetail: true, when: (item) => Boolean(decisionOf(item)), run: async (item: Target) => item ? decideWithConfirm(item.id, decisionOf(item)!, true) : undefined },
+      { key: "a", label: "Approve", hint: keyHint(["a", "D"], "Approve/Deny"), inDetail: true, when: (item) => Boolean(decisionOf(item)), run: async (item: Target) => item ? decideWithConfirm(item.id, decisionOf(item)!, true) : undefined },
       { key: "D", label: "Deny", hint: "", inDetail: true, when: (item) => Boolean(decisionOf(item)), run: async (item: Target) => item ? decideWithConfirm(item.id, decisionOf(item)!, false) : undefined },
       { key: "l", label: "Logs", run: async (item: Target) => item ? { detail: await formatRunLogs(deps.store, deps.registry, item.id) } : undefined },
       { key: "R", label: "Re-run", run: async (item: Target) => {
@@ -249,11 +269,11 @@ export function WorkflowsTUI({ onExit, config, deps: provided, initialTab = "wor
     );
   }
   if (tab === "inbox") actions.push(
-    { key: "a", label: "Approve", hint: "a/D: Approve/Deny", inDetail: true, run: async (item: Target) => item ? decideWithConfirm(item.values!.runId!, item.values!.decisionId!, true) : undefined },
+    { key: "a", label: "Approve", hint: keyHint(["a", "D"], "Approve/Deny"), inDetail: true, run: async (item: Target) => item ? decideWithConfirm(item.values!.runId!, item.values!.decisionId!, true) : undefined },
     { key: "D", label: "Deny", hint: "", inDetail: true, run: async (item: Target) => item ? decideWithConfirm(item.values!.runId!, item.values!.decisionId!, false) : undefined },
   );
 
-  if (stage?.kind === "inputs") return <InputForm stage={stage} onChange={setStage} onSubmit={submitInputs} onCancel={() => { setStage(null); setNotice("Run cancelled."); }} />;
+  if (stage?.kind === "inputs") return <InputForm stage={stage} onChange={setStage} onSubmit={submitInputs} onCancel={cancelInputs} />;
   if (stage?.kind === "consent") return <WorkflowConsent request={stage.prepared.request} onDecide={(envNames) => onConsent(stage.prepared, envNames)} />;
 
   const extraRows = 1 + (notice ? 1 : 0) + (copyNotice ? 1 : 0);

@@ -35,7 +35,10 @@ describe("iterations budget behavior", () => {
     const conversation = new ConversationState();
     conversation.addUserMessage("inspect");
     for (const remaining of [1, 0]) {
-      expect((await run(provider, budget, undefined, conversation)).at(-1)).toEqual({ type: "turn_complete" });
+      // The second run starts with one shared step left, so its first step is its last:
+      // it stopped at the limit and reports it.
+      expect((await run(provider, budget, undefined, conversation)).at(-1))
+        .toEqual(remaining === 0 ? { type: "turn_complete", stepLimit: 2 } : { type: "turn_complete" });
       expect(budget.remaining).toBe(remaining);
       expect(provider.stream).toHaveBeenCalledTimes(2 - remaining);
       conversation.addInternalUserMessage("continue");
@@ -45,6 +48,26 @@ describe("iterations budget behavior", () => {
       expect(provider.stream).toHaveBeenCalledTimes(2);
       expect(budget.remaining).toBe(0);
     }
+  });
+
+  it("marks a last-step summary after a tool call without adding a model message", async () => {
+    let requests = 0;
+    const provider = makeProvider(() => requests++ === 0 ? [
+      { type: "tool_call_start", toolCallId: "first", toolName: "noop" },
+      { type: "tool_call_delta", toolCallId: "first", argsJson: "{}" },
+    ] : [{ type: "text_delta", text: "Summary" }]);
+    const registry = new ToolRegistry();
+    registry.register({
+      schema: { name: "noop", description: "No-op", inputSchema: { type: "object", properties: {} } },
+      execute: async () => ({ output: "ok", isError: false }),
+    });
+    const conversation = new ConversationState();
+
+    const events = await run(provider, { remaining: 2, total: 2 }, registry, conversation);
+
+    expect(events.at(-1)).toEqual({ type: "turn_complete", stepLimit: 2 });
+    expect(provider.stream).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(conversation.getMessages())).not.toContain("Stopped at the");
   });
 
   it.each(["subagent", "skill"] as const)("shares exact parent consumption through actual %s tool delegation", async (kind) => {

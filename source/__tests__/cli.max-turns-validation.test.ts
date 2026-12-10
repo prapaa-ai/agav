@@ -8,7 +8,7 @@ vi.mock("../config/config.js", async (importOriginal) => ({
   loadConfig: vi.fn(),
 
 }));
-vi.mock("../config/keybindings.js", () => ({ loadKeybindings: vi.fn(async () => ({})) }));
+vi.mock("../config/keybindings.js", () => ({ setKeyHintCapabilities: () => {}, loadKeybindings: vi.fn(async () => ({})) }));
 vi.mock("../config/theme.js", () => ({ loadTheme: vi.fn() }));
 vi.mock("../config/history.js", () => ({ listSessions: vi.fn(async () => []) }));
 vi.mock("../providers/registry.js", () => ({ createProvider: vi.fn() }));

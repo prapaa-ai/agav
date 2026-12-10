@@ -16,6 +16,7 @@ export const memoryCommand: SlashCommand = {
   name: "memory",
   description: "Manage persistent memories",
   argumentHint: "[list|add|search|show|delete|rename|clear|path]",
+  argumentChoices: ["list", "add", "search", "show", "delete", "rename", "clear", "path"],
   usage: "Usage: /memory <action>\n\n  /memory              Open manager (list in headless mode)\n  /memory list [--type user|feedback|project|reference]  Print saved memories\n  /memory add <text>   Save a new memory\n  /memory search <q>   Find memories by name, description or content\n  /memory show <name>  Read one memory by its exact stored name (see /memory list)\n  /memory delete <name> Delete memory by name\n  /memory rename <old-name> <new-name>  Rename a memory (keeps type, description and content)\n  /memory clear        Delete all memories\n  /memory path         Show the memory storage path\n\nMemories persist across sessions and are injected into the system prompt.",
   async execute(args: string, context): Promise<CommandResult> {
     if (!args.trim()) {

@@ -152,6 +152,8 @@ agav mcp auth my-remote-server
 
 Standalone CLI sign-in does not require an LLM provider. Restart Agav after using `agav mcp auth <name>`. In an existing Agav session, `/mcp auth <name>` reconnects immediately; success feedback names the connected server and reports how many still require authentication. The startup warning updates as servers connect and disappears when none remain. Failed, denied, or canceled sign-in never reports success. If OAuth succeeds but MCP discovery fails, the error distinguishes those outcomes.
 
+`/mcp` lists every server in your configuration with its state: connected (with its tool count), needs sign-in, still starting, not started (startup has not reached it yet, or it was stopped while starting), or failed to start, with the startup error shortened to one line. It reads what startup already found out and does not reconnect. Neither `/mcp` nor the startup warning shows a header, environment or URL credential value from your configuration, or a credential passed in `args` (a URL's user name, password or query values, or the value of an argument named like a token, key, secret or password).
+
 Startup never launches a new browser login, whether interactive or not; it reuses cached credentials, refreshes tokens when possible, or reports the command needed to sign in. The sign-in timeout defaults to five minutes, separate from normal MCP request timeouts. Ctrl+C cancels standalone CLI sign-in; the normal interrupt/cancel shortcut cancels in-session sign-in. Duplicate sign-in requests for the same server are rejected while one is pending.
 
 OAuth tokens and registered client credentials are encrypted using Agav's existing local encryption utility and stored in private, atomically replaced files under `~/.agav/mcp-auth/`, not in project configuration. This is local encryption, not an operating-system keychain. Cache entries are isolated by server name, URL, authentication settings, and configured headers. Treat this directory as sensitive. Expired tokens are refreshed automatically; revoked credentials may require sign-in again.
@@ -165,6 +167,8 @@ agav mcp logout my-remote-server
 Restart running Agav sessions after standalone CLI logout. In an existing session, run `/mcp logout <name>` instead: it immediately disconnects that server, removes its tools/resources/prompt commands, cancels any pending sign-in, and deletes its cached OAuth credentials without restarting. Other servers stay connected. Run `/mcp auth <name>` to sign in again.
 
 Logout removes local credentials; it does not revoke grants at the provider. Servers with an explicit `Authorization` header or `oauth: false` cannot use in-session OAuth logout: remove their configured credentials instead. Stdio servers do not support OAuth logout.
+
+If a server failed at startup, crashed, or became available after Agav started (for example, a missing binary was installed or a local server was started), run `/mcp reconnect <name>`. `/mcp` lists servers that failed to start. It stops the server if it is running, starts it again from the configuration Agav started with, and reports how many tools it provides or the error. Restart Agav after editing `mcpServers`. Later turns use the updated tool list. Unknown names are rejected with the list of configured servers. If a turn is running, the command is queued and runs when the turn finishes. Reconnecting is not available while attached to a background session. Reconnecting never opens a browser: servers that need sign-in still require `/mcp auth <name>`.
 
 Optional remote-server configuration:
 
@@ -183,11 +187,15 @@ See [Figma's remote MCP setup](https://developers.figma.com/docs/figma-mcp-serve
 
 ## Exposed capabilities
 
-- **Tools** are registered in the main tool pool with their server name prefixed to the tool name and shown in the description. MCP tools are not in the built-in safe list, so they **require user confirmation** before each call unless you are in `auto-accept` mode or the tool is explicitly allowed via `--permission`.
+- **Tools** are registered in the main tool pool with their server name prefixed to the tool name and shown in the description. Agav follows the server's tool-list pages (up to 100), so tools on later pages are discovered too; if a later page fails, that server fails to start rather than exposing a partial catalog. MCP tools are not in the built-in safe list, so they **require user confirmation** before each call unless you are in `auto-accept` mode or the tool is explicitly allowed via `--permission`.
 - **Resources** are summarized in model context and read on demand through `mcp_read_resource`.
-- **Prompts** become slash commands. Agav requests the rendered prompt from the owning server and submits its messages to the conversation.
+- **Prompts** become slash commands. Agav requests the rendered prompt from the owning server and submits its messages to the conversation. Arguments are whitespace-separated values, assigned in the order the server declares them. The command's argument hint shows required arguments as `<name>` and optional ones as `[name]`; if a required argument is missing, Agav prints `Missing required argument: <name>` with the usage and does not call the server.
 
-If one server fails to start, Agav continues without it. Run `/mcp` to see connected servers or servers requiring sign-in, or `/debug` for discovered resource and prompt counts. Completed MCP tool results in the interactive UI identify the server.
+If one server fails to start, Agav continues without it. Run `/mcp` to see every configured server and its state, or `/debug` for discovered resource and prompt counts. Completed MCP tool results in the interactive UI identify the server.
+
+To see which servers are configured without connecting to any of them, run `agav mcp list`. It prints each server name in name order with `local` or `remote`, or `No MCP servers configured.`, and never starts a subprocess, opens a connection or begins OAuth. It does not print URLs, commands, environment values or headers.
+
+For scripts, `agav mcp list --json` prints the same servers in the same order as one JSON array of `{"name": ..., "kind": "local" | "remote"}` objects, or `[]` when none are configured.
 
 ## Live refresh
 
