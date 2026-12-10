@@ -16,7 +16,7 @@ import { sessionConfigOverrideEnvironment } from "./config-overrides.js";
 export function sessionWorkerEnvironmentNames(): string[] {
   return ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS",
     "OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_ORG_ID", "OPENAI_PROJECT_ID", "OPENROUTER_API_KEY",
-    "NVIDIA_API_KEY", "DEEPSEEK_API_KEY", "GEMINI_API_KEY", "OLLAMA_API_KEY", "OLLAMA_ENDPOINT", "OLLAMA_HOST", "OLLAMA_PORT",
+    "NVIDIA_API_KEY", "DEEPSEEK_API_KEY", "ATLASCLOUD_API_KEY", "GEMINI_API_KEY", "OLLAMA_API_KEY", "OLLAMA_ENDPOINT", "OLLAMA_HOST", "OLLAMA_PORT",
     "VERTEX_AI_CREDENTIALS_PATH", "VERTEX_AI_LOCATION", "GOOGLE_APPLICATION_CREDENTIALS",
     "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy",
     "NODE_USE_ENV_PROXY", "NODE_EXTRA_CA_CERTS", "NODE_USE_SYSTEM_CA", "SSL_CERT_FILE", "SSL_CERT_DIR",
@@ -38,7 +38,7 @@ export async function startInteractiveSessionWorker(config: AgavConfig, conversa
   const { loadConfig, getSessionConfigOverridePaths } = await import("../config/config.js");
   const persisted = await loadConfig();
   const credentialKey = { anthropic: "anthropicApiKey", openai: "openaiApiKey", openrouter: "openrouterApiKey",
-    nvidia: "nvidiaApiKey", deepseek: "deepseekApiKey", gemini: "geminiApiKey", ollama: "ollamaApiKey",
+    nvidia: "nvidiaApiKey", deepseek: "deepseekApiKey", atlascloud: "atlascloudApiKey", gemini: "geminiApiKey", ollama: "ollamaApiKey",
     "vertex-ai": "vertexAICredentialsPath" }[config.provider] as keyof AgavConfig;
   // Registered -c keys are transferred privately using their effective values,
   // including a higher-precedence dedicated flag. Other transient keys still fail closed.

@@ -146,6 +146,7 @@ export function hasProviderConfiguration(config: AgavConfig, provider: ProviderN
     case "openrouter": return Boolean(config.openrouterApiKey);
     case "nvidia": return Boolean(config.nvidiaApiKey);
     case "deepseek": return Boolean(config.deepseekApiKey);
+    case "atlascloud": return Boolean(config.atlascloudApiKey);
     case "gemini": return Boolean(config.geminiApiKey);
     case "vertex-ai": return Boolean(config.vertexAICredentialsPath);
     case "ollama": return true;
@@ -191,6 +192,7 @@ export function providerSetupHints(): string {
     `    ${setEnvHint(PROVIDER_KEY_SETTINGS["openrouter"].envVar, "sk-or-v1-...")}`,
     `    ${setEnvHint(PROVIDER_KEY_SETTINGS["nvidia"].envVar, "nvapi-...")}`,
     `    ${setEnvHint(PROVIDER_KEY_SETTINGS["deepseek"].envVar, "sk-...")}`,
+    `    ${setEnvHint(PROVIDER_KEY_SETTINGS["atlascloud"].envVar, "...")}`,
     `    ${setEnvHint(PROVIDER_KEY_SETTINGS["gemini"].envVar, "...")}`,
     `    ${setEnvHint(PROVIDER_KEY_SETTINGS["vertex-ai"].envVar, examplePath("path", "to", "service-account.json"))}`,
     "  Or start Ollama: agav --provider ollama",
@@ -241,6 +243,7 @@ const PROVIDER_KEY_SETTINGS: Record<ProviderName, { envVar: string; configKey: k
   openrouter: { envVar: "OPENROUTER_API_KEY", configKey: "openrouterApiKey" },
   nvidia: { envVar: "NVIDIA_API_KEY", configKey: "nvidiaApiKey" },
   deepseek: { envVar: "DEEPSEEK_API_KEY", configKey: "deepseekApiKey" },
+  atlascloud: { envVar: "ATLASCLOUD_API_KEY", configKey: "atlascloudApiKey" },
   gemini: { envVar: "GEMINI_API_KEY", configKey: "geminiApiKey" },
   "vertex-ai": { envVar: "VERTEX_AI_CREDENTIALS_PATH", configKey: "vertexAICredentialsPath" },
   ollama: { envVar: "OLLAMA_API_KEY", configKey: "ollamaApiKey" },
@@ -297,6 +300,9 @@ export function providerConfigurationError(config: AgavConfig): string | null {
     case "deepseek":
       return config.deepseekApiKey ? null
         : `DeepSeek API key not found. Run ${setEnvHint(PROVIDER_KEY_SETTINGS["deepseek"].envVar, "sk-...")} or add it to ${agavHomePath("config.json")}`;
+    case "atlascloud":
+      return config.atlascloudApiKey ? null
+        : `Atlas Cloud API key not found. Run ${setEnvHint(PROVIDER_KEY_SETTINGS["atlascloud"].envVar, "...")} or add it to ${agavHomePath("config.json")}`;
     case "gemini":
       return config.geminiApiKey ? null
         : `Gemini API key not found. Run ${setEnvHint(PROVIDER_KEY_SETTINGS["gemini"].envVar, "...")} or add it to ${agavHomePath("config.json")}`;

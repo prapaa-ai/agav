@@ -41,13 +41,14 @@ export interface AgavHooks {
 }
 
 export interface AgavConfig {
-  provider: "anthropic" | "openai" | "openrouter" | "nvidia" | "deepseek" | "ollama" | "gemini" | "vertex-ai";
+  provider: "anthropic" | "openai" | "openrouter" | "nvidia" | "deepseek" | "atlascloud" | "ollama" | "gemini" | "vertex-ai";
   model: string;
   anthropicApiKey?: string;
   openaiApiKey?: string;
   openrouterApiKey?: string;
   nvidiaApiKey?: string;
   deepseekApiKey?: string;
+  atlascloudApiKey?: string;
   openaiApi?: "chat" | "responses";
   // Override the OpenAI provider's base URL to target an OpenAI-compatible
   // endpoint (self-hosted gateway, private deployment, or any vendor that
@@ -181,7 +182,7 @@ export function expandHome(path: string): string {
 export const PROJECT_CONFIG_TEMPLATE = {
   provider: {
     description: "LLM provider used for new sessions.",
-    enum: ["openai", "openrouter", "nvidia", "deepseek", "ollama", "anthropic", "gemini", "vertex-ai"],
+    enum: ["openai", "openrouter", "nvidia", "deepseek", "atlascloud", "ollama", "anthropic", "gemini", "vertex-ai"],
     type: "string",
     eg: "openai",
   },
@@ -298,6 +299,11 @@ export const PROJECT_CONFIG_TEMPLATE = {
     description: "DeepSeek API key. Prefer the DEEPSEEK_API_KEY environment variable for secrets.",
     type: "string",
     eg: "set-via-DEEPSEEK_API_KEY",
+  },
+  atlascloudApiKey: {
+    description: "Atlas Cloud API key. Prefer the ATLASCLOUD_API_KEY environment variable for secrets.",
+    type: "string",
+    eg: "set-via-ATLASCLOUD_API_KEY",
   },
   openaiBaseURL: {
     description: "Override the OpenAI base URL to target an OpenAI-compatible endpoint. Prefer the OPENAI_BASE_URL environment variable.",
@@ -462,6 +468,7 @@ const PROJECT_CONFIG_DENY = new Set<string>([
   "openrouterApiKey",
   "nvidiaApiKey",
   "deepseekApiKey",
+  "atlascloudApiKey",
   "geminiApiKey",
   "permissionMode",
   // A repository must not be able to disable sandbox enforcement, re-enable
@@ -711,6 +718,10 @@ export async function loadConfig({ writeTemplate = true } = {}): Promise<AgavCon
     process.env["DEEPSEEK_API_KEY"],
     projectConfig.deepseekApiKey, globalConfig.deepseekApiKey, DEFAULT_CONFIG.deepseekApiKey,
   );
+  merged.atlascloudApiKey = resolveApiKey(
+    process.env["ATLASCLOUD_API_KEY"],
+    projectConfig.atlascloudApiKey, globalConfig.atlascloudApiKey, DEFAULT_CONFIG.atlascloudApiKey,
+  );
   merged.geminiApiKey = resolveApiKey(
     process.env["GEMINI_API_KEY"],
     projectConfig.geminiApiKey, globalConfig.geminiApiKey, DEFAULT_CONFIG.geminiApiKey,
@@ -815,7 +826,7 @@ async function readStoredConfig(): Promise<Record<string, unknown>> {
 /** Persist config with API keys encrypted in-file, never in an OS store. */
 export async function saveConfig(config: AgavConfig): Promise<void> {
   await withConfigLock(async () => {
-    const { anthropicApiKey, openaiApiKey, openrouterApiKey, nvidiaApiKey, deepseekApiKey, geminiApiKey, ollamaApiKey, ...safe } = config;
+    const { anthropicApiKey, openaiApiKey, openrouterApiKey, nvidiaApiKey, deepseekApiKey, atlascloudApiKey, geminiApiKey, ollamaApiKey, ...safe } = config;
     const out: Record<string, unknown> = { ...safe };
 
     // Session `-c` values must never reach disk: restore each overridden path's
@@ -851,6 +862,7 @@ export async function saveConfig(config: AgavConfig): Promise<void> {
     if (openrouterApiKey && !overridden.has("openrouterApiKey")) out.openrouterApiKey = encrypt(openrouterApiKey);
     if (nvidiaApiKey && !overridden.has("nvidiaApiKey")) out.nvidiaApiKey = encrypt(nvidiaApiKey);
     if (deepseekApiKey && !overridden.has("deepseekApiKey")) out.deepseekApiKey = encrypt(deepseekApiKey);
+    if (atlascloudApiKey && !overridden.has("atlascloudApiKey")) out.atlascloudApiKey = encrypt(atlascloudApiKey);
     if (geminiApiKey && !overridden.has("geminiApiKey")) out.geminiApiKey = encrypt(geminiApiKey);
     if (ollamaApiKey && !overridden.has("ollamaApiKey")) out.ollamaApiKey = encrypt(ollamaApiKey);
     await writeConfigAtomic(out);

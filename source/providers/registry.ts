@@ -5,6 +5,7 @@ import { OpenAIProvider } from "./openai.js";
 import { OpenRouterProvider } from "./openrouter.js";
 import { NvidiaProvider } from "./nvidia.js";
 import { DeepSeekProvider } from "./deepseek.js";
+import { AtlasCloudProvider } from "./atlascloud.js";
 import { OllamaProvider } from "./ollama.js";
 import { GeminiProvider } from "./gemini.js";
 import { VertexAIProvider } from "./vertex-ai.js";
@@ -60,6 +61,11 @@ export function createProvider(config: AgavConfig): LLMProvider {
     case "deepseek": {
       const key = required(config.deepseekApiKey, "DeepSeek API key");
       provider = new DeepSeekProvider(key);
+      break;
+    }
+    case "atlascloud": {
+      const key = required(config.atlascloudApiKey, "Atlas Cloud API key");
+      provider = new AtlasCloudProvider(key);
       break;
     }
     case "ollama": {

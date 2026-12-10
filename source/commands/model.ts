@@ -5,6 +5,7 @@ import type { SlashCommand, CommandResult, CommandContext } from "./types.js"
 import { type AgavConfig } from "../config/config.js";
 import { providerSetupHints, orgPolicyError } from "../config/startup.js";
 import { fetchVertexAIModels } from "../providers/vertex-ai.js";
+import { ATLASCLOUD_BASE_URL, atlasCloudContextWindow, type AtlasCloudModel } from "../providers/atlascloud.js";
 import { contextWindowSwitchWarning } from "./context-usage.js";
 import { parseMouseEvent, type ParsedMouse } from "../ink/parse-mouse.js";
 import { extendSelection, getSelectedText, type SelectionRange } from "../ink/selection.js";
@@ -174,6 +175,22 @@ async function fetchDeepSeekModels(apiKey: string): Promise<FetchedModel[]> {
   }
 }
 
+async function fetchAtlasCloudModels(apiKey: string): Promise<FetchedModel[]> {
+  try {
+    const res = await fetch(`${ATLASCLOUD_BASE_URL}/models`, {
+      headers: { Authorization: `Bearer ${apiKey}` },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as { data?: AtlasCloudModel[] };
+    return (data.data ?? [])
+      .map((m) => ({ id: m.id, provider: "atlascloud", contextWindow: atlasCloudContextWindow(m) }))
+      .sort((a, b) => a.id.localeCompare(b.id));
+  } catch {
+    return [];
+  }
+}
+
 async function fetchOllamaModels(baseUrl: string): Promise<FetchedModel[]> {
   try {
     const res = await fetch(`${baseUrl}/api/tags`, {
@@ -272,6 +289,7 @@ export async function fetchAvailableModels(config: AgavConfig): Promise<FetchAll
   if (config.openrouterApiKey) fetches.push(fetchOpenRouterModels(config.openrouterApiKey));
   if (config.nvidiaApiKey) fetches.push(fetchNvidiaModels(config.nvidiaApiKey));
   if (config.deepseekApiKey) fetches.push(fetchDeepSeekModels(config.deepseekApiKey));
+  if (config.atlascloudApiKey) fetches.push(fetchAtlasCloudModels(config.atlascloudApiKey));
   if (config.geminiApiKey) fetches.push(fetchGeminiModels(config.geminiApiKey));
   if (config.vertexAICredentialsPath) {
     fetches.push(fetchVertexModels(config.vertexAICredentialsPath, config.vertexAILocation, warnings));
