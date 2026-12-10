@@ -21,6 +21,7 @@ import { DEFAULT_UNKNOWN_CONTEXT_WINDOW } from "./agent/loop.js";
 import { blanketApprovalForbidden } from "./agent/confirmation-queue.js";
 import ToolDetailPanel from "./components/tool-detail-panel.js";
 import PlanDetailPanel from "./components/plan-detail-panel.js";
+import type { Plan } from "./agent/planner.js";
 import SubagentDisplay from "./components/subagent-display.js";
 import { makeAgentProgressTracker } from "./agent/subagent-progress.js";
 import type { SubagentProgress } from "./agent/subagent-types.js";
@@ -1899,6 +1900,46 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     return [banner, ...messages];
   }, [banner, messages]);
 
+  const handleCopyCode = useCallback((text: string) => {
+    if (stdout) writeClipboard(stdout, text);
+  }, [stdout]);
+
+  const planDetailKey = formatKeybinding(keybindings, "togglePlanDetail");
+  const renderPlan = useCallback((plan: Plan) => (
+    <Box flexDirection="column" marginBottom={1} marginLeft={2}>
+      <Text bold dimColor>Plan: {terminalRelativePaths(plan.goal)}</Text>
+      {plan.steps.map((step) => {
+        const icon = step.status === "done" ? "\x1b[32m✓\x1b[0m"
+          : step.status === "in_progress" ? "\x1b[36m◉\x1b[0m"
+            : step.status === "failed" ? "\x1b[31m✗\x1b[0m"
+              : "○";
+        const textColor = step.status === "done" ? "green"
+          : step.status === "in_progress" ? "cyan"
+            : step.status === "failed" ? "red"
+              : undefined;
+        return (
+          <Text key={step.id} dimColor={step.status === "done"} color={textColor as any}>
+            {`  ${icon} Step ${step.id}: ${terminalRelativePaths(step.title)}`}
+          </Text>
+        );
+      })}
+      {(() => {
+        const done = plan.steps.filter((s) => s.status === "done").length;
+        const total = plan.steps.length;
+        const progress = done === total
+          ? <Text color="green">{`  ✓ All ${total} steps complete`}</Text>
+          : <Text dimColor>{`  ${done}/${total} complete`}</Text>;
+        if (showPlanDetail || !planDetailKey) return progress;
+        return (
+          <>
+            {progress}
+            <Text dimColor italic>{`  ${planDetailKey} full plan`}</Text>
+          </>
+        );
+      })()}
+    </Box>
+  ), [planDetailKey, showPlanDetail]);
+
   // Explicit new user turns follow the tail; asynchronous replies and notices
   // should not pull the reader away from older messages.
   const userMessageCount = useMemo(() => messages.filter(message => message.role === "user").length, [messages]);
@@ -2016,41 +2057,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
         put instead of drifting.
       */}
       <ScrollBox height={documentHeight} stickToBottom={false} controls={docControls}>
-        <MessageList messages={allMessages} toolDetailKey={formatKeybinding(keybindings, "toggleToolDetail")} columns={termCols} onOpenRef={handleOpenRef} onCopyCode={(text) => { if (stdout) writeClipboard(stdout, text); }} renderPlan={(plan) => (
-          <Box flexDirection="column" marginBottom={1} marginLeft={2}>
-            <Text bold dimColor>Plan: {terminalRelativePaths(plan.goal)}</Text>
-            {plan.steps.map((step) => {
-              const icon = step.status === "done" ? "\x1b[32m✓\x1b[0m"
-                : step.status === "in_progress" ? "\x1b[36m◉\x1b[0m"
-                  : step.status === "failed" ? "\x1b[31m✗\x1b[0m"
-                    : "○";
-              const textColor = step.status === "done" ? "green"
-                : step.status === "in_progress" ? "cyan"
-                  : step.status === "failed" ? "red"
-                    : undefined;
-              return (
-                <Text key={step.id} dimColor={step.status === "done"} color={textColor as any}>
-                  {`  ${icon} Step ${step.id}: ${terminalRelativePaths(step.title)}`}
-                </Text>
-              );
-            })}
-            {(() => {
-              const done = plan.steps.filter((s) => s.status === "done").length;
-              const total = plan.steps.length;
-              const progress = done === total
-                ? <Text color="green">{`  ✓ All ${total} steps complete`}</Text>
-                : <Text dimColor>{`  ${done}/${total} complete`}</Text>;
-              const planDetailKey = formatKeybinding(keybindings, "togglePlanDetail");
-              if (showPlanDetail || !planDetailKey) return progress;
-              return (
-                <>
-                  {progress}
-                  <Text dimColor italic>{`  ${planDetailKey} full plan`}</Text>
-                </>
-              );
-            })()}
-          </Box>
-        )} />
+        <MessageList messages={allMessages} toolDetailKey={formatKeybinding(keybindings, "toggleToolDetail")} columns={termCols} onOpenRef={handleOpenRef} onCopyCode={handleCopyCode} renderPlan={renderPlan} />
 
         {systemMessages.length > 0 && (
           <Box marginBottom={1} flexDirection="column">

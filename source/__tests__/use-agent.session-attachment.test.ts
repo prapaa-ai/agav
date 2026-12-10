@@ -39,6 +39,7 @@ import render from "../ink/render.js";
 import { SessionRuntimeStore } from "../sessions/store.js";
 import { SessionApprovalBroker, decideSessionApproval, listPendingApprovals } from "../sessions/approvals.js";
 import { loadResumableSession } from "../sessions/history.js";
+import { __setSharedCoordinatorForTests } from "../background-jobs-integration.js";
 import * as targeting from "../agents/targeting.js";
 
 const config: AgavConfig = { provider: "anthropic", model: "mock", effort: "low", maxTokens: 1000,
@@ -429,5 +430,30 @@ describe("useAgent durable session attachment", () => {
     await until(worker.first.settled);
     expect(await worker.first.promise).toBe("yes");
     expect(ui.stream).not.toHaveBeenCalled();
+  });
+
+  it("cancel reconciles an orphaned starting session with no worker job so the UI unblocks", async () => {
+    const stuck = await store.create({
+      cwd: root, provider: "anthropic", model: "mock", permissionMode: "ask", sandboxRequired: false,
+      messages: [{ role: "user", content: [{ type: "text", text: "stuck prompt" }] }],
+    });
+    await store.update(stuck.id, stuck.generation, current => { current.admissionPending = true; });
+    const session = await loadResumableSession(stuck.id);
+    expect(session?.runtime?.status).toBe("starting");
+
+    const findByRequestId = vi.fn(async () => undefined);
+    __setSharedCoordinatorForTests({ findByRequestId } as never);
+    try {
+      const ui = await mount(session!);
+      await ui.until(() => ui.agent().isLoading && ui.agent().messages.some(message => message.content === "stuck prompt"));
+      await ui.agent().cancel();
+      await ui.until(() => !ui.agent().isLoading);
+      const updated = await store.read(stuck.id);
+      expect(updated?.status).toBe("interrupted");
+      expect(updated?.admissionPending).toBeUndefined();
+      expect(findByRequestId).toHaveBeenCalledOnce();
+    } finally {
+      __setSharedCoordinatorForTests(null);
+    }
   });
 });
