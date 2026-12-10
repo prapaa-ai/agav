@@ -3,6 +3,7 @@ import stringWidth from "string-width";
 import { writeClipboard } from "../ink/termio/clipboard.js";
 import type { SessionRecord } from "../config/history.js";
 import { deleteSession, renameSession } from "../config/history.js";
+import { sessionPreview, wrapCells } from "./session-preview.js";
 
 export interface PickSessionOptions {
   /**
@@ -167,7 +168,19 @@ export async function pickSession(
   // the 2-line footer, and one pad line.
   function currentCapacity(headerLines = headerLineCount()): number {
     const rows = process.stdout.rows || 21;
-    return Math.max(1, rows - headerLines - 3);
+    return Math.max(1, rows - headerLines - 3 - previewRowCount(headerLines));
+  }
+
+  // Rows reserved under the list for the highlighted session's preview: up to two
+  // lines each for its last prompt and last reply.
+  // Reserved only when the list would still keep MIN_LIST_ROWS rows without it.
+  // Like the capacity, this depends only on the terminal size, never on the
+  // selected session, so the frame height stays stable while the selection moves.
+  const PREVIEW_ROWS = 4;
+  const MIN_LIST_ROWS = 5;
+  function previewRowCount(headerLines = headerLineCount()): number {
+    const rows = process.stdout.rows || 21;
+    return rows - headerLines - 3 - PREVIEW_ROWS >= MIN_LIST_ROWS ? PREVIEW_ROWS : 0;
   }
 
   // Number of session rows actually DRAWN this frame: never more than match the
@@ -283,6 +296,27 @@ export async function pickSession(
       }
     }
     return out;
+  }
+
+  // Preview of the highlighted session, drawn under the list: its last prompt and
+  // the start of its last reply, each cut to two lines. Always `rows` lines long.
+  function previewLines(cols: number, rows: number): string[] {
+    const out: string[] = [];
+    const session = items[selected];
+    if (session) {
+      const { prompt, reply } = sessionPreview(session.messages);
+      const entries: [string, string | undefined][] = [["You:  ", prompt], ["Agav: ", reply]];
+      for (const [label, text] of entries) {
+        const budget = Math.max(1, cols - 1 - 2 - label.length);
+        const wrapped = text ? wrapCells(text, budget, 2) : [];
+        for (let i = 0; i < 2; i++) {
+          const body = wrapped[i] ?? (i === 0 ? "\x1b[2m(none)\x1b[0m" : "");
+          out.push(`  \x1b[2m${i === 0 ? label : " ".repeat(label.length)}\x1b[0m${body}`);
+        }
+      }
+    }
+    while (out.length < rows) out.push("");
+    return out.slice(0, rows);
   }
 
   function render(keepWindow = false) {
@@ -533,7 +567,16 @@ export async function pickSession(
     // drawn this pass: a filtered-short list must still pad to the full height so
     // its shorter frame overwrites every row of the previous (taller) frame
     // instead of leaving stale sessions on screen below it.
-    const frameHeight = capacity + headerLines + 3; // header + rows + footer + pad
+    const previewRows = previewRowCount(headerLines);
+    // List region: header + rows + 2-line footer. The preview sits below it at a
+    // fixed offset, so mouse row mapping and the footer never move.
+    const listHeight = headerLines + capacity + 2;
+    if (previewRows > 0) {
+      clamped.length = Math.min(clamped.length, listHeight);
+      while (clamped.length < listHeight) clamped.push("");
+      clamped.push(...previewLines(cols, previewRows));
+    }
+    const frameHeight = capacity + headerLines + 3 + previewRows; // header + rows + footer + preview + pad
     const rows = process.stdout.rows ?? frameHeight;
     const fixedHeight = Math.min(frameHeight, rows);
     while (clamped.length < fixedHeight) clamped.push("");
