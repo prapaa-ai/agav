@@ -3,20 +3,29 @@ import type { SlashCommand, CommandResult, CommandContext } from "./types.js";
 import { isInternalUserMessage } from "../agent/internal-prompts.js";
 import { writeClipboard } from "../ink/termio/clipboard.js";
 
-/** Marked also emits indented and unclosed code tokens; only copy complete fences. */
-function completeFencedBlocks(text: string): string[] {
-  const blocks: string[] = [];
+/**
+ * Every code token marked emits, in document order. Marked also emits indented
+ * and unclosed code tokens; only a token with a closing fence is `complete`.
+ */
+export function codeBlocks(text: string): { text: string; complete: boolean }[] {
+  const blocks: { text: string; complete: boolean }[] = [];
   marked.walkTokens(marked.lexer(text), (token) => {
     if (token.type !== "code") return;
     const code = token as Tokens.Code;
     const lines = code.raw.replace(/(?:\r?\n)+$/, "").split("\n");
     const opening = /^ {0,3}(`{3,}|~{3,})/.exec(lines[0] ?? "")?.[1];
     const closing = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(lines.at(-1) ?? "")?.[1];
-    if (lines.length > 1 && opening && closing && closing[0] === opening[0] && closing.length >= opening.length) {
-      blocks.push(code.text);
-    }
+    blocks.push({
+      text: code.text,
+      complete: lines.length > 1 && !!opening && !!closing && closing[0] === opening[0] && closing.length >= opening.length,
+    });
   });
   return blocks;
+}
+
+/** Only copy complete fences. */
+export function completeFencedBlocks(text: string): string[] {
+  return codeBlocks(text).filter((block) => block.complete).map((block) => block.text);
 }
 
 /** Handles the /copy command. */
