@@ -1,16 +1,28 @@
 import type { CommandContext } from "./types.js";
 import { estimateTokens } from "../utils/tokens.js";
-import { buildSystemPrompt } from "../utils/system-prompt.js";
-import { getCachedSkills, buildSkillCatalog } from "../skills/loader.js";
+import * as systemPromptMod from "../utils/system-prompt.js";
+import * as skillsLoader from "../skills/loader.js";
 
 /**
  * A single estimated breakdown of what currently occupies the context window.
  *
  * This is deliberately the one place the occupancy math lives: `/context` renders
- * the full table from it and `/status` reports the `used`/`max` summary, so the
- * two commands can never drift (the bug in #563 was `/status` counting only
- * `conversation.tokenCount`).
+ * the full table from it, `/status` reports the `used`/`max` summary, and the
+ * composer uses it for pre-send attachment warnings, so they can never drift
+ * (the bug in #563 was `/status` counting only `conversation.tokenCount`).
  */
+export interface ContextOccupancyInput {
+  config: Pick<CommandContext["config"], "systemPrompt">;
+  conversation?: {
+    tokenCount?: number;
+    getSystemPrompt?: () => string | undefined;
+  };
+  toolRegistry?: {
+    list: () => ReturnType<CommandContext["toolRegistry"]["list"]>;
+    getSchemas: () => ReturnType<CommandContext["toolRegistry"]["getSchemas"]>;
+  };
+}
+
 export interface ContextOccupancy {
   /** Tokens for the system prompt (or effective per-turn prompt, which embeds skills). */
   systemTokens: number;
@@ -29,7 +41,7 @@ export interface ContextOccupancy {
   /** MCP tools in the registry (by server metadata, not a name prefix). */
   mcpTools: ReturnType<CommandContext["toolRegistry"]["list"]>;
   /** Cached skills. */
-  skills: ReturnType<typeof getCachedSkills>;
+  skills: ReturnType<typeof skillsLoader.getCachedSkills>;
   /**
    * The effective per-turn prompt captured by the running loop, if any. When
    * undefined the system/skill estimate is name-based and skills are counted
@@ -39,20 +51,25 @@ export interface ContextOccupancy {
 }
 
 /**
- * Compute the estimated context-window occupancy for the current session. Shared
- * by `/context` and `/status` so both report the same numbers.
+ * Synchronous occupancy calculation shared by `computeContextOccupancy` and
+ * interactive UI code (such as the composer's pre-send attachment warning).
+ * Pass `fallbackSystemPrompt` (typically cached from `buildSystemPrompt()`)
+ * when neither an effective per-turn prompt nor `config.systemPrompt` is set.
  */
-export async function computeContextOccupancy(context: CommandContext): Promise<ContextOccupancy> {
-  const effectivePrompt = context.conversation.getSystemPrompt();
-  const systemPrompt = effectivePrompt ?? context.config.systemPrompt ?? await buildSystemPrompt();
-  const systemTokens = estimateTokens(systemPrompt);
+export function computeContextOccupancySync(
+  context: ContextOccupancyInput,
+  fallbackSystemPrompt = "",
+): ContextOccupancy {
+  const effectivePrompt = context.conversation?.getSystemPrompt?.();
+  const systemPrompt = effectivePrompt ?? context.config.systemPrompt ?? fallbackSystemPrompt;
+  const systemTokens = systemPrompt ? estimateTokens(systemPrompt) : 0;
 
-  const allTools = context.toolRegistry.list();
+  const allTools = context.toolRegistry?.list() ?? [];
   const mcpTools = allTools.filter(t => t.mcpServerName !== undefined || t.schema.name === "mcp_read_resource");
   const mcpNames = new Set(mcpTools.map(t => t.schema.name));
   const builtinTools = allTools.filter(t => !mcpNames.has(t.schema.name));
 
-  const schemas = context.toolRegistry.getSchemas();
+  const schemas = context.toolRegistry?.getSchemas() ?? [];
   let builtinToolTokens = 0;
   let mcpToolTokens = 0;
   for (const s of schemas) {
@@ -64,12 +81,22 @@ export async function computeContextOccupancy(context: CommandContext): Promise<
     }
   }
 
-  const skills = getCachedSkills();
-  const skillCatalog = buildSkillCatalog(skills);
+  let skills: ReturnType<typeof skillsLoader.getCachedSkills> = [];
+  let skillCatalog = "";
+  try {
+    skills = skillsLoader.getCachedSkills();
+  } catch {
+    // Partial mocks in UI tests may omit getCachedSkills.
+  }
+  try {
+    skillCatalog = skillsLoader.buildSkillCatalog(skills);
+  } catch {
+    // Partial mocks in UI tests may omit buildSkillCatalog.
+  }
   // Stable context already embeds the skill catalog in an effective prompt.
   const skillTokens = effectivePrompt === undefined && skillCatalog ? estimateTokens(skillCatalog) : 0;
 
-  const messageTokens = context.conversation.tokenCount;
+  const messageTokens = typeof context.conversation?.tokenCount === "number" ? context.conversation.tokenCount : 0;
   const usedTokens = systemTokens + builtinToolTokens + mcpToolTokens + skillTokens + messageTokens;
 
   return {
@@ -84,6 +111,30 @@ export async function computeContextOccupancy(context: CommandContext): Promise<
     skills,
     effectivePrompt,
   };
+}
+
+/**
+ * Resolve the default system prompt for callers (like the composer pre-send
+ * warning) that need an initial occupancy estimate before the first turn.
+ */
+export async function loadFallbackSystemPrompt(): Promise<string> {
+  try {
+    return await systemPromptMod.buildSystemPrompt();
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Compute the estimated context-window occupancy for the current session. Shared
+ * by `/context` and `/status` so both report the same numbers.
+ */
+export async function computeContextOccupancy(context: CommandContext): Promise<ContextOccupancy> {
+  const effectivePrompt = context.conversation.getSystemPrompt();
+  const fallbackSystemPrompt = effectivePrompt === undefined && context.config.systemPrompt === undefined
+    ? await systemPromptMod.buildSystemPrompt()
+    : "";
+  return computeContextOccupancySync(context, fallbackSystemPrompt);
 }
 
 /**

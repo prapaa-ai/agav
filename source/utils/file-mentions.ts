@@ -22,6 +22,10 @@ const ESCAPED_AT = "\uE000";
 const MENTION_PATTERN = /(^|[\s([{])@(?:"([^"]+)"|([^\s)\]}>,;]+))/gm;
 const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff"]);
 const MAX_MENTION_CACHE_ENTRIES = 8;
+// `estimateTokens` counts words * 1.3 + non-word chars / 3, which reaches ~0.82
+// tokens/byte on dense content (e.g. single-char CSV or minified code). Using
+// 1 token/byte as an upper bound safely skips small files without missing dense ones.
+const MAX_TOKENS_PER_BYTE = 1;
 
 interface CachedMentionContext {
   mtimeMs: number;
@@ -29,26 +33,26 @@ interface CachedMentionContext {
   result: FileContextResult;
 }
 
-const mentionContextCache = new Map<string, CachedMentionContext>();
+const mentionWarningCache = new Map<string, CachedMentionContext>();
 
-async function readMentionFileContext(path: string, info: Stats): Promise<FileContextResult> {
-  const cached = mentionContextCache.get(path);
+async function readMentionWarningContext(path: string, info: Stats): Promise<FileContextResult> {
+  const cached = mentionWarningCache.get(path);
   if (cached && cached.mtimeMs === info.mtimeMs && cached.size === info.size) {
     return cached.result;
   }
   const result = await readFileContext(path, { mentionMode: true });
-  mentionContextCache.delete(path);
-  mentionContextCache.set(path, { mtimeMs: info.mtimeMs, size: info.size, result });
-  if (mentionContextCache.size > MAX_MENTION_CACHE_ENTRIES) {
-    const oldest = mentionContextCache.keys().next().value;
-    if (oldest !== undefined) mentionContextCache.delete(oldest);
+  mentionWarningCache.delete(path);
+  mentionWarningCache.set(path, { mtimeMs: info.mtimeMs, size: info.size, result });
+  if (mentionWarningCache.size > MAX_MENTION_CACHE_ENTRIES) {
+    const oldest = mentionWarningCache.keys().next().value;
+    if (oldest !== undefined) mentionWarningCache.delete(oldest);
   }
   return result;
 }
 
-/** Clear the internal mention-context cache (used by tests). */
+/** Clear the internal pre-send warning cache (used by tests). */
 export function clearMentionContextCache(): void {
-  mentionContextCache.clear();
+  mentionWarningCache.clear();
 }
 
 export interface ResolvedFile {
@@ -123,7 +127,7 @@ export async function expandFileMentions(
   const contexts = await Promise.all(uniquePaths.map(async (path) => {
     const info = await stat(path);
     if (info.isDirectory()) return readDirectoryContext(path);
-    return readMentionFileContext(path, info);
+    return readFileContext(path, { mentionMode: true });
   }));
   const estimatedTokensByPath = new Map<string, number | undefined>(
     contexts.map((context) => [
@@ -176,9 +180,9 @@ export async function expandFileMentions(
  * Lightweight pre-send token estimator for `@file` mentions currently in the
  * composer. Avoids reading very large files (> MAX_MENTION_BYTES, which
  * mention mode summarizes to a short outline) and skips small files that
- * cannot plausibly exceed the remaining context threshold; any file that is
- * read is cached by `(path, mtimeMs, size)` so `expandFileMentions` does not
- * read it a second time on submit.
+ * cannot plausibly exceed the remaining context threshold; results are cached
+ * by `(path, mtimeMs, size)` for composer warning checks only, while
+ * `expandFileMentions` always reads fresh bytes on submit.
  */
 export async function estimateMentionedFilesForWarning(
   text: string,
@@ -210,10 +214,10 @@ export async function estimateMentionedFilesForWarning(
       // Very large files (> 100KB) are summarized to an outline in mention mode;
       // avoid streaming huge files on keystrokes.
       if (info.size > MAX_MENTION_BYTES) continue;
-      // Conservative upper bound (~0.5 tokens/byte): skip disk read when the
-      // file cannot plausibly cross the remaining-context warning threshold.
-      if (info.size * 0.5 <= tokenThreshold) continue;
-      const context = await readMentionFileContext(absPath, info);
+      // Upper-bound shortcut: skip disk read only when even dense content
+      // cannot reach the remaining-context warning threshold.
+      if (info.size * MAX_TOKENS_PER_BYTE <= tokenThreshold) continue;
+      const context = await readMentionWarningContext(absPath, info);
       if (context.kind === "image") continue;
       const rel = relative(options.cwd, absPath) || absPath;
       estimates.push({

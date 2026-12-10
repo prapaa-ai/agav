@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, realpath, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -9,7 +9,11 @@ import {
   estimateMentionedFilesForWarning,
   expandFileMentions,
 } from "../utils/file-mentions.js";
-import { formatApproxTokenLabel, resetAttachmentCounter } from "../utils/attachments.js";
+import {
+  formatApproxTokenLabel,
+  getLargeAttachmentWarning,
+  resetAttachmentCounter,
+} from "../utils/attachments.js";
 import { clearAttachmentRegistry } from "../utils/attachment-registry.js";
 import { estimateTokens } from "../utils/tokens.js";
 
@@ -66,23 +70,52 @@ describe("file-mentions token estimation", () => {
     expect(expectedTokens).toBeLessThan(estimateTokens(lines.join("\n")));
   });
 
-  it("reuses cached file context between pre-send warning estimation and submit", async () => {
+  it("caches pre-send warning checks while always reading fresh file content on submit", async () => {
     const filePath = join(dir, "context.txt");
-    const content = "token ".repeat(1200);
-    await writeFile(filePath, content, "utf8");
+    const initialContent = "token ".repeat(1200) + "OLD";
+    const updatedContent = "token ".repeat(1200) + "NEW";
+    expect(Buffer.byteLength(updatedContent)).toBe(Buffer.byteLength(initialContent));
+    await writeFile(filePath, initialContent, "utf8");
+    const originalStat = await stat(filePath);
 
     const spy = vi.spyOn(fileContext, "readFileContext");
-    const preSend = await estimateMentionedFilesForWarning("Summarize @context.txt", {
+    const preSend1 = await estimateMentionedFilesForWarning("Summarize @context.txt", {
       cwd: dir,
       remainingTokens: 2000,
     });
-    expect(preSend).toHaveLength(1);
-    expect(preSend[0]!.estimatedTokens).toBeGreaterThan(1000);
+    const preSend2 = await estimateMentionedFilesForWarning("Summarize @context.txt please", {
+      cwd: dir,
+      remainingTokens: 2000,
+    });
+    expect(preSend1).toHaveLength(1);
+    expect(preSend1[0]!.estimatedTokens).toBeGreaterThan(1000);
+    expect(preSend2).toEqual(preSend1);
+    // Repeated composer warning checks reuse the pre-send cache.
     expect(spy).toHaveBeenCalledTimes(1);
 
+    // Rewrite with same byte length and preserved timestamps (e.g. cp -p / rsync -t).
+    await writeFile(filePath, updatedContent, "utf8");
+    await utimes(filePath, originalStat.atime, originalStat.mtime);
+
+    // Submit path must always read fresh bytes and never send stale cached content.
     const expansion = await expandFileMentions("Summarize @context.txt", { cwd: dir });
-    expect(spy).toHaveBeenCalledTimes(1);
-    expect(expansion.files[0]!.estimatedTokens).toBe(preSend[0]!.estimatedTokens);
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(expansion.expanded).toContain("NEW");
+    expect(expansion.expanded).not.toContain("OLD");
+  });
+
+  it("does not skip dense content files that exceed 0.5 tokens/byte", async () => {
+    const filePath = join(dir, "data.csv");
+    const denseCsv = "1,".repeat(20_000); // 40,000 bytes, ~32.7k estimated tokens
+    await writeFile(filePath, denseCsv, "utf8");
+
+    const preSend = await estimateMentionedFilesForWarning("Analyze @data.csv", {
+      cwd: dir,
+      remainingTokens: 60_000,
+    });
+    expect(preSend).toHaveLength(1);
+    expect(preSend[0]!.estimatedTokens).toBeGreaterThan(30_000);
+    expect(getLargeAttachmentWarning(preSend, 60_000)).toContain("uses most of the remaining context");
   });
 
   it("skips disk reads during pre-send warning check for files that cannot exceed threshold", async () => {

@@ -59,7 +59,8 @@ import {
   attachDroppedImages,
   getLargeAttachmentWarning,
 } from "./utils/attachments.js";
-import { estimateTokens, getContextLimits } from "./utils/tokens.js";
+import { getContextLimits } from "./utils/tokens.js";
+import { computeContextOccupancySync, loadFallbackSystemPrompt } from "./commands/context-usage.js";
 import { getAttachment, clearAttachmentRegistry, compactImageAttachments, unregisterAttachment, wasEvicted } from "./utils/attachment-registry.js";
 import { getRandomHint } from "./utils/hints.js";
 import { getClipboardImage, type ClipboardImage } from "./utils/clipboard-image.js";
@@ -800,14 +801,37 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
   // "attach a second copy of the same thing" — similar to Claude Code's
   // double-paste-to-expand.
   const lastPasteRef = useRef<{ text: string; attachmentId: number } | null>(null);
+  const [fallbackSystemPrompt, setFallbackSystemPrompt] = useState("");
+  useEffect(() => {
+    if (conversation?.getSystemPrompt?.() !== undefined || config.systemPrompt !== undefined) return;
+    let cancelled = false;
+    void loadFallbackSystemPrompt().then((prompt) => {
+      if (!cancelled) setFallbackSystemPrompt(prompt);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [conversation, config.systemPrompt]);
+
   const remainingContextTokens = useMemo(() => {
     const explicitWindow = conversation?.getContextWindow?.();
     const { maxTokens } = getContextLimits(config.model, explicitWindow);
-    const messageTokens = typeof conversation?.tokenCount === "number" ? conversation.tokenCount : 0;
-    const sysPrompt = conversation?.getSystemPrompt?.();
-    const systemTokens = sysPrompt ? estimateTokens(sysPrompt) : 0;
-    return Math.max(0, maxTokens - messageTokens - systemTokens);
-  }, [config.model, conversation, messages.length, tokenUsage.inputTokens, tokenUsage.outputTokens]);
+    const { usedTokens } = computeContextOccupancySync(
+      { config, conversation, toolRegistry },
+      fallbackSystemPrompt,
+    );
+    return Math.max(0, maxTokens - usedTokens);
+  }, [
+    config,
+    conversation,
+    toolRegistry,
+    fallbackSystemPrompt,
+    messages.length,
+    tokenUsage.inputTokens,
+    tokenUsage.outputTokens,
+    mcpServers.length,
+    skillCommands.length,
+  ]);
 
   useEffect(() => {
     if (!input.includes("@")) {
