@@ -317,7 +317,7 @@ AGAV_BETA=1 curl -fsSL https://agav.dev/install.sh | bash
 - No comments unless the WHY is non-obvious
 - Prefer editing existing files over creating new ones
 - Don't add features beyond what the task requires
-- Security: no `eval()`, no template literal shell exec, no disabled TLS (except `cli.tsx`)
+- Security: no `eval()`, no template literal shell exec, no disabled TLS
 
 ## Testing
 
