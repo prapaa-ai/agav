@@ -68,21 +68,26 @@ function useElapsedMs(startedAt: number | undefined, running: boolean, paused: b
 
 /** Renders a single tool call with status, label, summary, and elapsed time while it runs. */
 export default function ToolCallDisplay({ toolCall, paused = false }: Props) {
-    const label = toolCall.toolName === "save_memory" && toolCall.status === "error" ? "Memory" : getToolLabel(toolCall.toolName);
+  const label = toolCall.toolName === "save_memory"
+    ? toolCall.status === "running" ? "Remembering" : toolCall.status === "error" ? "Memory" : getToolLabel(toolCall.toolName)
+    : getToolLabel(toolCall.toolName);
   const summary = getToolSummary(toolCall.toolName, toolCall.input);
   const mcpServer = getMcpServerName(toolCall.toolName);
   // A progress tick carries the same bold yellow as an edit or a shell command,
   // which is what makes it look like the agent doing something to the project.
   const bookkeeping = isBookkeepingTool(toolCall.toolName);
   const elapsedMs = useElapsedMs(toolCall.startedAt, toolCall.status === "running", paused);
-  
+
   const memoryName = toolCall.toolName === "save_memory" && typeof toolCall.input.name === "string" ? toolCall.input.name.trim() : "";
-  const memoryHint = toolCall.toolName === "save_memory" && toolCall.status === "done" && memoryName ? `/forget ${memoryName} to remove` : "";
+  const memoryHint = toolCall.status === "done" && memoryName ? `/forget ${memoryName} to remove` : "";
+  const memoryDetail = memoryHint ? (
+    <Text dimColor>{"     "}{memoryHint}</Text>
+  ) : toolCall.toolName === "save_memory" && toolCall.status === "error" && toolCall.result ? (
+    <Text color="red">{"     "}{toolCall.result.split("\n")[0]}</Text>
+  ) : null;
 
-
-  return (
-        <Box flexDirection="column">
-      <Box>
+  const row = (
+    <Box>
       <Text dimColor>{"  └─ "}</Text>
       {toolCall.status === "running" ? (
         <Text color="yellow">
@@ -99,11 +104,7 @@ export default function ToolCallDisplay({ toolCall, paused = false }: Props) {
       {summary ? <Text dimColor> {summary}</Text> : null}
       {elapsedMs !== undefined ? <Text dimColor>{` (${formatDuration(elapsedMs)})`}</Text> : null}
     </Box>
-      {memoryHint ? (
-        <Text dimColor>{"     "}{memoryHint}</Text>
-      ) : toolCall.toolName === "save_memory" && toolCall.status === "error" && toolCall.result ? (
-        <Text color="red">{"     "}{toolCall.result.split("\n")[0]}</Text>
-      ) : null}
-    </Box>
   );
+
+  return memoryDetail ? <Box flexDirection="column">{row}{memoryDetail}</Box> : row;
 }

@@ -55,7 +55,7 @@ export const memoryTool: ToolDefinition = {
 
     try {
       const id = await saveMemory({ name, description, type, content });
-            return { output: `Memory saved: ${name} (${id}) — /forget ${name} to remove`, isError: false };
+      return { output: `Memory saved: ${name} (${id})`, isError: false };
     } catch (err) {
       return {
         output: `Failed to save memory: ${err instanceof Error ? err.message : String(err)}`,

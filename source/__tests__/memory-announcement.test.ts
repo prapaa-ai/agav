@@ -100,12 +100,41 @@ describe("save_memory announcement", () => {
     expect(subFrame).not.toContain("SECRET_MEMORY_CONTENT");
   });
 
-  it("includes the /forget hint in memoryTool.execute output", async () => {
+  it("uses a present-tense label while a save_memory call is running", async () => {
+    const callFrame = await renderFrame(h(ToolCallDisplay, {
+      toolCall: { toolName: "save_memory", toolCallId: "tc-running", input: sampleInput, status: "running" },
+    }));
+    expect(callFrame).toContain("Remembering prefer-tabs (feedback): Use tabs for indentation");
+    expect(callFrame).not.toContain("Remembered");
+    expect(callFrame).not.toContain("/forget");
+
+    const subFrame = await renderFrame(h(SubagentDisplay, {
+      mode: "detail",
+      progress: {
+        id: "sa-running",
+        title: "Worker",
+        task: "Check conventions",
+        status: "running",
+        startedAt: 1000,
+        totalToolCalls: 1,
+        streamingText: "",
+        thinkingText: "",
+        tokenUsage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 },
+        toolCalls: [{ toolName: "save_memory", toolCallId: "tc-running", input: sampleInput, status: "running" }],
+      },
+    }));
+    expect(subFrame).toContain("Remembering prefer-tabs (feedback): Use tabs for indentation");
+    expect(subFrame).not.toContain("Remembered");
+    expect(subFrame).not.toContain("/forget");
+  });
+
+  it("keeps the /forget hint out of model-visible memoryTool output", async () => {
     const spy = vi.spyOn(memoryConfig, "saveMemory").mockResolvedValue("prefer-tabs");
     try {
       const res = await memoryTool.execute(sampleInput);
       expect(res.isError).toBe(false);
-      expect(res.output).toContain("/forget prefer-tabs to remove");
+      expect(res.output).toBe("Memory saved: prefer-tabs (prefer-tabs)");
+      expect(res.output).not.toContain("/forget");
     } finally { spy.mockRestore(); }
   });
 });
