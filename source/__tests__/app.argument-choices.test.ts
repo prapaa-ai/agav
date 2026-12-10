@@ -85,7 +85,7 @@ describe("declared argument choices", () => {
     ["memory", ["list", "add", "search", "show", "delete", "rename", "clear", "path"]],
     ["steer", ["list", "remove", "clear"]],
     ["schedule", ["list", "add", "remove", "enable", "disable", "update"]],
-    ["undo", ["list"]],
+    ["undo", ["list", "show"]],
   ])("/%s declares %j", (name, choices) => {
     expect(commands.find(command => command.name === name)?.argumentChoices).toEqual(choices);
   });

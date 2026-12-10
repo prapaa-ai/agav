@@ -17,6 +17,7 @@ export type KeybindingAction =
   | "clearInput"
   | "deleteWordBackward"
   | "editLastPrompt"
+  | "editExternal"
   | "retryLastTurn"
   | "openCommandPalette"
   | "showKeybindings"
@@ -44,6 +45,7 @@ const ACTIONS: KeybindingAction[] = [
   "clearInput",
   "deleteWordBackward",
   "editLastPrompt",
+  "editExternal",
   "retryLastTurn",
   "openCommandPalette",
   "showKeybindings",
@@ -69,7 +71,7 @@ export const GLOBAL_ACTIONS: KeybindingAction[] = [
 
 export const PROMPT_ACTIONS: KeybindingAction[] = [
   "cancel", "newline", "submit", "historyUp", "historyDown", "clearInput",
-  "deleteWordBackward", "editLastPrompt", "openCommandPalette",
+  "deleteWordBackward", "editLastPrompt", "editExternal", "openCommandPalette",
 ];
 
 /**
@@ -99,6 +101,9 @@ export const DEFAULT_KEYBINDINGS: Keybindings = {
   clearInput: ["ctrl+u"],
   deleteWordBackward: ["ctrl+w"],
   editLastPrompt:  ["ctrl+p"],
+  // Readline's edit-and-execute chord, minus the execute: the draft comes back
+  // to the composer for review instead of being sent.
+  editExternal: ["ctrl+x ctrl+e"],
   retryLastTurn: ["ctrl+r"],
   openCommandPalette: ["ctrl+k ctrl+p"],
   showKeybindings: ["ctrl+k ctrl+s"],
