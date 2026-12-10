@@ -440,6 +440,28 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     else setSystemMessages([{ id: `sys-${++sysMessageId}`, role: "system", content: text }]);
   }, [reportNotice]);
 
+  // Move a queued prompt back into the composer. A composer that already holds
+  // a draft is never overwritten, and the prompt stays queued.
+  const editQueuedRequest = useCallback((id: number) => {
+    const request = queueRef.current.find(queued => queued.id === id);
+    if (!request) return;
+    if (request.invocationReason) {
+      showStatusLine("Automated prompts can't be edited. Cancel it instead.");
+      return;
+    }
+    if ((readPromptRef.current?.() ?? inputRef.current).trim() || attachmentsRef.current.length > 0) {
+      showStatusLine("The prompt box already has a draft. Send or clear it first, then edit the queued prompt.");
+      return;
+    }
+    cancelQueuedRequest(id);
+    composerEditVersionRef.current++;
+    updateAttachments(request.attachments);
+    lastPasteRef.current = null;
+    setInput(request.text);
+    replaceVoicePromptRef.current?.(request.text);
+    setQueueActive(false);
+  }, [cancelQueuedRequest, showStatusLine, updateAttachments]);
+
   // An idle Ctrl+C over an unsent draft asks for a second press first: drafts are not saved to prompt history.
   const exitConfirmRef = useRef<{ id: string; timer: ReturnType<typeof setTimeout> } | null>(null);
   const clearExitConfirm = useCallback(() => {
@@ -1892,10 +1914,16 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
   const footerRef = useRef<DOMElement | null>(null);
   const [footerHeight, setFooterHeight] = useState(8);
 
+  // The notice line and status bar under a confirmation prompt, which sizes its diff to the rows left.
+  const statusRef = useRef<DOMElement | null>(null);
+  const [statusHeight, setStatusHeight] = useState(5);
+
   useEffect(() => {
     const measured = measureElement(footerRef.current).height;
     // Zero means we're being measured before the first layout.
     if (measured > 0 && measured !== footerHeight) setFooterHeight(measured);
+    const measuredStatus = measureElement(statusRef.current).height;
+    if (measuredStatus > 0 && measuredStatus !== statusHeight) setStatusHeight(measuredStatus);
   });
 
   const documentHeight = Math.max(3, termRows - 1 - footerHeight);
@@ -1987,7 +2015,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
         put instead of drifting.
       */}
       <ScrollBox height={documentHeight} stickToBottom={false} controls={docControls}>
-        <MessageList messages={allMessages} toolDetailKey={formatKeybinding(keybindings, "toggleToolDetail")} columns={termCols} onOpenRef={handleOpenRef} renderPlan={(plan) => (
+        <MessageList messages={allMessages} toolDetailKey={formatKeybinding(keybindings, "toggleToolDetail")} columns={termCols} onOpenRef={handleOpenRef} onCopyCode={(text) => { if (stdout) writeClipboard(stdout, text); }} renderPlan={(plan) => (
           <Box flexDirection="column" marginBottom={1} marginLeft={2}>
             <Text bold dimColor>Plan: {terminalRelativePaths(plan.goal)}</Text>
             {plan.steps.map((step) => {
@@ -2184,6 +2212,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
         <RequestQueue
           requests={queuedRequests.map(request => ({ id: request.id, text: request.text, attachmentCount: request.attachments.length }))}
           onCancel={cancelQueuedRequest}
+          onEdit={editQueuedRequest}
           active={queueActive && !pickerActive && !workflowConsent && !pendingConfirmation && !pendingContextWindowRequest}
           onClose={() => setQueueActive(false)} onActivate={() => setQueueActive(true)} columns={termCols}
         />
@@ -2208,6 +2237,8 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
             explicitApprovalOnly={pendingConfirmation.explicitApprovalOnly}
             alwaysApprovesOnce={blanketApprovalForbidden(config.orgPermissionFloor)}
             keybindings={keybindings}
+            // The frame is one row short of the terminal and the document keeps at least 3 rows.
+            availableRows={termRows - 4 - statusHeight}
           />
         )}
         {workflowConsent && (
@@ -2364,6 +2395,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
             onRegisterInsert={(fn) => { insertLabelRef.current = fn; }}
             onRegisterExpand={(fn) => { expandTileRef.current = fn; }}
             onOpenAttachment={handleOpenAttachment}
+            onNotice={(text) => reportNotice(text, "warning")}
             disabled={pickerActive || queueActive}
             readOnly={voice.phase === "preparing" || voice.phase === "model-consent" || voice.phase === "downloading" || voice.phase === "cancelling"}
             ownsVoiceControls={voice.isActive}
@@ -2392,35 +2424,44 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
           /></Box>
         )}
 
-        <SessionNoticeLine notices={notices} columns={termCols} />
-        <StatusBar
-          copyNotice={copyNotice}
-          queuedCommandNotice={queuedCommandNotice}
-          isPaused={isGenerationPaused || !!pendingConfirmation}
-          model={config.model}
-          provider={config.provider}
-          effort={config.effort}
-          messageCount={userMessageCount}
-          inputTokens={tokenUsage.inputTokens}
-          outputTokens={tokenUsage.outputTokens}
-          cacheReadTokens={tokenUsage.cacheReadTokens}
-          cacheWriteTokens={tokenUsage.cacheWriteTokens}
-          hint={statusHint}
-          psResponse={psResponse}
-          psLoading={psLoading}
-          loopStatus={() => { const ls = getLoopStatus(); return ls ? `⟳ Loop: "${ls.prompt}" every ${ls.interval} (tick #${ls.tickCount}) · next in ${ls.nextIn}` : undefined; }}
-          workflowStatus={workflowBadge}
-          sandboxBackend={`sandbox: ${getSandboxName()}`}
-          permissionMode={effectivePermissionMode}
-          workspace={workspaceLabel}
-          branchName={sessionName ?? sessionId?.slice(0, 8)}
-          turnStartTime={turnStartTime}
-          lastTurnDurationMs={lastTurnDurationMs}
-          outputSpeed={outputTokensPerSecond}
-          isLoading={isLoading}
-          agentLock={agentLockState ?? undefined}
-          layout={config.statusBar}
-        />
+        <Box flexDirection="column" ref={statusRef}>
+          <SessionNoticeLine notices={notices} columns={termCols} />
+          <StatusBar
+            copyNotice={copyNotice}
+            queuedCommandNotice={queuedCommandNotice}
+            isPaused={isGenerationPaused || !!pendingConfirmation}
+            model={config.model}
+            provider={config.provider}
+            effort={config.effort}
+            messageCount={userMessageCount}
+            inputTokens={tokenUsage.inputTokens}
+            outputTokens={tokenUsage.outputTokens}
+            cacheReadTokens={tokenUsage.cacheReadTokens}
+            cacheWriteTokens={tokenUsage.cacheWriteTokens}
+            hint={statusHint}
+            psResponse={psResponse}
+            psLoading={psLoading}
+            loopStatus={() => {
+              const ls = getLoopStatus();
+              if (!ls) return undefined;
+              // Footer is one row: collapse line breaks and indentation, then cap the length. The stored prompt is unchanged.
+              const oneLine = ls.prompt.replace(/\s+/g, " ");
+              const shown = oneLine.length > 60 ? `${oneLine.slice(0, 59)}…` : oneLine;
+              return `⟳ Loop: "${shown}" every ${ls.interval} (tick #${ls.tickCount}) · next in ${ls.nextIn}`;
+            }}
+            workflowStatus={workflowBadge}
+            sandboxBackend={`sandbox: ${getSandboxName()}`}
+            permissionMode={effectivePermissionMode}
+            workspace={workspaceLabel}
+            branchName={sessionName ?? sessionId?.slice(0, 8)}
+            turnStartTime={turnStartTime}
+            lastTurnDurationMs={lastTurnDurationMs}
+            outputSpeed={outputTokensPerSecond}
+            isLoading={isLoading}
+            agentLock={agentLockState ?? undefined}
+            layout={config.statusBar}
+          />
+        </Box>
       </Box>
     </Box>
   );

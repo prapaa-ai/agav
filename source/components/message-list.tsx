@@ -10,12 +10,15 @@ import { getTheme } from "../config/theme.js";
 import type { DiffLine } from "../utils/diff.js";
 import type { InvocationReason } from "../providers/types.js";
 import { projectRelativePath, terminalRelativePaths, toolPathValues } from "../utils/display-path.js";
-import { visualLen, wrapToWidth } from "../utils/wrap-text.js";
+import { stripAnsi, visualLen, wrapToWidth } from "../utils/wrap-text.js";
 import { VERSION } from "../version.js";
 import { useDetectedTargets } from "../hooks/use-detected-targets.js";
 import { buildClickableLines } from "../utils/render-clickable.js";
 import { targetToRefId, wrapTextToRuns } from "../utils/wrap-runs.js";
 import { decodeOpenRef, encodeOpenRef, type OpenRef } from "../utils/open-ref.js";
+import { completeFencedBlocks } from "../commands/copy.js";
+import { locateCodeBlockRows } from "../utils/code-block-rows.js";
+import { HoverText, usePointerMotion } from "./hover-text.js";
 
 /** Normalized message shape used for terminal rendering. */
 export interface DisplayMessage {
@@ -49,7 +52,12 @@ interface Props {
   columns: number;
   /** Opens/previews whatever a clickable run in the transcript resolved to. */
   onOpenRef?: (ref: OpenRef) => void;
+  /** Copies the raw text of a fenced code block; enables the `copy` control on assistant code blocks. */
+  onCopyCode?: (text: string) => void;
 }
+
+/** Label of the clickable control shown on the first line of a fenced code block. */
+export const COPY_CODE_LABEL = "copy";
 
 /**
  * Renders markdown-rendered text as a column of `ClickableLine` rows, making
@@ -58,35 +66,62 @@ interface Props {
  * pending or found nothing — indistinguishable from today's rendering.
  */
 const ClickableMarkdown = React.memo(function ClickableMarkdown({
-  rawText, styledText, messageId, columns, indent, onOpenRef, dimColor,
-}: { rawText: string; styledText: string; messageId: string; columns: number; indent: string; onOpenRef?: (ref: OpenRef) => void; dimColor?: boolean }) {
+  rawText, styledText, messageId, columns, indent, onOpenRef, dimColor, copySource, onCopyCode,
+}: { rawText: string; styledText: string; messageId: string; columns: number; indent: string; onOpenRef?: (ref: OpenRef) => void; dimColor?: boolean; copySource?: string; onCopyCode?: (text: string) => void }) {
   const theme = getTheme();
   const targets = useDetectedTargets(rawText, messageId, Boolean(onOpenRef));
+  const width = Math.max(10, columns - visualLen(indent));
 
-  if (targets.length === 0 || !onOpenRef) {
+  // Copy text comes from the unrewritten message, numbered like `/copy code`.
+  const copyBlocks = React.useMemo(() => {
+    if (!onCopyCode || copySource === undefined) return [];
+    const texts = completeFencedBlocks(copySource);
+    return locateCodeBlockRows(rawText, styledText, width).flatMap(({ row, index }) => {
+      const text = texts[index - 1];
+      return text === undefined ? [] : [{ row, text }];
+    });
+  }, [onCopyCode, copySource, rawText, styledText, width]);
+  // Hover highlighting needs pointer motion; only messages with a control ask for it.
+  usePointerMotion(copyBlocks.length > 0);
+
+  if ((targets.length === 0 || !onOpenRef) && copyBlocks.length === 0) {
     return <Text dimColor={dimColor}>{indent}{styledText}</Text>;
   }
 
-  const width = Math.max(10, columns - visualLen(indent));
-  const lines = buildClickableLines(styledText, width, targets, (t) => targetToRefId(t, encodeOpenRef), {
+  const lines = buildClickableLines(styledText, width, onOpenRef ? targets : [], (t) => targetToRefId(t, encodeOpenRef), {
     color: theme.linkColor,
     underline: true,
   }, { dimColor });
 
   const handleOpen = (targetId: string) => {
     const ref = decodeOpenRef(targetId);
-    if (ref) onOpenRef(ref);
+    if (ref) onOpenRef?.(ref);
   };
 
   return (
     <Box flexDirection="column">
-      {lines.map((runs, i) => (
-        <ClickableLine
-          key={i}
-          runs={i === 0 ? [{ text: indent }, ...runs] : [{ text: " ".repeat(visualLen(indent)) }, ...runs]}
-          onOpen={handleOpen}
-        />
-      ))}
+      {lines.map((runs, i) => {
+        const block = copyBlocks.find((candidate) => candidate.row === i);
+        // Right-aligned on the block's first row, and only where it fits.
+        const room = block ? width - visualLen(runs.map((run) => stripAnsi(run.text)).join("")) - COPY_CODE_LABEL.length : 0;
+        const showCopy = block !== undefined && room >= 2;
+        const lineRuns = [{ text: " ".repeat(visualLen(indent)) }, ...runs];
+        if (i === 0) lineRuns[0] = { text: indent };
+        if (!showCopy) return <ClickableLine key={i} runs={lineRuns} onOpen={handleOpen} />;
+        return (
+          <Box key={i} flexDirection="row">
+            <ClickableLine runs={[...lineRuns, { text: " ".repeat(room), copyExclude: true }]} onOpen={handleOpen} />
+            <HoverText
+              dimColor
+              copyExclude
+              onClick={(event) => {
+                event.stopPropagation?.();
+                onCopyCode?.(block.text);
+              }}
+            >{COPY_CODE_LABEL}</HoverText>
+          </Box>
+        );
+      })}
     </Box>
   );
 });
@@ -325,7 +360,7 @@ export function formatBannerContext(model: string, projectDir: string | undefine
 }
 
 /** Renders the appropriate terminal bubble for a message role. */
-const MessageBubble = React.memo(function MessageBubble({ message, prevMessage, toolDetailKey, diffExpandKey, columns, onOpenRef }: { message: DisplayMessage; prevMessage?: DisplayMessage; toolDetailKey: string; diffExpandKey?: string; columns: number; onOpenRef?: (ref: OpenRef) => void }) {
+const MessageBubble = React.memo(function MessageBubble({ message, prevMessage, toolDetailKey, diffExpandKey, columns, onOpenRef, onCopyCode }: { message: DisplayMessage; prevMessage?: DisplayMessage; toolDetailKey: string; diffExpandKey?: string; columns: number; onOpenRef?: (ref: OpenRef) => void; onCopyCode?: (text: string) => void }) {
   if (message.role === "banner") {
     // Windows fonts may lack Braille: area-resample its 24×20 mask to 16×14
     // at 30% coverage, then pack pixel pairs into half/full blocks (16×7).
@@ -398,6 +433,8 @@ const MessageBubble = React.memo(function MessageBubble({ message, prevMessage, 
           columns={columns}
           indent="  "
           onOpenRef={onOpenRef}
+          copySource={message.content}
+          onCopyCode={onCopyCode}
         />
       </Box>
     );
@@ -441,7 +478,7 @@ const MessageBubble = React.memo(function MessageBubble({ message, prevMessage, 
  * to a fixed band of the screen while everything below — a streaming reply, a
  * plan, a detail panel — slid around inside bands of their own.
  */
-const MessageList = React.memo(function MessageList({ messages, toolDetailKey, columns, onOpenRef, renderPlan }: Props) {
+const MessageList = React.memo(function MessageList({ messages, toolDetailKey, columns, onOpenRef, onCopyCode, renderPlan }: Props) {
   // Only tool results the detail panel lists get the "view all" hint on their diff.
   const panelToolIds = React.useMemo(
     () => new Set(messages.filter((m) => m.role === "tool").slice(-TOOL_DETAIL_RECENT_COUNT).map((m) => m.id)),
@@ -450,7 +487,7 @@ const MessageList = React.memo(function MessageList({ messages, toolDetailKey, c
   return (
     <Box flexDirection="column" flexShrink={0}>
       {messages.map((message, index) => (
-        message.plan ? <React.Fragment key={message.id}>{renderPlan?.(message.plan)}</React.Fragment> : <MessageBubble key={message.id} message={message} prevMessage={index > 0 ? messages[index - 1] : undefined} toolDetailKey={toolDetailKey} diffExpandKey={panelToolIds.has(message.id) ? toolDetailKey : undefined} columns={columns} onOpenRef={onOpenRef} />
+        message.plan ? <React.Fragment key={message.id}>{renderPlan?.(message.plan)}</React.Fragment> : <MessageBubble key={message.id} message={message} prevMessage={index > 0 ? messages[index - 1] : undefined} toolDetailKey={toolDetailKey} diffExpandKey={panelToolIds.has(message.id) ? toolDetailKey : undefined} columns={columns} onOpenRef={onOpenRef} onCopyCode={onCopyCode} />
       ))}
     </Box>
   );
