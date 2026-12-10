@@ -1290,11 +1290,24 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
         // whole process group, as vim does, so a wrapper such as npx stops too
         // and the shell sees the job as stopped.
         const resumeTerminal = suspendTerminalSync({ childProcess: true });
-        process.once("SIGCONT", resumeTerminal);
+        let resumed = false;
+        const onCont = () => { resumed = true; resumeTerminal(); };
+        process.once("SIGCONT", onCont);
         try {
+          const started = Date.now();
           process.kill(0, "SIGTSTP");
+          // A stop sent to our own process group takes effect before kill()
+          // returns, so a real stop returns only after `fg`. The kernel discards
+          // SIGTSTP for an orphaned process group (exec agav, tmux new-window
+          // agav, ssh host agav), and then kill() returns at once with no
+          // SIGCONT to follow.
+          if (!resumed && Date.now() - started < 100) {
+            process.off("SIGCONT", onCont);
+            resumeTerminal();
+            showStatusLine("Agav isn't running as a shell job here, so Ctrl+Z can't suspend it.");
+          }
         } catch (error) {
-          process.off("SIGCONT", resumeTerminal);
+          process.off("SIGCONT", onCont);
           resumeTerminal();
           showStatusLine(error instanceof Error ? error.message : String(error), true);
         }

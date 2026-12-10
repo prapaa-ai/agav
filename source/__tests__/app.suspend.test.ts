@@ -37,6 +37,7 @@ const KITTY_PUSH = "\x1b[>1u";
 const KITTY_POP = "\x1b[<u";
 const BUSY_NOTICE = "Can't suspend while a turn or confirmation is active.";
 const WINDOWS_NOTICE = "Suspending to the shell isn't supported on Windows.";
+const NOT_A_JOB_NOTICE = "Agav isn't running as a shell job here, so Ctrl+Z can't suspend it.";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -53,7 +54,13 @@ async function mount(keybindings: Keybindings = DEFAULT_KEYBINDINGS) {
   const stdin = Object.assign(new EventEmitter(), { isTTY: true, setRawMode, resume: vi.fn(), pause: vi.fn(), read: () => null }) as unknown as NodeJS.ReadStream;
   const ink = new Ink({ stdout, stdin, stderr: stdout, patchConsole: false, exitOnCtrlC: false, alternateScreen: true, maxFps: 30, kittyKeyboard: { mode: "enabled" } });
   const stdoutSpy = vi.spyOn(process, "stdout", "get").mockReturnValue(stdout);
-  const kill = vi.spyOn(process, "kill").mockImplementation(() => true);
+  // A real stop returns from kill() only after `fg`; model that by moving the
+  // clock past the wait.
+  const kill = vi.spyOn(process, "kill").mockImplementation(() => {
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockImplementationOnce(() => now + 1000);
+    return true;
+  });
   const idle = { messages: [], toolCalls: [], subagentStates: [], loadedPlugins: [], mcpServers: [], mcpPromptCommands: [], skillCommands: [], agentCommands: [], tokenUsage: { inputTokens: 0, outputTokens: 0 }, error: null, mcpAuthWarning: null, mcpStartupWarnings: [], cancel: vi.fn(async () => undefined), saveDraft: vi.fn(async () => {}) } as unknown as ReturnType<typeof useAgent>;
   let state = idle;
   vi.mocked(useAgent).mockImplementation(() => state);
@@ -101,6 +108,29 @@ it.skipIf(process.platform === "win32")("stops with SIGTSTP on Ctrl+Z when idle 
     expect(process.listenerCount("SIGCONT")).toBe(0);
 
     // Typing still reaches the same composer.
+    ui.key("!");
+    await vi.waitFor(() => expect(ui.output()).toContain("draft!"));
+  } finally { ui.stop(); }
+});
+
+it.skipIf(process.platform === "win32")("resumes the terminal and shows a notice when the kernel discards the stop", async () => {
+  const ui = await mount();
+  // In an orphaned process group SIGTSTP is discarded: kill() returns at once
+  // and no SIGCONT follows.
+  ui.kill.mockImplementation(() => true);
+  try {
+    ui.key("draft");
+    await vi.waitFor(() => expect(ui.output()).toContain("draft"));
+    ui.chunks.length = 0;
+
+    ui.key(CTRL_Z);
+    await vi.waitFor(() => expect(ui.kill).toHaveBeenCalledWith(0, "SIGTSTP"));
+    const output = ui.chunks.join("");
+    expect(output.indexOf(EXIT_ALT_SCREEN)).toBeLessThan(output.lastIndexOf(ENTER_ALT_SCREEN));
+    expect(ui.setRawMode).toHaveBeenLastCalledWith(true);
+    expect(process.listenerCount("SIGCONT")).toBe(0);
+    await vi.waitFor(() => expect(ui.output()).toContain(NOT_A_JOB_NOTICE));
+
     ui.key("!");
     await vi.waitFor(() => expect(ui.output()).toContain("draft!"));
   } finally { ui.stop(); }

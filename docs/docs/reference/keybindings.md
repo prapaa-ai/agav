@@ -153,6 +153,8 @@ If neither variable is set, or the editor exits with a non-zero status (for exam
 
 On macOS and Linux, press **Ctrl+Z** while Agav is idle to drop back to your shell. Agav restores the terminal and stops itself with `SIGTSTP`, like any other job. Run `fg` to resume the same session: the composer keeps your draft and the screen is redrawn. While a turn or tool confirmation is active, and on Windows, Ctrl+Z shows a short notice instead. Rebind or unbind the shortcut with the `suspend` action.
 
+Suspending needs a job-control shell: start Agav as a job of an interactive shell. When it isn't one (for example `exec agav`, `tmux new-window agav`, or `ssh host agav`), Ctrl+Z shows a notice and Agav keeps running.
+
 ## Copying output
 
 Drag across Agav output to select text; releasing the drag copies it. While an Agav selection remains active, **Ctrl+C** copies it without exiting, even during a running turn. **Cmd+C** on macOS and **Ctrl+Shift+C** also copy an active selection when the terminal sends those keys to Agav.
