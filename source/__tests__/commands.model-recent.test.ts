@@ -64,15 +64,18 @@ function createContext(config: Partial<AgavConfig>): CommandContext {
 
 const ANTHROPIC_MODELS = ["claude-0", "claude-1", "claude-2", "claude-3"];
 
-/** Answer the Anthropic listing with the given models and OpenRouter with vendor/coder-demo; nothing else is reachable. */
-function stubCatalog(anthropicModels = ANTHROPIC_MODELS): void {
+/** Answer the Anthropic and OpenRouter listings with the given models; nothing else is reachable. */
+function stubCatalog(
+  anthropicModels = ANTHROPIC_MODELS,
+  openRouterModels = ["vendor/coder-demo"],
+): void {
   globalThis.fetch = vi.fn(async (input: any) => {
     const url = String(input);
     if (url.includes("api.anthropic.com")) {
       return { ok: true, json: async () => ({ data: anthropicModels.map((id) => ({ id })) }) } as any;
     }
     if (url.includes("openrouter.ai/api/v1/models")) {
-      return { ok: true, json: async () => ({ data: [{ id: "vendor/coder-demo" }] }) } as any;
+      return { ok: true, json: async () => ({ data: openRouterModels.map((id) => ({ id })) }) } as any;
     }
     throw new Error("unreachable");
   }) as any;
@@ -323,6 +326,16 @@ describe("remembering models picked outside the picker", () => {
       { provider: "openrouter", id: "vendor/coder-demo" },
       { provider: "anthropic", id: "claude-3" },
     ]);
+  });
+
+  it("records the applied provider when an OpenRouter slug keeps the direct provider", async () => {
+    stubCatalog([], ["anthropic/claude-x"]);
+    const context = createContext({ provider: "anthropic" });
+
+    expect(messageText(await modelCommand.execute("anthropic/claude-x", context)))
+      .toBe("Model changed to: anthropic/claude-x");
+    expect(context.setProvider).not.toHaveBeenCalled();
+    expect(await stored()).toEqual([{ provider: "anthropic", id: "anthropic/claude-x" }]);
   });
 
   it("records /fast and /deep under the active provider", async () => {

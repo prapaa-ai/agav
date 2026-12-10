@@ -698,7 +698,7 @@ export const modelCommand: SlashCommand = {
       if (pairError) return { type: "message", text: `${pairError}${warningSuffix(warnings)}` };
       if (switchProvider) context.setProvider(nextProvider);
       context.setModel(selectedModel);
-      await recordRecentModel(match?.provider ?? nextProvider, match?.id ?? selectedModel);
+      await recordRecentModel(nextProvider, match?.provider === nextProvider ? match.id : selectedModel);
       const contextWarning = warningSuffix([await contextWindowSwitchWarning(context, selectedModel, {
         knownWindow: match?.contextWindow, providerChanged: Boolean(switchProvider),
       })].filter(Boolean));
