@@ -3,7 +3,7 @@ import { useApp } from "../ink/index.js";
 import type { DisplayMessage } from "../components/message-list.js";
 import { formatKeyStroke } from "../config/keybindings.js";
 import type { ToolCallInfo } from "../components/tool-call-display.js";
-import type { LLMProvider, ContentBlock, InvocationReason, Message } from "../providers/types.js";
+import type { LLMProvider, ContentBlock, InvocationReason, Message, ToolSchema } from "../providers/types.js";
 import type { AgavConfig } from "../config/config.js";
 import { ConversationState, type SessionExportContext } from "../agent/conversation.js";
 import { runAgentLoop } from "../agent/loop.js";
@@ -60,6 +60,57 @@ let messageId = 0;
 /** Generate incremental display ids so transient UI rows have stable React keys. */
 function nextId(): string {
   return String(++messageId);
+}
+
+/** Plain-JSON deep equality (compares arrays tail-first, zero string allocations). */
+function jsonEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = a.length - 1; i >= 0; i--) {
+      if (!jsonEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  if (Array.isArray(b)) return false;
+  const keysA = Object.keys(a as Record<string, unknown>);
+  const keysB = Object.keys(b as Record<string, unknown>);
+  if (keysA.length !== keysB.length) return false;
+  for (let i = 0; i < keysA.length; i++) {
+    const key = keysA[i]!;
+    if (!Object.prototype.hasOwnProperty.call(b, key) ||
+        !jsonEqual((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+interface AttachedTranscriptSnapshot {
+  generation: string;
+  messages: Message[];
+  transcriptHead?: string;
+  transcriptTailStart?: number;
+  transcriptComplete?: boolean;
+  compacted?: boolean;
+  systemPrompt?: string;
+  tools?: ToolSchema[];
+  stepLimit?: number;
+}
+
+function sameAttachedTranscript(prev: AttachedTranscriptSnapshot | null, next: AttachedTranscriptSnapshot): boolean {
+  if (!prev) return false;
+  if (prev.generation !== next.generation ||
+      prev.transcriptHead !== next.transcriptHead ||
+      prev.transcriptTailStart !== next.transcriptTailStart ||
+      prev.transcriptComplete !== next.transcriptComplete ||
+      prev.compacted !== next.compacted ||
+      prev.stepLimit !== next.stepLimit ||
+      prev.systemPrompt !== next.systemPrompt) {
+    return false;
+  }
+  return jsonEqual(prev.messages, next.messages) && jsonEqual(prev.tools, next.tools);
 }
 
 /**
@@ -344,7 +395,7 @@ export function useAgent(
   const conversationRef = useRef(new ConversationState(true));
   conversationRef.current.setModel(config.model);
   const previousExecutionRef = useRef<string | undefined>(resumeRuntime?.generation);
-  const attachedTranscriptRef = useRef("");
+  const attachedTranscriptRef = useRef<AttachedTranscriptSnapshot | null>(null);
   const attachment = useSessionAttachment({
     initialId: resumeSessionId, initialRuntime: resumeRuntime,
     onSnapshot: ({ record, transcriptPrefix }) => {
@@ -353,15 +404,26 @@ export function useAgent(
       if (!localPermissionOverrideRef.current) {
         sessionPermissionModeRef.current = clampPermissionMode(record.permissionMode, config.orgPermissionFloor);
       }
-      setToolCalls(record.toolCalls ?? []);
-      setSubagentStates(record.subagentStates ?? []);
+      const nextToolCalls = record.toolCalls ?? [];
+      setToolCalls(prev => (jsonEqual(prev, nextToolCalls) ? prev : nextToolCalls));
+      const nextSubagentStates = record.subagentStates ?? [];
+      setSubagentStates(prev => (jsonEqual(prev, nextSubagentStates) ? prev : nextSubagentStates));
       setStreamingText(record.streamingText ?? "");
       setThinkingText(record.thinkingText ?? "");
       currentIterationsBudgetRef.current = record.iterationsBudget ?? null;
-      const transcript = JSON.stringify([record.generation, record.messages, record.transcriptHead, record.transcriptTailStart,
-        record.transcriptComplete, record.compacted, record.systemPrompt, record.tools, record.stepLimit]);
-      if (attachedTranscriptRef.current !== transcript) {
-        attachedTranscriptRef.current = transcript;
+      const nextTranscript: AttachedTranscriptSnapshot = {
+        generation: record.generation,
+        messages: record.messages,
+        transcriptHead: record.transcriptHead,
+        transcriptTailStart: record.transcriptTailStart,
+        transcriptComplete: record.transcriptComplete,
+        compacted: record.compacted,
+        systemPrompt: record.systemPrompt,
+        tools: record.tools,
+        stepLimit: record.stepLimit,
+      };
+      if (!sameAttachedTranscript(attachedTranscriptRef.current, nextTranscript)) {
+        attachedTranscriptRef.current = nextTranscript;
         conversationRef.current.setMessages(record.messages, record.compacted, { ...record, transcriptPrefix });
         const display = messagesToDisplay(record.messages);
         if (record.stepLimit !== undefined) {
@@ -371,8 +433,9 @@ export function useAgent(
         setTranscriptRevision(revision => revision + 1);
       }
       if (record.tokenUsage) {
-        setTokenUsage(record.tokenUsage);
-        usageAttributionRef.current = restoreUsageAttribution(record.usageAttribution, record.tokenUsage);
+        const nextUsage = record.tokenUsage;
+        setTokenUsage(prev => (jsonEqual(prev, nextUsage) ? prev : nextUsage));
+        usageAttributionRef.current = restoreUsageAttribution(record.usageAttribution, nextUsage);
       }
       if (record.error) setError(record.error);
     },
@@ -627,9 +690,25 @@ export function useAgent(
       const record = attachmentRef.current.target;
       if (!stopWorker || !record) return;
       abortRef.current?.abort();
-      return import("../sessions/client.js").then(({ requestSessionCancellation }) =>
-        requestSessionCancellation(record.id, record.generation),
-      ).catch(error => { setError(error instanceof Error ? error.message : String(error)); });
+      const launchingHere = submitPendingRef.current;
+      return import("../sessions/client.js").then(async ({ requestSessionCancellation }) => {
+        await requestSessionCancellation(record.id, record.generation);
+        // If no local launch is in flight and the session is wedged in "starting" without a worker,
+        // reconcile it immediately instead of leaving the attached UI stuck forever.
+        const current = attachmentRef.current.snapshot?.record;
+        if (!launchingHere && current?.id === record.id && current.generation === record.generation &&
+            current.status === "starting" && !current.jobId && !current.ownerPid) {
+          const [{ SessionRuntimeStore }, { reconcileSession }] = await Promise.all([
+            import("../sessions/store.js"),
+            import("../sessions/history.js"),
+          ]);
+          const store = new SessionRuntimeStore();
+          const latest = await store.read(record.id);
+          if (latest && latest.generation === record.generation) {
+            await reconcileSession(store, latest);
+          }
+        }
+      }).catch(error => { setError(error instanceof Error ? error.message : String(error)); });
     }
     mcpManagerRef.current.cancelAuthentication();
     invalidateContinuation();
@@ -951,7 +1030,7 @@ export function useAgent(
       .then((plan) => { if (epoch === requestEpochRef.current) setActivePlan(isPlanActive(plan) ? plan : null); })
       .catch(() => { });
     refreshDisplay();
-    attachedTranscriptRef.current = "";
+    attachedTranscriptRef.current = null;
     localPermissionOverrideRef.current = session.permissionMode !== undefined;
     if (session.runtime) attachment.attach(session.id, session.runtime.generation);
   }, [refreshDisplay, cancel, attachment.attach]);
