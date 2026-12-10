@@ -1,6 +1,11 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { getRandomHint } from "../utils/hints.js";
 import { DEFAULT_KEYBINDINGS } from "../config/keybindings.js";
+import { setKeyLabelStyle } from "../utils/key-labels.js";
+
+// Pin how keys are written so these assertions read the same on every platform.
+beforeAll(() => setKeyLabelStyle({ platform: "mac", glyphs: true }));
+afterAll(() => setKeyLabelStyle());
 
 // Sweep a uniform grid finer than the hint list. Advance on EVERY random draw,
 // including retries of the previous index, so the no-repeat loop cannot stall.
@@ -33,13 +38,13 @@ describe("getRandomHint unbound shortcuts", () => {
       expect(hint).not.toMatch(/detaches a running turn|for multiline input|recall previous messages|shows the full plan|toggles thinking text/);
       expect(hint).toBe(hint.trim());
     }
-    expect(hints).toContain("Ctrl+K Ctrl+E expands tool output details");
+    expect(hints).toContain("⌃K ⌃E expands tool output details");
     expect(hints).toContain("Esc cancels a streaming response");
   });
 });
 
 describe("getRandomHint detach hint", () => {
-  const detachHint = "Ctrl+D detaches a running turn — the worker continues; resume with /resume";
+  const detachHint = "⌃D detaches a running turn — the worker continues; resume with /resume";
 
   it("advertises detaching when background jobs are enabled", () => {
     expect(collectHints(() => getRandomHint(DEFAULT_KEYBINDINGS, false, true))).toContain(detachHint);
@@ -58,7 +63,27 @@ describe("getRandomHint detach hint", () => {
   it("uses the configured detach chord instead of the default shortcut", () => {
     const keybindings = { ...DEFAULT_KEYBINDINGS, detachSession: ["ctrl+k ctrl+e"] };
     const hints = collectHints(() => getRandomHint(keybindings, false, true));
-    expect(hints).toContain("Ctrl+K Ctrl+E detaches a running turn — the worker continues; resume with /resume");
+    expect(hints).toContain("⌃K ⌃E detaches a running turn — the worker continues; resume with /resume");
     expect(hints).not.toContain(detachHint);
+  });
+});
+
+describe("getRandomHint key names", () => {
+  afterEach(() => setKeyLabelStyle({ platform: "mac", glyphs: true }));
+
+  it("writes the keys in static hints for the platform", () => {
+    const mac = collectHints(() => getRandomHint());
+    expect(mac).toContain("Tab auto-completes slash commands");
+    expect(mac).toContain("⌫ removes pasted attachments");
+    expect(mac).toContain("⌃V pastes an image from clipboard (⌘V works in some terminals)");
+    expect(mac).toContain("⌘-click (or ⌃-click) opens a file path, URL, or attachment tile");
+
+    setKeyLabelStyle({ platform: "pc", glyphs: true });
+    const pc = collectHints(() => getRandomHint());
+    expect(pc).toContain("Backspace removes pasted attachments");
+    // Cmd only exists on macOS, so other platforms never mention it.
+    expect(pc).toContain("Ctrl+V pastes an image from clipboard");
+    expect(pc).toContain("Ctrl+click opens a file path, URL, or attachment tile");
+    for (const hint of pc) expect(hint).not.toMatch(/[⌘⌃⌥⇧]|Cmd/);
   });
 });

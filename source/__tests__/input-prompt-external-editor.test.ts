@@ -1,10 +1,15 @@
 import { EventEmitter } from "node:events";
 import { createElement as h, useState } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi, beforeAll, afterAll } from "vitest";
 import render from "../ink/render.js";
 import InputPrompt from "../components/input-prompt.js";
 import { DEFAULT_KEYBINDINGS, formatKeybindings, type Keybindings } from "../config/keybindings.js";
 import { writeClipboard } from "../ink/termio/clipboard.js";
+import { setKeyLabelStyle } from "../utils/key-labels.js";
+
+// Pin how keys are written so these assertions read the same on every platform.
+beforeAll(() => setKeyLabelStyle({ platform: "mac", glyphs: true }));
+afterAll(() => setKeyLabelStyle());
 
 vi.mock("../ink/termio/clipboard.js", () => ({ writeClipboard: vi.fn() }));
 vi.mock("../config/prompt-history.js", () => ({ loadPromptHistory: async () => [], savePromptHistory: async () => {} }));
@@ -46,7 +51,7 @@ describe("editExternal", () => {
 
   it("is bound to Ctrl+X Ctrl+E and listed in the keybindings overview", () => {
     expect(DEFAULT_KEYBINDINGS.editExternal).toEqual(["ctrl+x ctrl+e"]);
-    expect(formatKeybindings(DEFAULT_KEYBINDINGS).split("\n")).toContain("editExternal: Ctrl+X Ctrl+E");
+    expect(formatKeybindings(DEFAULT_KEYBINDINGS).split("\n")).toContain("editExternal: ⌃X ⌃E");
   });
 
   it("loads the edited draft back into the composer without submitting, keeping attachment tiles", async () => {

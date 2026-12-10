@@ -4,6 +4,7 @@ import { writeClipboard } from "../ink/termio/clipboard.js";
 import type { SessionRecord } from "../config/history.js";
 import { deleteSession, renameSession } from "../config/history.js";
 import { sessionPreview, wrapCells } from "./session-preview.js";
+import { formatKeyChoices, formatKeys, joinHints, keyHint } from "./key-labels.js";
 
 export interface PickSessionOptions {
   /**
@@ -365,7 +366,7 @@ export async function pickSession(
     // Top border carries the "Search" label; a hint sits on the right when there
     // is room. The label/hint are embedded in the horizontal rule.
     const title = " Search ";
-    const topHint = searchActive ? " Esc done " : nameFilter ? " / edit " : " click or / ";
+    const topHint = searchActive ? ` ${keyHint("escape", "done")} ` : nameFilter ? " / edit " : " click or / ";
     const dashBudget = Math.max(0, boxWidth - 2 - title.length - topHint.length);
     const topRule = `${borderColor}┌${title}${"─".repeat(dashBudget)}${topHint}┐\x1b[0m`;
 
@@ -419,8 +420,8 @@ export async function pickSession(
     lines.push(operationError
       ? `  \x1b[31m${operationError}\x1b[0m`
       : searchActive
-        ? `\x1b[2m  type to filter · Backspace delete · Enter/Esc done · Ctrl+N new\x1b[0m`
-        : `\x1b[2m  ↑↓/scroll · Enter/click resume · / search · ${editHint} · n new · q quit\x1b[0m`);
+        ? `\x1b[2m  ${joinHints(["type to filter", keyHint("backspace", "delete"), keyHint(["enter", "escape"], "done"), keyHint("ctrl+n", "new")])}\x1b[0m`
+        : `\x1b[2m  ${joinHints([formatKeyChoices(["up", "down", "scroll"]), keyHint(["enter", "click"], "resume"), keyHint("/", "search"), editHint, keyHint("n", "new"), keyHint("q", "quit")])}\x1b[0m`);
 
     // Header line 7 (conditional): the approval CTA banner. Shown whenever ANY
     // session needs approval, regardless of the active filters, so pending
@@ -529,7 +530,7 @@ export async function pickSession(
     if (items.length === 0) {
       lines.push("");
       lines.push("\x1b[2m  No sessions match the current filters.\x1b[0m");
-      lines.push(`\x1b[2m  Backspace to clear text · Tab/S/A to change facets · ${searchActive ? "Ctrl+N" : "n"} new session.\x1b[0m`);
+      lines.push(`\x1b[2m  ${formatKeys("backspace")} to clear text · ${formatKeyChoices(["tab", "S", "A"])} to change facets · ${formatKeys(searchActive ? "ctrl+n" : "n")} new session.\x1b[0m`);
     }
 
     if (items.length > pageSize) {
@@ -775,7 +776,7 @@ export async function pickSession(
         const title = session.title.replace(/[\x00-\x1f\x7f-\x9f]/g, " ");
         const headers = [
           `  Rename session "${title}"`,
-          "  Enter save · Esc cancel / back · click/drag select · release copies",
+          `  ${joinHints([keyHint("enter", "save"), keyHint("escape", "cancel / back"), "click/drag select", "release copies"])}`,
           "",
         ];
         let output = "\x1b[2J\x1b[H\x1b[?25h";

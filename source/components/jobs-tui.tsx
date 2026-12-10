@@ -3,6 +3,7 @@ import { useInput } from "../ink/index.js";
 import { ResourceManager, type ResourceAction } from "./resource-manager.js";
 import { createJobsAdapter, createJobSchedulesAdapter, jobCapabilities, deleteStoppedJobsAndSchedules, revokeSchedule, REVOKE_SCHEDULE_CONFIRM, stopJob, abandonJob, ABANDON_JOB_CONFIRM } from "../resources/job-adapters.js";
 import type { ResourceItem } from "../resources/types.js";
+import { joinHints, keyHint } from "../utils/key-labels.js";
 import type { ConfirmSubject, GrantAction, SessionPolicySnapshot } from "../background-jobs/types.js";
 import {
   backgroundConfirmationLines,
@@ -25,16 +26,16 @@ interface PendingConfirmation {
   resolve(ok: boolean): void;
 }
 
-const CONFIRM_CONTROLS = "y: Approve · n/ESC: Deny";
+const confirmControls = () => joinHints([keyHint("y", "Approve"), keyHint(["n", "escape"], "Deny")]);
 
 /** Fallback when the manager cannot render `confirmationDetails`. */
 function confirmationPrompt({ action, spec, subject }: PendingConfirmation): string {
   const info = describeBackgroundConfirmation(action, spec, subject);
-  return `${info.label}: ${info.command}? ${CONFIRM_CONTROLS}`;
+  return `${info.label}: ${info.command}? ${confirmControls()}`;
 }
 
 function confirmationDetails({ action, spec, subject }: PendingConfirmation): { lines: string[]; controls: string } {
-  return { lines: backgroundConfirmationLines(describeBackgroundConfirmation(action, spec, subject)), controls: CONFIRM_CONTROLS };
+  return { lines: backgroundConfirmationLines(describeBackgroundConfirmation(action, spec, subject)), controls: confirmControls() };
 }
 
 export function JobsTUI({ onExit, permissionMode, height }: JobsTUIProps) {

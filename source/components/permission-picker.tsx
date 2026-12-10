@@ -1,6 +1,7 @@
 import React, { useRef, useState } from "react";
 import { Box, Text, useInput } from "../ink/index.js";
 import { HoverText, pointerSelect, usePointerMotion } from "./hover-text.js";
+import { HINT_SEPARATOR, keyHint } from "../utils/key-labels.js";
 import { PERMISSION_MODES, type PermissionMode } from "../config/config.js";
 import { clampPermissionMode } from "../config/org-config.js";
 import { getTheme } from "../config/theme.js";
@@ -70,10 +71,10 @@ export function PermissionPicker({ current, floor, onDone }: Props) {
       <Box marginTop={1} flexDirection="column">
         <Text dimColor>Applies to this session and is saved for resume.</Text>
         <Box flexWrap="wrap">
-          <Text dimColor>↑/↓ Navigate · </Text>
-          <HoverText onClick={apply}>Enter Apply</HoverText>
-          <Text dimColor> · </Text>
-          <HoverText onClick={cancel}>Esc Cancel</HoverText>
+          <Text dimColor>{keyHint(["up", "down"], "Navigate") + HINT_SEPARATOR}</Text>
+          <HoverText onClick={apply}>{keyHint("enter", "Apply")}</HoverText>
+          <Text dimColor>{HINT_SEPARATOR}</Text>
+          <HoverText onClick={cancel}>{keyHint("escape", "Cancel")}</HoverText>
         </Box>
       </Box>
     </Box>

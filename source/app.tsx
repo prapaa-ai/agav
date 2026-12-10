@@ -62,6 +62,7 @@ import { getRandomHint } from "./utils/hints.js";
 import { getClipboardImage, type ClipboardImage } from "./utils/clipboard-image.js";
 import { getClipboardText } from "./utils/clipboard-text.js";
 import { useClipboardImageDetector } from "./hooks/use-paste-handler.js";
+import { formatKeys, keyHint, HINT_SEPARATOR } from "./utils/key-labels.js";
 import { KeybindingResolver, GLOBAL_ACTIONS, formatKeybinding, formatKeybindings, formatKeyStroke, formatUsableKeybinding, normalizeKeyEvent, type Keybindings } from "./config/keybindings.js";
 import { getLoopStatus, stopActiveLoop } from "./commands/loop.js";
 import { loadScheduledTasks, cronMatches, markTaskRun } from "./config/scheduler.js";
@@ -475,7 +476,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     const id = `sys-${++sysMessageId}`;
     const timer = setTimeout(clearExitConfirm, EXIT_CONFIRM_MS);
     exitConfirmRef.current = { id, timer };
-    setSystemMessages([{ id, role: "system", content: "Press Ctrl+C again to exit" }]);
+    setSystemMessages([{ id, role: "system", content: `Press ${formatKeys("ctrl+c")} again to exit` }]);
   }, [clearExitConfirm]);
   useEffect(() => () => {
     if (exitConfirmRef.current) clearTimeout(exitConfirmRef.current.timer);
@@ -2044,7 +2045,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
               return (
                 <>
                   {progress}
-                  <Text dimColor italic>{`  ${planDetailKey}: full plan`}</Text>
+                  <Text dimColor italic>{`  ${planDetailKey} full plan`}</Text>
                 </>
               );
             })()}
@@ -2113,12 +2114,12 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
               <Box flexDirection="column" marginBottom={1}>
                 <SubagentDisplay progress={focusedSubagent} mode="detail" />
                 <Box marginTop={1} paddingLeft={2} flexWrap="wrap" key={subagentSurface.revision}>
-                  <ConfirmControl label={`${subagentCancelKey}: cancel this subagent`} color="gray" bold={false} padded={false}
+                  <ConfirmControl label={`${subagentCancelKey} cancel this subagent`} color="gray" bold={false} padded={false}
                     surface={subagentSurface} onActivate={() => clickSubagentCancel(focusedSubagent.id)}
                     hovered={isSubagentHovered("cancel-one")} {...subagentHoverHandlers("cancel-one")} />
-                  <Text dimColor>{" · "}</Text>
+                  <Text dimColor>{HINT_SEPARATOR}</Text>
                   <Text dimColor={!isSubagentHovered("back")} inverse={isSubagentHovered("back")}
-                    {...subagentHoverHandlers("back")} onClick={onSubagentClick(backToSubagentOverview)}>Tab: back to overview</Text>
+                    {...subagentHoverHandlers("back")} onClick={onSubagentClick(backToSubagentOverview)}>{keyHint("tab", "back to overview")}</Text>
                 </Box>
               </Box>
             );
@@ -2165,11 +2166,11 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
               />
               {hasSubagents && (
                 <Box marginTop={1} paddingLeft={2} flexWrap="wrap" key={subagentSurface.revision}>
-                  <Text dimColor>{"↑↓: select · "}</Text>
+                  <Text dimColor>{keyHint(["up", "down"], "select") + HINT_SEPARATOR}</Text>
                   <Text dimColor={!isSubagentHovered("inspect")} inverse={isSubagentHovered("inspect")}
-                    {...subagentHoverHandlers("inspect")} onClick={onSubagentClick(() => inspectSubagent(selectedSubagentIdx))}>Enter: inspect</Text>
-                  <Text dimColor>{" · "}</Text>
-                  <ConfirmControl label={`${subagentCancelKey}: cancel all`} color="gray" bold={false} padded={false}
+                    {...subagentHoverHandlers("inspect")} onClick={onSubagentClick(() => inspectSubagent(selectedSubagentIdx))}>{keyHint("enter", "inspect")}</Text>
+                  <Text dimColor>{HINT_SEPARATOR}</Text>
+                  <ConfirmControl label={`${subagentCancelKey} cancel all`} color="gray" bold={false} padded={false}
                     surface={subagentSurface} onActivate={() => clickSubagentCancel(null)}
                     hovered={isSubagentHovered("cancel-all")} {...subagentHoverHandlers("cancel-all")} />
                 </Box>
@@ -2195,7 +2196,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
         {preview && (
           <AttachmentPreview
             content={preview}
-            closeKey="Esc"
+            closeKey={formatKeys("escape")}
             copyKey="c"
             columns={termCols}
           />

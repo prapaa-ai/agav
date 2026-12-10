@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import { createElement as h } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi, beforeAll, afterAll } from "vitest";
 import App from "../app.js";
 import Ink from "../ink/ink.js";
 import InputPrompt from "../components/input-prompt.js";
@@ -9,6 +9,11 @@ import { DEFAULT_KEYBINDINGS, type Keybindings } from "../config/keybindings.js"
 import type { AgavConfig } from "../config/config.js";
 import type { DisplayMessage } from "../components/message-list.js";
 import { stripAnsi } from "../utils/wrap-text.js";
+import { setKeyLabelStyle } from "../utils/key-labels.js";
+
+// Pin how keys are written so these assertions read the same on every platform.
+beforeAll(() => setKeyLabelStyle({ platform: "mac", glyphs: true }));
+afterAll(() => setKeyLabelStyle());
 
 // An action unbound with `[]` has no key to show, so the on-screen hints that
 // would name it are left out instead of rendering a blank shortcut.
@@ -59,8 +64,8 @@ describe("hints for unbound shortcuts", () => {
   it("shows the tool and plan detail hints with their default keys", async () => {
     await renderApp(DEFAULT_KEYBINDINGS, async frame => {
       await vi.waitFor(() => expect(frame()).toContain("Finished reading"));
-      expect(frame()).toContain("(Ctrl+K Ctrl+E to expand tools)");
-      expect(frame()).toContain("Ctrl+G: full plan");
+      expect(frame()).toContain("(⌃K ⌃E to expand tools)");
+      expect(frame()).toContain("⌃G full plan");
     });
   });
 
