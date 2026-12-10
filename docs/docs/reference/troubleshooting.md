@@ -22,6 +22,15 @@ agav --provider ollama --model llama3.2
 
 Use `OLLAMA_ENDPOINT` for remote or hosted installations.
 
+## HTTPS requests fail with a certificate error
+
+Agav always verifies TLS certificates. Release binaries trust the operating system's certificate store, so a corporate or proxy root CA installed there is accepted. If your network uses a root CA that is not in the system store, point `NODE_EXTRA_CA_CERTS` at its PEM file:
+
+```bash
+export NODE_EXTRA_CA_CERTS=/path/to/corporate-root-ca.pem
+agav
+```
+
 ## A file mention is rejected
 
 `@file` paths must stay inside the directory where Agav started. Start Agav higher in the repository, correct the relative path, or remove a symlink that resolves outside the workspace. A prompt can mention at most five unique files.
