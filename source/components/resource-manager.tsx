@@ -10,6 +10,14 @@ import { useSearch, SearchBar } from "./agents-search.js";
 import { wheelSelect, stepIndex } from "./wheel-select.js";
 import wrapText from "../ink/wrap-text.js";
 
+const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+function dropLastGrapheme(text: string): string {
+  const segments = [...graphemeSegmenter.segment(text)];
+  if (segments.length === 0) return "";
+  return text.slice(0, segments[segments.length - 1]!.index);
+}
+
 /** Returned by an action to open its own read-only view (e.g. a report) in the detail pane. */
 export interface ResourceActionView {
   detail: string;
@@ -288,7 +296,7 @@ export function ResourceManager({ adapter, onExit, actions = [], onBusyChange, h
           setView("list");
           setStatus(typeof result === "string" ? result : `Saved. ${adapter.notice ?? ""}`);
         });
-      } else if ((key.backspace || key.delete) && field) setValues((v) => ({ ...v, [field.name]: (v[field.name] ?? "").slice(0, -1) }));
+      } else if ((key.backspace || key.delete) && field) setValues((v) => ({ ...v, [field.name]: dropLastGrapheme(v[field.name] ?? "") }));
       else if (input && !key.ctrl && !key.meta) append(input);
       return;
     }
