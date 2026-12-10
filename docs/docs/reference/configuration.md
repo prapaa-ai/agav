@@ -83,7 +83,7 @@ Because the key fields are removed from project config, a value like `openaiApiK
 | `showThinking` | When `true`, stream the model's reasoning text (toggle at runtime with Ctrl+T by default; Cmd+T also works on macOS in terminals that report Cmd) |
 | `effort` | `minimal`, `low`, `medium`, `high`, or `max`; invalid values fall back to `medium` |
 | `maxTokens` | Maximum output tokens per model response |
-| `maxIterations` | Maximum agent/tool iterations per prompt; must be a positive integer; can be overridden at startup with `--max-turns` or `-c maxIterations` for the current session |
+| `maxIterations` | Maximum agent/tool iterations per prompt; must be a positive integer; can be overridden at startup with `--max-turns` or `-c maxIterations` for the current session. A turn that stops at the limit shows `Stopped at the <n>-step limit. Reply "continue" to keep going, or raise maxIterations.` |
 | `errorRetries` | Transient provider retries; must be zero or greater |
 | `providerIdleTimeout` | Idle timeout in milliseconds waiting for provider stream activity (positive safe integer 1–2147483647). When unset, `null`, or `"disabled"`, Agav adds no timer and retains provider SDK defaults. Can be overridden at startup with `--provider-idle-timeout`. |
 | `permissionMode` | `ask`, `auto-accept`, or `deny-writes` |
@@ -99,7 +99,7 @@ Because the key fields are removed from project config, a value like `openaiApiK
 | `backgroundAutomation` | `on` (default) or `paused`. `paused` makes `agav job tick` and `agav job daemon` do nothing. Global config only. |
 | `hooks` | Optional commands for `afterEdit`, `afterShell`, and `preCommit` |
 | `theme` | Partial terminal color overrides |
-| `statusBar` | Footer (status bar) layout: which segments appear and in what order. Managed interactively with [`/customize`](/reference/slash-commands); a saved layout is reconciled against the current segment catalog on each start, so newer or older builds never corrupt the footer. |
+| `statusBar` | Footer (status bar) layout: which segments appear and in what order, saved as an array of `{ "id": …, "enabled": … }` entries. Segment IDs: `model`, `effort`, `messages`, `usage`, `duration`, `speed` (output tokens per second for the last response, e.g. `42 tok/s`; off by default), `permission` (shown only when the effective mode is not `ask`), `sandbox`, `session`, `workspace` (project directory and git branch, or short commit when detached, e.g. `agav (main)`), and `hint` (the tip line below the status). Managed interactively with [`/customize`](/reference/slash-commands); a saved layout is reconciled against the current segment catalog on each start, so newer or older builds never corrupt the footer. |
 | `mcpServers` | Named MCP server definitions (stdio and remote) |
 | `agentMarketplace` | URL of the agent marketplace (supports `https://` and `file://`). Defaults to the official marketplace. Set `AGAV_MARKETPLACE_URL` to override without editing the config file. |
 

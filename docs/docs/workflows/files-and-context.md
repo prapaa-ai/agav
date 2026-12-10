@@ -22,7 +22,7 @@ Compare @src/config.ts with @"docs/config reference.md".
 
 Agav resolves `@mentions` within the current working directory only. Absolute paths are rejected, and paths cannot escape through `..` or symlinks. Agav supports at most five unique resolved paths per prompt; mentioning the same file more than once still counts as one attachment. Type `@@` for a literal `@`.
 
-Text files are included directly when they are small enough. If a mentioned text file exceeds 500 lines or 100KB, Agav replaces the full contents with a structure outline and warning instead of silently flooding model context. In the terminal UI, `@` paths support Tab completion, including directory completion with a trailing `/`.
+Text files are included directly when they are small enough. If a mentioned text file exceeds 500 lines or 100KB, Agav replaces the full contents with a structure outline and warning instead of silently flooding model context. In the terminal UI, `@` paths support Tab completion, including directory completion with a trailing `/`. Completing with the caret in the middle of an `@` path replaces the whole path, including a quoted one, rather than inserting the suggestion before the rest of the token.
 
 Directory mentions are supported through `@mentions` only, not through `read_file`. Directory context is non-recursive: Agav inspects immediate files only, includes at most 20 files, and shows at most 100 lines per text file.
 
@@ -56,7 +56,9 @@ Large text pastes become numbered attachments so the prompt stays readable. Text
 
 Paste the same text again immediately, without editing the prompt, to expand the latest attachment into editable text. The “paste again to expand” hint appears only while that action is available. Expansion opens at the beginning of the pasted text; use **↑/↓** to navigate its visual rows. Long input scrolls with the caret and shows the visible row range, so you can inspect and edit the full paste. Editing the prompt clears repeat-paste eligibility; pasting again then creates a new attachment.
 
-Paste an image from the clipboard to attach it when the terminal and operating system integration supports clipboard image extraction. Clipboard images are saved under `.agav/images/` in the working directory and rely on platform clipboard helpers: on macOS, `pngpaste` or `osascript`; on Linux, `wl-paste` (Wayland) or `xclip` (X11). On native Windows, save the image as a local file and attach it with `@<path>` instead. Use `/open` to list registered session attachments and `/open <n>` to open or preview one. Backspace immediately after an attachment label removes it before submission.
+Paste an image from the clipboard to attach it when the terminal and operating system integration supports clipboard image extraction. Clipboard images are saved under `.agav/images/` in the working directory and rely on platform clipboard helpers: on macOS, `pngpaste` or `osascript`; on Linux, `wl-paste` (Wayland) or `xclip` (X11). On native Windows, save the image as a local file and attach it with `@<path>` instead. Use `/open` to list registered session attachments and `/open <n>` to open or preview one. Backspace immediately after an attachment label, or Delete immediately before one, removes that attachment before submission.
+
+Drag an image file onto the terminal to attach it. Most terminals paste the dropped file's path, and when a paste consists only of paths to existing PNG, JPEG, GIF, WebP, or BMP files, each becomes an image attachment instead of text. Quoted paths, backslash-escaped spaces, and `file://` URLs work. If any of the files is missing, unsupported, or over 20 MB, the paste is inserted as text instead; an oversized image also shows a notice. Image labels show the size read from the image file itself.
 
 ## Run a shell command
 
@@ -69,8 +71,6 @@ Agav uses `/bin/sh` for direct commands on macOS and Linux and `cmd.exe` on nati
 | Agav prompt on macOS/Linux | `! cat error.log` |
 | Agav prompt on native Windows | `! type error.log` |
 | Windows PowerShell, outside Agav | `Get-Content -Raw -Encoding UTF8 .\error.log` |
-
-Drag an image file onto the terminal to attach it. Most terminals paste the dropped file's path, and when a paste consists only of paths to existing PNG, JPEG, GIF, WebP, or BMP files, each becomes an image attachment instead of text. Quoted paths, backslash-escaped spaces, and `file://` URLs work. If any of the files is missing, unsupported, or over 20 MB, the paste is inserted as text instead; an oversized image also shows a notice. Image labels show the size read from the image file itself.
 
 ## Ask a side question
 

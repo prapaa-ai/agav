@@ -100,7 +100,7 @@ agav --output-schema '{"type":"object","required":["summary"]}' -P "summarize"
 
 In Windows PowerShell, prefer the quoted `'@schema.json'` file form to avoid embedded JSON quotes in native arguments.
 
-`--output-schema` is print-mode only. Schema mode buffers output even when `--stream` is present. Agav validates JSON, retries once with correction instructions if the iteration budget allows, then prints only the validated JSON value. Invalid schemas, provider errors, or output that remains invalid return exit code `1`; success returns `0`.
+`--output-schema` is print-mode only: without `-P` it exits with an error. An empty value, invalid JSON, or a schema that is not a JSON object or boolean is rejected before any model request. Schema mode buffers output even when `--stream` is present. Agav validates JSON, retries once with correction instructions if the iteration budget allows, then prints only the validated JSON value. Invalid schemas, provider errors, or output that remains invalid return exit code `1`; success returns `0`.
 
 Keep secrets in environment variables and use an appropriately narrow tool policy for CI jobs.
 
@@ -116,6 +116,8 @@ agav --trajectory "print-trace.json" -P "summarize this repository"
 The versioned JSON records the provider, model, timestamps, aggregate token usage (including cache reads and writes), and ordered messages with tool calls and results. It keeps the recorded history through compaction and retries. It may contain prompts, file contents, and tool output: image bytes are omitted, but secrets are not redacted. Write to a protected location and review before sharing.
 
 The destination’s parent directory must already exist. Agav attempts to write completed history even on provider or output-schema validation failure; a startup failure or hard kill may leave no file. An export write failure is reported on stderr and returns exit code `1`. The flag does not change stdout formatting and is not supported in interactive mode.
+
+To save the same one-shot run as fine-tuning data instead, use `--export-jsonl <path>` (distillation JSONL with available reasoning) or `--export-openai <path>` (strict OpenAI SFT JSONL). They work with `agav run` and `-P` only, and only one can be used per run. See [Training JSONL](/workflows/sessions-and-memory#training-jsonl-distillation-vs-openai-sft) for the formats.
 
 ## Output recovery and stopping jobs
 

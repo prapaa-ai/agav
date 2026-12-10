@@ -33,7 +33,7 @@ Ordinary `/exit` or Ctrl+C requests durable, generation-bound cancellation of a 
 
 > **Windows:** `~/.agav/` paths resolve to `%USERPROFILE%\.agav\`.
 
-`agav --resume` opens a picker listing all saved sessions, with the total count shown in the header. You can move the selection with `↑/↓`, `j/k`, or the mouse wheel, or click a row to resume it. Press `Enter` to resume the selected session, `D` to delete saved or terminal sessions (not active workers), `M` or `R` to rename active or terminal sessions, `N` to start a new session instead of resuming one (`Ctrl+N` also works while typing in the search bar), and `Esc` or `q` to cancel. In the rename view, type the new name and press `Enter` to save, or press `Esc` to cancel and return to the list without renaming.
+`agav --resume` opens a picker listing all saved sessions, with the total count shown in the header. You can move the selection with `↑/↓`, `j/k`, or the mouse wheel, or click a row to resume it. Press `Enter` to resume the selected session, `D` to delete saved or terminal sessions (not active workers), `M` or `R` to rename active or terminal sessions, `N` to start a new session instead of resuming one (`Ctrl+N` also works while typing in the search bar), and `Esc` or `q` to cancel. When the terminal is tall enough, a preview below the list shows the highlighted session's last prompt and the start of its last reply, each cut to two lines. In the rename view, type the new name and press `Enter` to save, or press `Esc` to cancel and return to the list without renaming.
 
 Filter the picker by session name with `/` or a click in its search bar. While search is focused, `Enter` or `Esc` finishes editing the search without resuming a session or closing the picker. Outside search, `Tab` cycles project scope, `s` toggles updated/created sorting, and `a` cycles all/running/needs-approval status filters. The running filter includes workers waiting for approval; an approval banner highlights sessions needing a decision. This name filter is separate from `/search`, which searches saved messages, names, and titles.
 
@@ -41,7 +41,9 @@ Note: resuming a session created with `--max-turns` keeps the session's own hist
 
 A session also remembers its permission mode. If you changed the mode mid-session with [`/permission`](/reference/slash-commands) (for example escalating to `auto-accept` or tightening to `deny-writes`), resuming restores that saved mode rather than the configured launch default. An explicit `-c permissionMode=...` (or `--config permissionMode=...`) at startup overrides the saved mode. Dedicated `--auto-accept` (`-y`) or `--deny-writes` flags take precedence over `-c`, regardless of argument order, and an organization minimum is always enforced. See [Security → Changing the mode during a session](/reference/security#changing-the-mode-during-a-session).
 
-`/resume` opens the same interactive picker in newest-first order. If a prefix matches multiple sessions, `/resume <prefix>` lists up to 10 full IDs and titles so you can choose one without loading a session. `/search` performs a case-insensitive substring search across saved names, titles, message text, and string tool results. It returns up to 10 matching sessions and up to 3 snippets per session. To reopen a result directly, use its ID prefix with `agav --resume <id-prefix>`.
+Unsent composer text is saved with the session too. If you exit, detach, or switch sessions with a draft in the composer, resuming that session restores the draft with the caret at its end. Only sessions that already have saved history keep a draft. Attachment labels are dropped from the saved draft, text carrying an Agav API key is never saved, and the saved draft is cleared once you send or empty it.
+
+`/resume` opens the same interactive picker in newest-first order. If a prefix matches multiple sessions, `/resume <prefix>` lists up to 10 full IDs and titles so you can choose one without loading a session. `/search` performs a case-insensitive substring search across saved names, titles, message text, and string tool results. It returns up to 10 matching sessions and up to 3 snippets per session, with each match highlighted (bracketed when color is off). Each result ends with a `/resume <id-prefix>` line using the shortest prefix of at least eight characters that is unambiguous among resumable sessions; run it inside Agav, or use the prefix with `agav --resume <id-prefix>` from your shell.
 
 The footer shows the saved session name when set. Run `/status` for the full session ID and available saved title.
 
@@ -223,6 +225,8 @@ A practical pattern is to branch before a risky refactor, compare the result wit
 
 Agav automatically compacts long histories and preserves a summary of important decisions, paths, bugs, and preferences. Run `/compact` to force compaction. Use `/context` to see what the context window currently holds. Its Used and Free rows are an estimate of current occupancy, not cumulative token usage. The session totals it also lists add up every request in the session, so they can exceed the context window. While a turn is running, `/context` is a snapshot of committed messages and excludes the output still being generated. When a compaction summary exists, press `Ctrl+O` in the UI to show or hide it.
 
+Switching models with `/model`, `/fast`, or `/deep` warns when the conversation already fills 80% or more of the new model's known context window, and suggests `/compact`.
+
 `/context` answers what the window holds now; `/usage` answers where the session's tokens went. Below the recorded totals, `/usage` estimates cumulative input by component from the content Agav sent with each request, so a tool result resent on three requests counts three times, even after compaction removes it from view. The breakdown is saved with the session as numbers only. A session saved before `/usage` existed reports its breakdown as unavailable, or as incomplete once new requests are added, rather than reconstructing it from the current transcript.
 
 If Agav asks for the context window of an unlisted model, enter the known count in tokens. You can paste a comma-grouped count such as `32,768`, or press Esc to use the displayed default.
@@ -243,7 +247,7 @@ If Agav asks for the context window of an unlisted model, enter the known count 
 | `/forget <memory name>` | Remove the saved memory named `<memory name>`. |
 | `/memory clear` | Remove every memory for the active project. |
 
-Memories persist facts that should survive sessions, such as user preferences, corrections, project decisions, and references. They are scoped by Git repository root when available, otherwise by the current working directory. Agav stores them under `~/.agav/projects/<hash>/memory/` and injects them into the system prompt on later turns.
+Memories persist facts that should survive sessions, such as user preferences, corrections, project decisions, and references. They are scoped by Git repository root when available, otherwise by the current working directory. Agav stores them under `~/.agav/projects/<hash>/memory/` and injects them into the system prompt on later turns. `/status` shows how many memories are saved and lists the global and project instruction files in use, with their paths and sizes, without printing their contents.
 
 ```text
 /remember Use pnpm for this repository.

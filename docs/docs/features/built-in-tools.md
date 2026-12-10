@@ -13,7 +13,7 @@ Agav exposes these tools to its agent loop.
 | `read_file` | Read text ranges and preview images, PDFs, and Office documents |
 | `write_file` | Create or replace a file |
 | `edit_file` | Replace an exact string in a file; use the optional one-based `occurrence` to select a match when text repeats |
-| `find_files` | Find files by glob; use `relative_paths: true` for paths relative to the search directory. A matching file searched directly is shown by its basename in relative mode. Set `max_results` to a positive safe integer to change the default cap of 200 files. |
+| `find_files` | Find files by glob; use `relative_paths: true` for paths relative to the search directory. A matching file searched directly is shown by its basename in relative mode. Name matching is case-sensitive with native Unix `find` and case-insensitive in the fallback (always used on Windows); set `ignore_case` to `true` or `false` for the same behavior on every platform. Set `max_results` to a positive safe integer to change the default cap of 200 files. |
 | `grep_search` | Search file contents with regular expressions or literal text |
 | `list_directory` | List a directory; optionally set `type` to `files` or `directories` |
 | `overview` | Map a repository's directory and symbol structure |
@@ -25,7 +25,7 @@ Agav exposes these tools to its agent loop.
 | `edit_notebook` | Change a notebook cell or its type |
 | `web_search` | Search the web with DuckDuckGo (opt-in; see note below) |
 | `fetch_url` | Send an HTTP request and return the response. Use `HEAD` for status without a body |
-| `github` | Create, view or comment on GitHub pull requests and issues |
+| `github` | Create, list, view, or comment on GitHub pull requests and issues |
 | `update_plan` | Update the active plan's current step |
 | `save_memory` | Persist durable project or user context |
 | `subagent` | Delegate an independent task |
@@ -41,10 +41,26 @@ cells.
 Set `cell_type` to `code`, `markdown`, or `raw` to filter cells within the
 selected range. The default, `all`, includes every cell type. Filtered results
 keep their original cell numbers. Cached text output is included by default;
-set `include_outputs: false` to return just the selected cells’ source
-and metadata such as cell numbers and types.
+saved Jupyter error output appears as the exception name and message, such
+as `ValueError: bad input`, without the traceback. Set
+`include_outputs: false` to return just the selected cells’ source and
+metadata such as cell numbers and types.
 
-`web_search` is off by default. Enable it per session with the [`--search`](/reference/cli) flag, or turn it on by default with the `search` field in [configuration](/reference/configuration). Search requests time out after 30 seconds and report an error rather than waiting indefinitely. The optional `max_results` argument accepts integers from 1 to 30 and defaults to 8. The tool may return fewer results if the provider returns fewer matches.
+Set `include_execution_count: true` to label code cells with their saved
+execution count, or `none` when no count is saved. Set
+`include_metadata: true` to show each cell’s non-empty metadata as JSON;
+metadata over 2,000 bytes per cell, or nested too deeply, is replaced by an
+omission notice. Set `index_only: true` to list just the matching cell
+numbers and types, such as `Cell 3 [code]`, without sources, outputs,
+metadata, or execution counts. The range and `cell_type` filter still apply.
+
+`edit_notebook` replaces the whole source of one cell, numbered from 1, and
+can set `cell_type` to `code`, `markdown`, or `raw`. Editing a code cell
+clears its saved outputs and resets its execution count, so stale results do
+not remain beside the new source. Markdown cells and cells converted to
+`raw` have those code-only fields removed.
+
+`web_search` is off by default. Enable it per session with the [`--search`](/reference/cli) flag, or turn it on by default with the `search` field in [configuration](/reference/configuration). Search requests time out after 30 seconds and report an error rather than waiting indefinitely. The optional `max_results` argument accepts integers from 1 to 30 and defaults to 8. The tool may return fewer results if the provider returns fewer matches. A blank or whitespace-only query is rejected before any request is sent. Each result lists its title, URL, and the snippet from that result only; a result without a snippet does not borrow another result's text. A result whose redirect URL cannot be decoded is skipped, and the remaining results are still returned.
 
 Connected MCP servers, installed plugins, and active skills can add more tools.
 
@@ -141,9 +157,11 @@ locations, specify it (or a path inside it) explicitly as `path`.
 
 `run_tests` supports `pytest`, `vitest`, `jest`, `go`, and `cargo`. It detects the framework from the working directory, or accepts a `framework` override. `path` selects a test target, not a new working directory; Cargo treats it as a test-name filter. If detection fails, specify the framework or use `run_command` for the project's own test script.
 
+Detection checks the working directory for these files, in order: `pytest.ini`; `setup.cfg` with a `[tool:pytest]` section; `pyproject.toml` with a `[tool.pytest]` or `[tool.pytest.ini_options]` section; `vitest.config` with a `.ts`, `.js`, `.mts`, `.cts`, `.mjs`, or `.cjs` extension; `jest.config.ts`, `.js`, or `.cjs`; `go.mod`; and `Cargo.toml`. A `setup.cfg` or `pyproject.toml` without a pytest section does not select pytest. Agav then checks `package.json` dependencies for `vitest` or `jest`, and finally uses Unix `find` to look for `test_*.py` files up to three directory levels deep.
+
 `run_tests` uses the same auto-detected OS sandbox, network policy, credential filtering, and `sandboxRequired` enforcement as `run_command`. It has no `sandbox` parameter or Docker override. If a required sandbox is unavailable or cannot launch, tests are refused without an unsandboxed retry.
 
-The test process defaults to a **120-second timeout**; set `timeout_ms` to an integer from **1 to 600,000** (10 minutes) to override it. A timeout is a failure even if partial output shows passing tests. The runner has a **1 MiB output-buffer limit per stream**, separate from `run_command`'s streaming capture. Results show framework and actual test pass/fail counts, up to ten highlighted failures, and short traceback excerpts. Failed or inconclusive runs also show the last **2,000 characters** of raw output, plus any process error; this is not a full log.
+The test process defaults to a **120-second timeout**; set `timeout_ms` to an integer from **1 to 600,000** (10 minutes) to override it. A timeout is a failure even if partial output shows passing tests. The runner has a **1 MiB output-buffer limit per stream**, separate from `run_command`'s streaming capture. Results show framework and actual test pass/fail counts (plus pytest's skipped count when nonzero), up to ten highlighted failures, and short traceback excerpts. Highlighted failures name each failing test, including the full name of a failing Go subtest (such as `TestParse/invalid`) and each failing Cargo test. Failed or inconclusive runs also show the last **2,000 characters** of raw output, plus any process error; this is not a full log.
 
 Agav attaches structured verification metadata with `status`, `passed`, `failed`, `errors`, and `exitCode`:
 
@@ -188,6 +206,21 @@ Agav combines language-server results with file reads and repository search. If 
 
 `github` requires the `gh` CLI to be installed and authenticated. Set `repo` to `OWNER/REPO` or `HOST/OWNER/REPO`, or omit it to use `gh` repository discovery. Use `operation: "comment_issue"` or `"comment_pr"` with a positive issue or PR `number` and non-empty `body`.
 
+`list_prs` and `list_issues` accept optional filters, which other operations reject:
+
+| Filter | Values |
+| --- | --- |
+| `state` | `open` (default), `closed`, or `all`; `list_prs` also accepts `merged` |
+| `limit` | An integer from 1 to 100; omit it to use the `gh` default |
+| `label` | One label name, such as `good first issue`; commas and quotes are rejected |
+| `author` | A GitHub login, or `@me` for the authenticated user |
+
+## Tool activity in the transcript
+
+A running tool call shows its elapsed time once it has run for 3 seconds; the timer does not advance while a confirmation is pending. Skill activations show the skill name, and MCP resource reads show the resource URI with any `user:password@` credentials removed.
+
+`edit_file` and `write_file` results show added and removed line counts, such as `+12` and `−3`, and preview the first 40 diff lines. The [tool detail panel](/reference/keybindings) (`Ctrl+K Ctrl+E` by default) shows the five most recent tool results, with the full diff for each edit; truncated diff previews of those results include a hint with the shortcut.
+
 ## Confirmations and undo
 
 Writes, edits, and sensitive commands can display a confirmation prompt. Edit confirmations include a diff. `edit_file` treats replacement text literally, including dollar patterns such as `$&`. Choosing the session-wide approval option releases ordinary queued confirmations as well, but does not approve `fetch_url` mutations that require explicit per-call consent.
@@ -229,7 +262,7 @@ The buffered runners used by some integrations still enforce their own output-bu
 
 Set `include_headers: true` to include response headers before the body. The default is `false`. Repeated fields stay on separate lines. Credential headers, including `Set-Cookie`, are redacted, and the block is capped at **8,000 UTF-8 bytes** of header lines with a truncation marker. Control characters in the reason phrase and displayed headers are escaped.
 
-HEAD returns only status and rejects a request body. GET and HEAD are read-only for permission checks and run without a confirmation prompt. POST, PUT, PATCH, and DELETE are blocked in `deny-writes` and require explicit approval for each call in other modes, including `auto-accept`. This requirement still applies if `fetch_url` is allowlisted or you choose “always.” Agav refuses these methods when no confirmation handler is available.
+HEAD returns only status (plus headers when `include_headers` is true) and rejects a request body. GET and HEAD are read-only for permission checks and run without a confirmation prompt. POST, PUT, PATCH, and DELETE are blocked in `deny-writes` and require explicit approval for each call in other modes, including `auto-accept`. This requirement still applies if `fetch_url` is allowlisted or you choose “always.” Agav refuses these methods when no confirmation handler is available.
 
 To protect against server-side request forgery (SSRF), `fetch_url` accepts only HTTP(S) URLs and blocks loopback, private, link-local, reserved, and cloud metadata addresses. Agav rejects hostnames that resolve to any blocked address and pins each connection to a validated address. It applies the same destination checks to every redirect and follows at most five redirects. Cross-origin redirects strip `Authorization`, `Cookie`, and `Proxy-Authorization`. See [HTTP request safety](/reference/security#http-request-safety).
 

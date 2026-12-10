@@ -187,11 +187,11 @@ See [Figma's remote MCP setup](https://developers.figma.com/docs/figma-mcp-serve
 
 ## Exposed capabilities
 
-- **Tools** are registered in the main tool pool with their server name prefixed to the tool name and shown in the description. MCP tools are not in the built-in safe list, so they **require user confirmation** before each call unless you are in `auto-accept` mode or the tool is explicitly allowed via `--permission`.
+- **Tools** are registered in the main tool pool with their server name prefixed to the tool name and shown in the description. Agav follows the server's tool-list pages (up to 100), so tools on later pages are discovered too; if a later page fails, that server fails to start rather than exposing a partial catalog. MCP tools are not in the built-in safe list, so they **require user confirmation** before each call unless you are in `auto-accept` mode or the tool is explicitly allowed via `--permission`.
 - **Resources** are summarized in model context and read on demand through `mcp_read_resource`.
-- **Prompts** become slash commands. Agav requests the rendered prompt from the owning server and submits its messages to the conversation.
+- **Prompts** become slash commands. Agav requests the rendered prompt from the owning server and submits its messages to the conversation. Arguments are whitespace-separated values, assigned in the order the server declares them. The command's argument hint shows required arguments as `<name>` and optional ones as `[name]`; if a required argument is missing, Agav prints `Missing required argument: <name>` with the usage and does not call the server.
 
-If one server fails to start, Agav continues without it. Run `/mcp` to see connected servers or servers requiring sign-in, or `/debug` for discovered resource and prompt counts. Completed MCP tool results in the interactive UI identify the server.
+If one server fails to start, Agav continues without it. Run `/mcp` to see every configured server and its state, or `/debug` for discovered resource and prompt counts. Completed MCP tool results in the interactive UI identify the server.
 
 To see which servers are configured without connecting to any of them, run `agav mcp list`. It prints each server name in name order with `local` or `remote`, or `No MCP servers configured.`, and never starts a subprocess, opens a connection or begins OAuth. It does not print URLs, commands, environment values or headers.
 

@@ -61,7 +61,9 @@ Foreground main-agent directives remain in memory for subsequent main-agent turn
 
 For a targeted verification run, ask Agav to use `run_tests` with a test path and, if needed, `timeout_ms` up to `600000` (10 minutes). A timeout is a failed verification even if the partial output reports passing tests.
 
-Run `/undo list` to inspect the in-memory stack of tracked file changes, even during a turn. Once idle, run `/undo <n>` with the number from the current list to revert just that entry, or bare `/undo` to revert the most recent tracked change. If the same text occurs several times in a file, ask the agent to target the specific one-based `occurrence` with `edit_file` rather than replacing every match.
+After a turn that used tools, a dim line below the reply summarizes it, for example `Done in 2m 14s · 9 tool calls · 3 files edited`, or `Stopped after …` for a cancelled or failed turn. Files count only when a write or edit succeeded. Turns without tool calls get no line, and the line is display-only: it is not sent to the model or exported.
+
+Run `/undo list` to inspect the in-memory stack of tracked file changes, even during a turn. Run `/undo show <n>` to preview the diff that `/undo <n>` would apply without changing files. Once idle, run `/undo <n>` with the number from the current list to revert just that entry, or bare `/undo` to revert the most recent tracked change. If the same text occurs several times in a file, ask the agent to target the specific one-based `occurrence` with `edit_file` rather than replacing every match.
 
 ## Independent subagents
 

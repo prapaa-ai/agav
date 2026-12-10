@@ -26,7 +26,7 @@ agav --provider openai --model gpt-5.4-mini --deny-writes
 
 `--deny-writes` lets Agav inspect the repository while blocking write and approval-required tools. It is a [tool permission mode](/reference/security#deny-writes-mode), not an operating-system sandbox. Replace the provider and model if you configured a different one.
 
-The interactive session opens with a compact shell logo (braille on macOS/Linux, block characters on Windows), `Agav v<version>`, and **Stay in the Shell.**, followed by a dim line with the launch provider/model and project directory (for example `anthropic/claude-sonnet-4-5 · ~/Repos/agav`, with the path shortened to fit). The text sits beside the logo on wider terminals and stacks below it on narrow ones. The footer shows your provider, model, effort, and session token usage; the logo is a static banner, not a new thinking animation.
+The interactive session opens with a compact shell logo (braille on macOS/Linux, block characters on Windows), `Agav v<version>`, and **Stay in the Shell.**, followed by a dim line with the launch provider/model and project directory (for example `anthropic/claude-sonnet-4-5 · ~/Repos/agav`, with the path shortened to fit). The text sits beside the logo on wider terminals and stacks below it on narrow ones. The footer shows your provider, model, effort, session token usage, and the project directory with its git branch; the logo is a static banner, not a new thinking animation.
 
 ## 3. Ask a focused first question
 
@@ -92,7 +92,7 @@ git status --short
 git diff
 ```
 
-These commands distinguish Agav's work from changes that already existed. Use `/undo list` and `/undo <n>` to revert a specific Agav file change, or use your normal Git workflow afterward.
+These commands distinguish Agav's work from changes that already existed. Use `/undo list` to see Agav's tracked file changes, `/undo show <n>` to preview the diff a revert would apply, and `/undo <n>` to revert a specific change, or use your normal Git workflow afterward.
 
 ## Tips for longer sessions
 

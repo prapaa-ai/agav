@@ -13,7 +13,7 @@ Agav needs one model provider. The easiest path is:
 3. launch Agav with that provider and model
 4. ask one read-only question to confirm it works
 
-Anthropic is the default provider, with `claude-sonnet-5-5` on a fresh 0.2.9 configuration. If that provider is not configured, plain `agav` can select another configured cloud provider. Use `--provider ollama` for a local Ollama server; it is not discovered as a fallback. If you are not sure which provider to pick, use OpenAI, Anthropic, or Gemini if you already have an API key. Use OpenRouter if you want access to multiple providers behind a single key. Use NVIDIA NIM for NVIDIA-hosted models. Use DeepSeek for DeepSeek's own models. Use Ollama if you already have it installed, or [run a local model through an OpenAI-compatible server](/getting-started/local-models) with llama.cpp or LM Studio. Use Vertex AI if you already run on Google Cloud and want Gemini or Claude billed through that project.
+Anthropic is the default provider, with `claude-sonnet-5-5` on a fresh configuration. If that provider is not configured, plain `agav` can select another configured cloud provider. Use `--provider ollama` for a local Ollama server; it is not discovered as a fallback. If you are not sure which provider to pick, use OpenAI, Anthropic, or Gemini if you already have an API key. Use OpenRouter if you want access to multiple providers behind a single key. Use NVIDIA NIM for NVIDIA-hosted models. Use DeepSeek for DeepSeek's own models. Use Ollama if you already have it installed, or [run a local model through an OpenAI-compatible server](/getting-started/local-models) with llama.cpp or LM Studio. Use Vertex AI if you already run on Google Cloud and want Gemini or Claude billed through that project.
 
 ## Fastest path
 
@@ -185,7 +185,7 @@ Or set it in `~/.agav/config.json`:
 }
 ```
 
-Context window sizes are detected automatically from the DeepSeek API. The API base URL is `https://api.deepseek.com`.
+Context window sizes are detected automatically from the DeepSeek API. The API base URL is `https://api.deepseek.com`. Reasoning that DeepSeek streams as `reasoning_content` is shown as thinking while the response streams.
 
 ## Anthropic
 
@@ -200,6 +200,8 @@ agav --provider anthropic --model claude-sonnet-5-5
 export GEMINI_API_KEY="your-key"
 agav --provider gemini --model gemini-3.5-flash-lite
 ```
+
+Gemini 3 and later models use Google's Interactions API, on both this provider and Vertex AI. Requests are stateless: Agav sends the conversation with each request and asks Google not to store it, so compaction, branching, resume, and model switching work as with other providers. Thought summaries are requested and shown as thinking. Gemini 2.x models keep using `streamGenerateContent`. If the Interactions API returns 404 for a model, Agav falls back to the older endpoint for that model. To force the older endpoints for Gemini and Vertex AI, set `AGAV_GEMINI_API=generate-content`.
 
 ## Vertex AI
 
@@ -224,6 +226,8 @@ Vertex AI `/deep` selects `vertex/claude-opus-5-5`, which requires `vertexAILoca
 
 The service account's `project_id`, `client_email`, `private_key`, and optional `token_uri` are read from the JSON file. Agav exchanges the signed credentials for a short-lived OAuth token and refreshes it automatically. Vertex AI's implicit Gemini caching and Claude's ephemeral prompt caching are used automatically when supported.
 
+Gemini 3 and later models use the [Interactions API](#google-gemini) only with location `global`, `us`, or `eu`. Other locations, and Gemini 2.x models, use Vertex AI's OpenAI-compatible Chat Completions endpoint.
+
 **Protect the key file.** The service-account JSON holds an unencrypted private key that can act as that service account against your entire Google Cloud project. Unlike the API keys Agav encrypts into `config.json`, this file is yours to secure: keep it outside the repository, `chmod 600` it (on Windows, use file properties to restrict access to your user account), and grant the service account only the `roles/aiplatform.user` role it actually needs.
 
 ## Ollama
@@ -243,7 +247,9 @@ agav --provider ollama --model llama3.2
 
 For a remote Ollama server, set `OLLAMA_ENDPOINT` and, when required, `OLLAMA_API_KEY`. Use the server root URL, not an `/api` or `/v1` path. `OLLAMA_HOST` and `OLLAMA_PORT` are alternatives when no full endpoint is configured. For hosted endpoints that require authentication for model discovery, pass `--model` explicitly: startup discovery queries `/api/tags` without an API key, even though the Ollama provider sends the key on its own requests.
 
-Agav uses the model's reported context length up to a default cap of 32,768 tokens. Set `AGAV_OLLAMA_NUM_CTX` to change that cap; lowering it can help on memory-constrained machines.
+Agav uses the model's reported context length up to a default cap of 32,768 tokens. Set `AGAV_OLLAMA_NUM_CTX` to change that cap; lowering it can help on memory-constrained machines. Only a positive whole number replaces the cap; an empty, zero, negative, or fractional value is ignored.
+
+`--ollama-port` and `-c ollamaPort=` must be digits only, from 1 to 65535; anything else exits with an error before startup.
 
 ## `/fast` and `/deep` models
 
@@ -301,6 +307,8 @@ What files are in this repository? Do not change anything.
 
 If Agav reports a missing key, confirm that the matching environment variable is set in the same terminal where you launched Agav. An explicitly selected provider will not silently use a different provider.
 
+If the provider rejects the key (HTTP 401 or 403, or Google's invalid-key error), the error is followed by a hint naming the active provider's environment variable and config field, for example `Check ANTHROPIC_API_KEY or anthropicApiKey in config, or run /model to switch provider`. When an organization gateway supplies the credential, the hint suggests re-enrolling with `/login --auth-code` (or `/login --device` on a headless machine) instead.
+
 If the key is set but Agav still cannot connect:
 
 - open a fresh terminal and set the variable again
@@ -311,6 +319,6 @@ If the key is set but Agav still cannot connect:
 - for remote Ollama, confirm `OLLAMA_ENDPOINT`, or `OLLAMA_HOST` plus `OLLAMA_PORT`
 - for Vertex AI, confirm `VERTEX_AI_CREDENTIALS_PATH` points at a readable service-account JSON file, and check `VERTEX_AI_LOCATION` if a Claude model requires a specific region
 
-You can switch providers or models later with `/model`. To save defaults, see [configuration](/reference/configuration). Keep cloud API keys out of project configuration and version control.
+You can switch providers or models later with `/model`. For Anthropic and Gemini, the picker includes every page of the provider's model list. To save defaults, see [configuration](/reference/configuration). Keep cloud API keys out of project configuration and version control.
 
 Next: [complete your first repository task](/getting-started/quick-start).
