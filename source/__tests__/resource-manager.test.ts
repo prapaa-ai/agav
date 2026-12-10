@@ -520,4 +520,65 @@ describe("shared resource manager", () => {
     expect(resourcePage(99, 0, 5)).toEqual({ selected: 0, page: 0, pages: 1 });
     expect(resourcePage(99, 6, 5)).toEqual({ selected: 5, page: 1, pages: 2 });
   });
+
+  it.each([
+    ["emoji", "a🙂", "a", "\x7f"],
+    ["emoji with Delete", "a🙂", "a", "\x1b[3~"],
+    ["combining accent", "ae\u0301", "a", "\x7f"],
+    ["combining accent with Delete", "ae\u0301", "a", "\x1b[3~"],
+    ["ZWJ emoji sequence", "a👨\u200D👩\u200D👧\u200D👦", "a", "\x7f"],
+    ["flag emoji", "a🇯🇵", "a", "\x1b[3~"],
+    ["skin-tone emoji", "a👍🏽", "a", "\x7f"],
+    ["ZWNJ-joined Persian grapheme", "می\u200C", "م", "\x7f"],
+  ])("deletes whole %s grapheme in create form", async (_name, input, expected, deleteKey) => {
+    const create = vi.fn(async () => {});
+    const ui = await mount({ fields: [{ name: "name", label: "Name" }], create });
+    try {
+      await ui.key("n");
+      await ui.key(`\x1b[200~${input}\x1b[201~`);
+      await ui.key(deleteKey);
+      await ui.key("\r");
+      expect(create).toHaveBeenCalledExactlyOnceWith({ name: expected });
+    } finally { ui.instance.unmount(); }
+  });
+
+  it("deletes whole graphemes in edit form and preserves ASCII, empty fields, navigation, and submission", async () => {
+    const update = vi.fn(async () => {});
+    const entry = {
+      id: "item-1",
+      title: "Item 1",
+      description: "desc",
+      detail: "detail",
+      values: { name: "a🙂", note: "be\u0301", empty: "", ascii: "abc" },
+    };
+    const ui = await mount({
+      list: vi.fn(async () => [entry]),
+      fields: [
+        { name: "name", label: "Name" },
+        { name: "note", label: "Note" },
+        { name: "empty", label: "Empty" },
+        { name: "ascii", label: "Ascii" },
+      ],
+      update,
+    });
+    try {
+      await ui.key("e");
+      await ui.key("\x7f");
+      await ui.key("\t");
+      await ui.key("\x1b[3~");
+      await ui.key("\t");
+      await ui.key("\x7f");
+      await ui.key("\x1b[3~");
+      await ui.key("\t");
+      await ui.key("\x7f");
+      await ui.key("\x1b[3~");
+      await ui.key("\r");
+      expect(update).toHaveBeenCalledExactlyOnceWith("item-1", {
+        name: "a",
+        note: "b",
+        empty: "",
+        ascii: "a",
+      });
+    } finally { ui.instance.unmount(); }
+  });
 });
