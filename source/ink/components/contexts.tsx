@@ -17,13 +17,25 @@ export type TerminalSuspension = {
 	readonly [Symbol.asyncDispose]: () => Promise<void>;
 };
 
+/** Options for suspending the terminal. */
+export type SuspendOptions = {
+	/**
+	 * The terminal goes to a full-screen child process such as `$EDITOR`, not
+	 * to a caller that draws on Ink's screen. Ink leaves the alternate screen,
+	 * switches stdin to cooked mode and pauses it, turns bracketed paste off
+	 * and shows the cursor, then re-enters the alternate screen and re-arms
+	 * bracketed paste and raw mode on resume, since editors reset both on exit.
+	 */
+	readonly childProcess?: boolean;
+};
+
 /**
  * Temporarily hand the terminal over to a child process (e.g. `$EDITOR`,
  * `less`, `fzf`), then restore Ink's terminal state and force a full redraw.
  */
 export type SuspendTerminal = {
-	(callback: () => void | Promise<void>): Promise<void>;
-	(): Promise<TerminalSuspension>;
+	(callback: () => void | Promise<void>, options?: SuspendOptions): Promise<void>;
+	(options?: SuspendOptions): Promise<TerminalSuspension>;
 };
 
 export type AppContextProps = {
@@ -51,7 +63,7 @@ export type AppContextProps = {
 	 * synchronously so the very next write is safe. Call the returned function
 	 * to hand it back.
 	 */
-	readonly suspendTerminalSync: () => () => void;
+	readonly suspendTerminalSync: (options?: SuspendOptions) => () => void;
 	/**
 	 * Erase the screen and repaint the app from scratch.
 	 *
@@ -70,8 +82,8 @@ const noopSuspension: TerminalSuspension = {
 const appContextDefaultValue: AppContextProps = {
 	exit(_errorOrResult?: Error | unknown) {},
 	async waitUntilRenderFlush() {},
-	suspendTerminal: (async (callback?: () => void | Promise<void>) => {
-		if (callback) {
+	suspendTerminal: (async (callback?: (() => void | Promise<void>) | SuspendOptions) => {
+		if (typeof callback === "function") {
 			await callback();
 			return undefined;
 		}

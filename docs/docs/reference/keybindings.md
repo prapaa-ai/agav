@@ -28,23 +28,45 @@ Agav loads defaults, then `~/.agav/keybindings.json`, then `./.agav/keybindings.
 | Clear input | `Ctrl+U` |
 | Delete previous word | `Ctrl+W` |
 | Edit last prompt | `Ctrl+P` |
+| Edit prompt in `$VISUAL` / `$EDITOR` (`editExternal`) | `Ctrl+X Ctrl+E` |
 | Retry last turn | `Ctrl+R` |
 | Command palette | `Ctrl+K Ctrl+P` |
 | Show keybindings | `Ctrl+K Ctrl+S` |
 | Clear screen | `Ctrl+L` |
 | Detach a worker-owned session, including at approval prompts (`detachSession`) | `Ctrl+D` |
-| Cut prompt text | `Ctrl+X` |
+| Cut the selected text in an approval prompt's feedback field | `Ctrl+X` |
 | Open the request queue when requests are queued; otherwise exit while idle with an empty prompt | `Ctrl+Q` |
 
 ## Ctrl, Cmd, and Option on macOS
 
-Shortcuts shown as **Ctrl** use the **Control** key (`⌃`), which every Mac keyboard has. **Alt** shortcuts use **Option** (`⌥`), and Agav's own hints say Option and Return on macOS.
+Shortcuts shown as **Ctrl** use the **Control** key (`⌃`), which every Mac keyboard has. **Alt** shortcuts use **Option** (`⌥`). See [How Agav writes keys](#how-agav-writes-keys) for the symbols Agav's hints use on macOS.
 
-Some terminals also report the **Cmd** key to Agav. These are terminals that speak the [Kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/): Kitty, Ghostty, WezTerm, recent iTerm2, and the integrated terminal of VS Code 1.109.5 or newer and editors built on it, such as Cursor. In them, Cmd works anywhere Ctrl does, and Agav's hints show both forms, for example `Ctrl+T / Cmd+T`. Which one works depends on your terminal or editor, because each keeps some shortcuts for itself. VS Code and Cursor, for example, handle many Ctrl and Cmd combinations before the terminal sees them. If one form does nothing, try the other. Terminal.app does not report Cmd, so use Control there.
+Some terminals also report the **Cmd** key to Agav. These are terminals that speak the [Kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/): Kitty, Ghostty, WezTerm, recent iTerm2, and the integrated terminal of VS Code 1.109.5 or newer and editors built on it, such as Cursor. In them, Cmd works anywhere Ctrl does, and Agav's hints show both forms, for example `⌃T / ⌘T`. Which one works depends on your terminal or editor, because each keeps some shortcuts for itself. VS Code and Cursor, for example, handle many Ctrl and Cmd combinations before the terminal sees them. If one form does nothing, try the other. Terminal.app does not report Cmd, so use Control there.
 
 Agav never offers Cmd for shortcuts that macOS apps keep: Cmd+Q (quit), Cmd+W (close), Cmd+C (copy), Cmd+V (paste), Cmd+X, Cmd+Z, Cmd+A, Cmd+H, Cmd+M, Cmd+Tab, and Cmd+Space. Use Control for `Ctrl+Q`, `Ctrl+W`, and `Ctrl+C`; pressing Cmd+Q would quit your terminal or editor.
 
 > **VS Code and Cursor:** to send a shortcut the editor would otherwise take, such as `Ctrl+T`, to the terminal instead, add its command to `terminal.integrated.commandsToSkipShell` with a leading `-`, or set `terminal.integrated.sendKeybindingsToShell` to `true` to send most shortcuts to the terminal.
+
+## How Agav writes keys
+
+Every hint, footer and help text writes keys the same way, following your platform's conventions:
+
+| Key | macOS | Windows and Linux |
+| --- | --- | --- |
+| Control | `⌃` (`⌃C`) | `Ctrl` (`Ctrl+C`) |
+| Option / Alt | `⌥` (`⌥S`) | `Alt` (`Alt+S`) |
+| Shift | `⇧` (`⇧⏎`) | `Shift` (`Shift+⏎`) |
+| Cmd | `⌘` (`⌘T`) | — |
+| Return / Enter | `⏎` | `⏎` |
+| Delete / Backspace | `⌫` | `Backspace` |
+| Arrows | `↑` `↓` `←` `→` | `↑` `↓` `←` `→` |
+| Esc, Tab, Space | `Esc`, `Tab`, `Space` | `Esc`, `Tab`, `Space` |
+
+macOS hints put the modifiers in Apple's order (`⌃⌥⇧⌘`) directly before the key, as in macOS menus. Windows and Linux spell modifiers out and join them with `+`. Hints read as the key followed by its action, for example `⏎ Save · Esc Cancel`.
+
+Some terminal fonts cannot draw `⏎` and the modifier symbols, so Agav spells keys out instead (`Ctrl+C`, `Return` or `Enter`, `Option` or `Alt`) in the Linux virtual console, `TERM=dumb`, and the legacy Windows console host. Windows Terminal, VS Code, ConEmu and mintty draw the symbols. Set `AGAV_KEY_GLYPHS=0` to always spell keys out, or `AGAV_KEY_GLYPHS=1` to always draw the symbols.
+
+The tables on this page use the spelled-out names, which are also what `keybindings.json` accepts.
 
 ## Mouse controls
 
@@ -138,6 +160,14 @@ Press **Shift+Enter** to insert a newline instead of sending the message. This r
 The prompt footer only advertises the bindings your terminal can actually send, so whatever it shows will work. Set `AGAV_KITTY_KEYBOARD=0` to force legacy encoding if a terminal answers the protocol query but handles it badly, or `AGAV_KITTY_KEYBOARD=1` to force the protocol on.
 
 > **macOS Terminal.app** implements neither the Kitty protocol nor CSI-u. Use `Ctrl+J`, or enable **Option+Enter** via Settings → Profiles → Keyboard → check "Use Option as Meta key".
+
+## Editing the prompt in your editor
+
+Press **Ctrl+X Ctrl+E** to open the current draft in your own editor. Agav writes the draft to a temporary file, hands the terminal to `$VISUAL` (or `$EDITOR` when `$VISUAL` is unset), and loads the saved file back into the composer when the editor exits. Nothing is sent: review the text and press Enter as usual. The temporary file is deleted afterwards, and the single trailing newline most editors add on save is dropped.
+
+The value runs through your shell, so it can carry arguments. GUI editors need their wait flag so they do not return immediately, for example `export VISUAL="code --wait"`. Attachment placeholders such as `<<Pasted #1 · …>>` come back unchanged and still resolve to their attachments. Deleting a placeholder in the editor removes that attachment, as Backspace over it does in the composer. A trailing newline you typed in the draft is kept.
+
+If neither variable is set, or the editor exits with a non-zero status (for example `:cq` in Vim), the draft stays as it was and Agav shows a short notice. Rebind or unbind the chord with the `editExternal` action.
 
 ## Copying output
 

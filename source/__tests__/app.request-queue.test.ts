@@ -498,6 +498,76 @@ describe("request queuing", () => {
     } finally { boundary.busy = false; ui.instance.unmount(); }
   });
 
+  describe("editing a queued prompt", () => {
+    const openQueue = async (ui: Awaited<ReturnType<typeof mount>>, ...texts: string[]) => {
+      for (const text of texts) await boundary.handleSubmit!(text);
+      await vi.waitFor(() => expect(ui.output()).toContain(`Queued ${texts.length}`));
+      ui.stdin.emit("data", Buffer.from("\x11"));
+      await vi.waitFor(() => expect(boundary.promptProps.disabled).toBe(true));
+    };
+
+    it("moves the selected prompt and its attachments into the composer and removes it from the queue", async () => {
+      boundary.busy = true;
+      boundary.submit.mockReset().mockImplementation(async () => { boundary.busy = true; return true; });
+      const ui = await mount();
+      try {
+        boundary.promptProps.onPaste("a sufficiently large pasted attachment with useful content".repeat(4), (label: string) => boundary.promptProps.onChange(label));
+        await vi.waitFor(() => expect(boundary.promptProps.value).toContain("Pasted"));
+        const pasted = boundary.promptProps.value;
+        await boundary.handleSubmit!(pasted);
+        await vi.waitFor(() => expect(boundary.promptProps.value).toBe(""));
+        ui.stdin.emit("data", Buffer.from("\x11"));
+        await vi.waitFor(() => expect(boundary.promptProps.disabled).toBe(true));
+        ui.stdin.emit("data", Buffer.from("\r"));
+        await vi.waitFor(() => expect(boundary.promptProps.value).toBe(pasted));
+        await vi.waitFor(() => expect(boundary.promptProps.disabled).toBe(false));
+        // The queue is empty, so nothing is sent on its own once idle.
+        boundary.busy = false; ui.rerender();
+        await new Promise(resolve => setTimeout(resolve, 60));
+        expect(boundary.submit).not.toHaveBeenCalled();
+        // Sending the edited prompt carries the attachment that came back with it.
+        await boundary.handleSubmit!(boundary.promptProps.value);
+        await vi.waitFor(() => expect(boundary.submit).toHaveBeenCalledTimes(1));
+        expect(boundary.submit.mock.calls[0]![1]).toEqual([expect.objectContaining({ type: "text" })]);
+      } finally { boundary.busy = false; ui.instance.unmount(); }
+    });
+
+    it("edits the highlighted prompt, not the first", async () => {
+      boundary.busy = true;
+      boundary.submit.mockReset().mockImplementation(async () => { boundary.busy = true; return true; });
+      const ui = await mount();
+      try {
+        await openQueue(ui, "first queued", "typo queued");
+        ui.stdin.emit("data", Buffer.from("\x1b[B"));
+        await vi.waitFor(() => expect(ui.output()).toContain("› 2. typo queued"));
+        ui.stdin.emit("data", Buffer.from("\r"));
+        await vi.waitFor(() => expect(boundary.promptProps.value).toBe("typo queued"));
+        boundary.busy = false; ui.rerender();
+        await vi.waitFor(() => expect(boundary.submit).toHaveBeenCalledTimes(1));
+        expect(boundary.submit.mock.calls[0]![0]).toBe("first queued");
+      } finally { boundary.busy = false; ui.instance.unmount(); }
+    });
+
+    it("keeps an existing draft and the queued prompt, and says why", async () => {
+      boundary.busy = true;
+      boundary.submit.mockReset().mockImplementation(async () => { boundary.busy = true; return true; });
+      const ui = await mount();
+      try {
+        await boundary.handleSubmit!("queued prompt");
+        await vi.waitFor(() => expect(ui.output()).toContain("Queued 1"));
+        boundary.promptProps.onChange("my draft");
+        await vi.waitFor(() => expect(boundary.promptProps.value).toBe("my draft"));
+        ui.stdin.emit("data", Buffer.from("\x11"));
+        await vi.waitFor(() => expect(boundary.promptProps.disabled).toBe(true));
+        ui.stdin.emit("data", Buffer.from("\r"));
+        await vi.waitFor(() => expect(ui.output()).toContain("already has a draft"));
+        expect(boundary.promptProps.value).toBe("my draft");
+        expect(ui.output()).toContain("› 1. queued prompt");
+        expect(boundary.promptProps.disabled).toBe(true);
+      } finally { boundary.busy = false; ui.instance.unmount(); }
+    });
+  });
+
   it.skipIf(process.platform === "win32")("defers direct shell execution until the active turn ends", async () => {
     boundary.busy = true;
     boundary.submit.mockReset().mockImplementation(async () => { boundary.busy = true; return true; });

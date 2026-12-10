@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import { createElement as h } from "react";
 import stringWidth from "string-width";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi, beforeAll, afterAll } from "vitest";
 import ContextWindowPrompt from "../components/context-window-prompt.js";
 import render from "../ink/render.js";
 import { ConversationState } from "../agent/conversation.js";
@@ -10,6 +10,11 @@ import { contextCommand } from "../commands/context.js";
 import type { CommandContext } from "../commands/types.js";
 import { OpenRouterProvider } from "../providers/openrouter.js";
 import { ToolRegistry } from "../tools/registry.js";
+import { setKeyLabelStyle } from "../utils/key-labels.js";
+
+// Pin how keys are written so these assertions read the same on every platform.
+beforeAll(() => setKeyLabelStyle({ platform: "mac", glyphs: true }));
+afterAll(() => setKeyLabelStyle());
 
 vi.mock("../utils/system-prompt.js", () => ({ buildSystemPrompt: async () => "system" }));
 vi.mock("../skills/loader.js", () => ({ getCachedSkills: () => [], buildSkillCatalog: () => "" }));
@@ -195,8 +200,8 @@ describe("/context manual override precedence", () => {
 
 describe("context window terminal prompt", () => {
   it.each([
-    { label: "Enter to confirm", nextKey: "\x1b", expected: 32_768 },
-    { label: "Esc to use default", nextKey: "\r", expected: undefined },
+    { label: "⏎ Confirm", nextKey: "\x1b", expected: 32_768 },
+    { label: "Esc Use default", nextKey: "\r", expected: undefined },
   ])("handles $label and ignores a coalesced second submission", async ({ label, nextKey, expected }) => {
     const chunks: string[] = [];
     const stdout = Object.assign(new EventEmitter(), {

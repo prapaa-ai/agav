@@ -21,7 +21,7 @@ Use `/loop` for an in-session interval:
 /loop stop
 ```
 
-Supported interval suffixes are `s`, `m`, and `h`. If you omit a suffix, Agav assumes minutes. Only one loop is active at a time, and starting a new loop replaces the old one. `/loop` with no arguments shows the current prompt, interval, tick count, and elapsed time. Loops stop when the session exits.
+Supported interval suffixes are `s`, `m`, and `h`. If you omit a suffix, Agav assumes minutes. Only one loop is active at a time, and starting a new loop replaces the old one. `/loop` with no arguments shows the current prompt, interval, tick count, elapsed time, and time until the next run. While a loop is active, the footer loop line shows the same countdown, for example `next in 3m 12s`, and refreshes it every few seconds. Loops stop when the session exits.
 
 ## Schedule persistent tasks
 

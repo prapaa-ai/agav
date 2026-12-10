@@ -3,7 +3,7 @@ import { useApp } from "../ink/index.js";
 import type { DisplayMessage } from "../components/message-list.js";
 import { formatKeyStroke } from "../config/keybindings.js";
 import type { ToolCallInfo } from "../components/tool-call-display.js";
-import type { LLMProvider, ContentBlock, InvocationReason, Message } from "../providers/types.js";
+import type { LLMProvider, ContentBlock, InvocationReason, Message, ToolSchema } from "../providers/types.js";
 import type { AgavConfig } from "../config/config.js";
 import { ConversationState, type SessionExportContext } from "../agent/conversation.js";
 import { runAgentLoop } from "../agent/loop.js";
@@ -42,6 +42,7 @@ import { ConfirmationQueue } from "../agent/confirmation-queue.js";
 import type { SubagentProgress } from "../agent/subagent-types.js";
 import { expandFileMentions } from "../utils/file-mentions.js";
 import { outputTokensPerSecond } from "../utils/output-speed.js";
+import { TurnActivity, formatTurnSummary } from "../utils/turn-summary.js";
 import { loadSkills, getCachedSkills } from "../skills/loader.js";
 import { createSkillTool } from "../skills/tool.js";
 import { makeAgentProgressTracker } from "../agent/subagent-progress.js";
@@ -59,6 +60,57 @@ let messageId = 0;
 /** Generate incremental display ids so transient UI rows have stable React keys. */
 function nextId(): string {
   return String(++messageId);
+}
+
+/** Plain-JSON deep equality (compares arrays tail-first, zero string allocations). */
+function jsonEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = a.length - 1; i >= 0; i--) {
+      if (!jsonEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  if (Array.isArray(b)) return false;
+  const keysA = Object.keys(a as Record<string, unknown>);
+  const keysB = Object.keys(b as Record<string, unknown>);
+  if (keysA.length !== keysB.length) return false;
+  for (let i = 0; i < keysA.length; i++) {
+    const key = keysA[i]!;
+    if (!Object.prototype.hasOwnProperty.call(b, key) ||
+        !jsonEqual((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+interface AttachedTranscriptSnapshot {
+  generation: string;
+  messages: Message[];
+  transcriptHead?: string;
+  transcriptTailStart?: number;
+  transcriptComplete?: boolean;
+  compacted?: boolean;
+  systemPrompt?: string;
+  tools?: ToolSchema[];
+  stepLimit?: number;
+}
+
+function sameAttachedTranscript(prev: AttachedTranscriptSnapshot | null, next: AttachedTranscriptSnapshot): boolean {
+  if (!prev) return false;
+  if (prev.generation !== next.generation ||
+      prev.transcriptHead !== next.transcriptHead ||
+      prev.transcriptTailStart !== next.transcriptTailStart ||
+      prev.transcriptComplete !== next.transcriptComplete ||
+      prev.compacted !== next.compacted ||
+      prev.stepLimit !== next.stepLimit ||
+      prev.systemPrompt !== next.systemPrompt) {
+    return false;
+  }
+  return jsonEqual(prev.messages, next.messages) && jsonEqual(prev.tools, next.tools);
 }
 
 /**
@@ -173,14 +225,16 @@ interface UseAgentReturn {
   steer: (directive: string, subagentId?: string) => Promise<void>;
   cancelSubagent: (id: string) => void;
   clearMessages: () => void;
-  /** `expected` is the prompt the caller rendered; the answer is dropped if a different prompt is displayed by now. */
-  confirmTool: (choice: ConfirmResult, expected?: PendingConfirmation) => void;
+  /** `expected` is the prompt the caller rendered; the answer is dropped if a different prompt is displayed by now. Returns the answer delivered. */
+  confirmTool: (choice: ConfirmResult, expected?: PendingConfirmation) => ConfirmResult | undefined;
   /**
    * The permission mode in force for the session: the session "Always" override
    * when set, otherwise the config default, clamped to the org floor. Reflects
    * the live decision that `config.permissionMode` does not.
    */
   getEffectivePermissionMode: () => AgavConfig["permissionMode"];
+  /** `getEffectivePermissionMode()` as of this render. */
+  effectivePermissionMode: AgavConfig["permissionMode"];
   /**
    * Explicitly set the session permission mode (clamped to the org floor).
    * Returns the mode actually applied after clamping.
@@ -241,14 +295,16 @@ export function useAgent(
     turnStartTimeRef.current = ts;
     setTurnStartTime(ts);
   }, []);
-  /** Finalize the turn timer: compute duration from the ref, then clear both. */
-  const finalizeTurnTimer = useCallback(() => {
+  /** Finalize the turn timer: compute duration from the ref, then clear both. Returns the duration, if the timer was running. */
+  const finalizeTurnTimer = useCallback((): number | null => {
     const start = turnStartTimeRef.current;
-    if (start !== null) {
-      setLastTurnDurationMs(Date.now() - start);
+    const duration = start === null ? null : Date.now() - start;
+    if (duration !== null) {
+      setLastTurnDurationMs(duration);
     }
     turnStartTimeRef.current = null;
     setTurnStartTime(null);
+    return duration;
   }, []);
   const [toolCalls, setToolCalls] = useState<ToolCallInfo[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -339,7 +395,7 @@ export function useAgent(
   const conversationRef = useRef(new ConversationState(true));
   conversationRef.current.setModel(config.model);
   const previousExecutionRef = useRef<string | undefined>(resumeRuntime?.generation);
-  const attachedTranscriptRef = useRef("");
+  const attachedTranscriptRef = useRef<AttachedTranscriptSnapshot | null>(null);
   const attachment = useSessionAttachment({
     initialId: resumeSessionId, initialRuntime: resumeRuntime,
     onSnapshot: ({ record, transcriptPrefix }) => {
@@ -348,15 +404,26 @@ export function useAgent(
       if (!localPermissionOverrideRef.current) {
         sessionPermissionModeRef.current = clampPermissionMode(record.permissionMode, config.orgPermissionFloor);
       }
-      setToolCalls(record.toolCalls ?? []);
-      setSubagentStates(record.subagentStates ?? []);
+      const nextToolCalls = record.toolCalls ?? [];
+      setToolCalls(prev => (jsonEqual(prev, nextToolCalls) ? prev : nextToolCalls));
+      const nextSubagentStates = record.subagentStates ?? [];
+      setSubagentStates(prev => (jsonEqual(prev, nextSubagentStates) ? prev : nextSubagentStates));
       setStreamingText(record.streamingText ?? "");
       setThinkingText(record.thinkingText ?? "");
       currentIterationsBudgetRef.current = record.iterationsBudget ?? null;
-      const transcript = JSON.stringify([record.generation, record.messages, record.transcriptHead, record.transcriptTailStart,
-        record.transcriptComplete, record.compacted, record.systemPrompt, record.tools, record.stepLimit]);
-      if (attachedTranscriptRef.current !== transcript) {
-        attachedTranscriptRef.current = transcript;
+      const nextTranscript: AttachedTranscriptSnapshot = {
+        generation: record.generation,
+        messages: record.messages,
+        transcriptHead: record.transcriptHead,
+        transcriptTailStart: record.transcriptTailStart,
+        transcriptComplete: record.transcriptComplete,
+        compacted: record.compacted,
+        systemPrompt: record.systemPrompt,
+        tools: record.tools,
+        stepLimit: record.stepLimit,
+      };
+      if (!sameAttachedTranscript(attachedTranscriptRef.current, nextTranscript)) {
+        attachedTranscriptRef.current = nextTranscript;
         conversationRef.current.setMessages(record.messages, record.compacted, { ...record, transcriptPrefix });
         const display = messagesToDisplay(record.messages);
         if (record.stepLimit !== undefined) {
@@ -366,8 +433,9 @@ export function useAgent(
         setTranscriptRevision(revision => revision + 1);
       }
       if (record.tokenUsage) {
-        setTokenUsage(record.tokenUsage);
-        usageAttributionRef.current = restoreUsageAttribution(record.usageAttribution, record.tokenUsage);
+        const nextUsage = record.tokenUsage;
+        setTokenUsage(prev => (jsonEqual(prev, nextUsage) ? prev : nextUsage));
+        usageAttributionRef.current = restoreUsageAttribution(record.usageAttribution, nextUsage);
       }
       if (record.error) setError(record.error);
     },
@@ -622,9 +690,25 @@ export function useAgent(
       const record = attachmentRef.current.target;
       if (!stopWorker || !record) return;
       abortRef.current?.abort();
-      return import("../sessions/client.js").then(({ requestSessionCancellation }) =>
-        requestSessionCancellation(record.id, record.generation),
-      ).catch(error => { setError(error instanceof Error ? error.message : String(error)); });
+      const launchingHere = submitPendingRef.current;
+      return import("../sessions/client.js").then(async ({ requestSessionCancellation }) => {
+        await requestSessionCancellation(record.id, record.generation);
+        // If no local launch is in flight and the session is wedged in "starting" without a worker,
+        // reconcile it immediately instead of leaving the attached UI stuck forever.
+        const current = attachmentRef.current.snapshot?.record;
+        if (!launchingHere && current?.id === record.id && current.generation === record.generation &&
+            current.status === "starting" && !current.jobId && !current.ownerPid) {
+          const [{ SessionRuntimeStore }, { reconcileSession }] = await Promise.all([
+            import("../sessions/store.js"),
+            import("../sessions/history.js"),
+          ]);
+          const store = new SessionRuntimeStore();
+          const latest = await store.read(record.id);
+          if (latest && latest.generation === record.generation) {
+            await reconcileSession(store, latest);
+          }
+        }
+      }).catch(error => { setError(error instanceof Error ? error.message : String(error)); });
     }
     mcpManagerRef.current.cancelAuthentication();
     invalidateContinuation();
@@ -719,11 +803,11 @@ export function useAgent(
   }, []);
 
   /** Resolve the oldest pending tool confirmation with the user's decision. */
-  const confirmTool = useCallback((choice: ConfirmResult, expected?: PendingConfirmation) => {
+  const confirmTool = useCallback((choice: ConfirmResult, expected?: PendingConfirmation): ConfirmResult | undefined => {
     if (attachedConfirmationRef.current) {
       if (expected && expected !== attachedConfirmationRef.current) return;
       attachedConfirmationRef.current.resolve(choice);
-      return;
+      return choice;
     }
     if (expected?.sessionApproval) return;
     // Only the queue's effective generic Always may widen session permission,
@@ -741,6 +825,7 @@ export function useAgent(
     // Reset the turn timer so it only counts active agent work, not time
     // spent waiting for the user to approve/deny a tool call.
     updateTurnStart(Date.now());
+    return resolvedChoice;
   }, []);
 
   /**
@@ -771,6 +856,8 @@ export function useAgent(
       const applied = clampPermissionMode(mode, configRef.current.orgPermissionFloor);
       sessionPermissionModeRef.current = applied;
       localPermissionOverrideRef.current = true;
+      // An earlier Always must not keep answering prompts once the mode is tightened.
+      if (applied !== "auto-accept") confirmationQueueRef.current.resetAutoAccept();
       // Persist immediately so the updated mode is recorded even if the session
       // ends before the next turn completes.
       saveNowRef.current?.();
@@ -943,7 +1030,7 @@ export function useAgent(
       .then((plan) => { if (epoch === requestEpochRef.current) setActivePlan(isPlanActive(plan) ? plan : null); })
       .catch(() => { });
     refreshDisplay();
-    attachedTranscriptRef.current = "";
+    attachedTranscriptRef.current = null;
     localPermissionOverrideRef.current = session.permissionMode !== undefined;
     if (session.runtime) attachment.attach(session.id, session.runtime.generation);
   }, [refreshDisplay, cancel, attachment.attach]);
@@ -1116,6 +1203,14 @@ export function useAgent(
         };
         resetSpeedWindow();
         let workerLaunch = false;
+        // What this turn did, for the dim summary line shown below the reply
+        // when it finishes. Display only: never sent to the model or exported.
+        const turnActivity = new TurnActivity();
+        const showTurnSummary = (durationMs: number | null, stopped: boolean) => {
+          if (durationMs === null || sessionRevision !== sessionRevisionRef.current) return;
+          const summary = formatTurnSummary(turnActivity, durationMs, stopped);
+          if (summary) setMessages((prev) => [...prev, { id: nextId(), role: "system", content: summary }]);
+        };
         const flushPartialText = (suffix = "") => {
           const partialText = currentText;
           currentText = "";
@@ -1505,6 +1600,7 @@ export function useAgent(
                 const resultOutput = event.output;
                 const resultDiffLines = event.diffLines;
                 const resolvedInput = resultToolCallId ? toolInputsRef.current.get(resultToolCallId) : undefined;
+                turnActivity.recordToolResult(resultToolName, resolvedInput, resultIsError);
                 setToolCalls((prev) => {
                   let matched = false;
                   return prev.map((tc) => {
@@ -1585,7 +1681,7 @@ export function useAgent(
                   ]);
                 }
                 setIsLoading(false);
-                finalizeTurnTimer();
+                showTurnSummary(finalizeTurnTimer(), false);
                 setSubagentStates([]);
                 setTokenUsage((currentUsage) => {
                   if (abortController.signal.aborted || requestEpoch !== requestEpochRef.current) return currentUsage;
@@ -1719,7 +1815,7 @@ export function useAgent(
                   },
                 ]);
                 setIsLoading(false);
-                finalizeTurnTimer();
+                showTurnSummary(finalizeTurnTimer(), true);
                 break;
               }
             }
@@ -1753,7 +1849,7 @@ export function useAgent(
             ]);
           }
           setIsLoading(false);
-          finalizeTurnTimer();
+          showTurnSummary(finalizeTurnTimer(), true);
         }
 
         // A cancelled explicit skill still spent tokens and produced a tool result.
@@ -2075,6 +2171,7 @@ export function useAgent(
     clearMessages,
     confirmTool,
     getEffectivePermissionMode,
+    effectivePermissionMode: getEffectivePermissionMode(),
     setSessionPermissionMode,
     conversation: conversationRef.current,
     toolRegistry: toolRegistryRef.current,

@@ -18,8 +18,10 @@ import { pointerSelect } from "./components/hover-text.js";
 import WorkflowConsent from "./components/workflow-consent.js";
 import ContextWindowPrompt from "./components/context-window-prompt.js";
 import { DEFAULT_UNKNOWN_CONTEXT_WINDOW } from "./agent/loop.js";
+import { blanketApprovalForbidden } from "./agent/confirmation-queue.js";
 import ToolDetailPanel from "./components/tool-detail-panel.js";
 import PlanDetailPanel from "./components/plan-detail-panel.js";
+import type { Plan } from "./agent/planner.js";
 import SubagentDisplay from "./components/subagent-display.js";
 import { makeAgentProgressTracker } from "./agent/subagent-progress.js";
 import type { SubagentProgress } from "./agent/subagent-types.js";
@@ -43,7 +45,7 @@ import { EffortPicker } from "./components/effort-picker.js";
 import { CustomizeTUI } from "./components/customize-tui.js";
 import { LoginTUI } from "./components/login-tui.js";
 import { openExternal } from "./utils/open-external.js";
-import type { StatusBarSegments } from "./components/status-bar.js";
+import { formatPermissionSegment, type StatusBarSegments } from "./components/status-bar.js";
 import { formatOutputSpeed } from "./utils/output-speed.js";
 
 import { normalizeStatusBarLayout, isDefaultStatusBarLayout, type StatusBarLayout } from "./config/status-bar-layout.js";
@@ -61,6 +63,7 @@ import { getRandomHint } from "./utils/hints.js";
 import { getClipboardImage, type ClipboardImage } from "./utils/clipboard-image.js";
 import { getClipboardText } from "./utils/clipboard-text.js";
 import { useClipboardImageDetector } from "./hooks/use-paste-handler.js";
+import { formatKeys, keyHint, HINT_SEPARATOR } from "./utils/key-labels.js";
 import { KeybindingResolver, GLOBAL_ACTIONS, formatKeybinding, formatKeybindings, formatKeyStroke, formatUsableKeybinding, normalizeKeyEvent, type Keybindings } from "./config/keybindings.js";
 import { getLoopStatus, stopActiveLoop } from "./commands/loop.js";
 import { loadScheduledTasks, cronMatches, markTaskRun } from "./config/scheduler.js";
@@ -115,6 +118,7 @@ interface QueuedRequest {
 let sysMessageId = 0;
 /** How long the "Press Ctrl+C again to exit" notice waits for the second press. */
 const EXIT_CONFIRM_MS = 3000;
+const AUTO_ACCEPT_NOTICE = "Auto-accept is on for this session. Turn it off with /permission ask.";
 
 // One ToolConfirm per confirmation request, so no editor or selection state carries over to the next
 // prompt. Keyed on the request object: two queued requests can carry the same tool and input.
@@ -358,6 +362,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     clearMessages,
     confirmTool,
     getEffectivePermissionMode,
+    effectivePermissionMode,
     setSessionPermissionMode,
     conversation,
     toolRegistry,
@@ -437,6 +442,28 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     else setSystemMessages([{ id: `sys-${++sysMessageId}`, role: "system", content: text }]);
   }, [reportNotice]);
 
+  // Move a queued prompt back into the composer. A composer that already holds
+  // a draft is never overwritten, and the prompt stays queued.
+  const editQueuedRequest = useCallback((id: number) => {
+    const request = queueRef.current.find(queued => queued.id === id);
+    if (!request) return;
+    if (request.invocationReason) {
+      showStatusLine("Automated prompts can't be edited. Cancel it instead.");
+      return;
+    }
+    if ((readPromptRef.current?.() ?? inputRef.current).trim() || attachmentsRef.current.length > 0) {
+      showStatusLine("The prompt box already has a draft. Send or clear it first, then edit the queued prompt.");
+      return;
+    }
+    cancelQueuedRequest(id);
+    composerEditVersionRef.current++;
+    updateAttachments(request.attachments);
+    lastPasteRef.current = null;
+    setInput(request.text);
+    replaceVoicePromptRef.current?.(request.text);
+    setQueueActive(false);
+  }, [cancelQueuedRequest, showStatusLine, updateAttachments]);
+
   // An idle Ctrl+C over an unsent draft asks for a second press first: drafts are not saved to prompt history.
   const exitConfirmRef = useRef<{ id: string; timer: ReturnType<typeof setTimeout> } | null>(null);
   const clearExitConfirm = useCallback(() => {
@@ -450,7 +477,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     const id = `sys-${++sysMessageId}`;
     const timer = setTimeout(clearExitConfirm, EXIT_CONFIRM_MS);
     exitConfirmRef.current = { id, timer };
-    setSystemMessages([{ id, role: "system", content: "Press Ctrl+C again to exit" }]);
+    setSystemMessages([{ id, role: "system", content: `Press ${formatKeys("ctrl+c")} again to exit` }]);
   }, [clearExitConfirm]);
   useEffect(() => () => {
     if (exitConfirmRef.current) clearTimeout(exitConfirmRef.current.timer);
@@ -1873,6 +1900,46 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     return [banner, ...messages];
   }, [banner, messages]);
 
+  const handleCopyCode = useCallback((text: string) => {
+    if (stdout) writeClipboard(stdout, text);
+  }, [stdout]);
+
+  const planDetailKey = formatKeybinding(keybindings, "togglePlanDetail");
+  const renderPlan = useCallback((plan: Plan) => (
+    <Box flexDirection="column" marginBottom={1} marginLeft={2}>
+      <Text bold dimColor>Plan: {terminalRelativePaths(plan.goal)}</Text>
+      {plan.steps.map((step) => {
+        const icon = step.status === "done" ? "\x1b[32m✓\x1b[0m"
+          : step.status === "in_progress" ? "\x1b[36m◉\x1b[0m"
+            : step.status === "failed" ? "\x1b[31m✗\x1b[0m"
+              : "○";
+        const textColor = step.status === "done" ? "green"
+          : step.status === "in_progress" ? "cyan"
+            : step.status === "failed" ? "red"
+              : undefined;
+        return (
+          <Text key={step.id} dimColor={step.status === "done"} color={textColor as any}>
+            {`  ${icon} Step ${step.id}: ${terminalRelativePaths(step.title)}`}
+          </Text>
+        );
+      })}
+      {(() => {
+        const done = plan.steps.filter((s) => s.status === "done").length;
+        const total = plan.steps.length;
+        const progress = done === total
+          ? <Text color="green">{`  ✓ All ${total} steps complete`}</Text>
+          : <Text dimColor>{`  ${done}/${total} complete`}</Text>;
+        if (showPlanDetail || !planDetailKey) return progress;
+        return (
+          <>
+            {progress}
+            <Text dimColor italic>{`  ${planDetailKey} full plan`}</Text>
+          </>
+        );
+      })()}
+    </Box>
+  ), [planDetailKey, showPlanDetail]);
+
   // Explicit new user turns follow the tail; asynchronous replies and notices
   // should not pull the reader away from older messages.
   const userMessageCount = useMemo(() => messages.filter(message => message.role === "user").length, [messages]);
@@ -1889,10 +1956,16 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
   const footerRef = useRef<DOMElement | null>(null);
   const [footerHeight, setFooterHeight] = useState(8);
 
+  // The notice line and status bar under a confirmation prompt, which sizes its diff to the rows left.
+  const statusRef = useRef<DOMElement | null>(null);
+  const [statusHeight, setStatusHeight] = useState(5);
+
   useEffect(() => {
     const measured = measureElement(footerRef.current).height;
     // Zero means we're being measured before the first layout.
     if (measured > 0 && measured !== footerHeight) setFooterHeight(measured);
+    const measuredStatus = measureElement(statusRef.current).height;
+    if (measuredStatus > 0 && measuredStatus !== statusHeight) setStatusHeight(measuredStatus);
   });
 
   const documentHeight = Math.max(3, termRows - 1 - footerHeight);
@@ -1984,41 +2057,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
         put instead of drifting.
       */}
       <ScrollBox height={documentHeight} stickToBottom={false} controls={docControls}>
-        <MessageList messages={allMessages} toolDetailKey={formatKeybinding(keybindings, "toggleToolDetail")} columns={termCols} onOpenRef={handleOpenRef} renderPlan={(plan) => (
-          <Box flexDirection="column" marginBottom={1} marginLeft={2}>
-            <Text bold dimColor>Plan: {terminalRelativePaths(plan.goal)}</Text>
-            {plan.steps.map((step) => {
-              const icon = step.status === "done" ? "\x1b[32m✓\x1b[0m"
-                : step.status === "in_progress" ? "\x1b[36m◉\x1b[0m"
-                  : step.status === "failed" ? "\x1b[31m✗\x1b[0m"
-                    : "○";
-              const textColor = step.status === "done" ? "green"
-                : step.status === "in_progress" ? "cyan"
-                  : step.status === "failed" ? "red"
-                    : undefined;
-              return (
-                <Text key={step.id} dimColor={step.status === "done"} color={textColor as any}>
-                  {`  ${icon} Step ${step.id}: ${terminalRelativePaths(step.title)}`}
-                </Text>
-              );
-            })}
-            {(() => {
-              const done = plan.steps.filter((s) => s.status === "done").length;
-              const total = plan.steps.length;
-              const progress = done === total
-                ? <Text color="green">{`  ✓ All ${total} steps complete`}</Text>
-                : <Text dimColor>{`  ${done}/${total} complete`}</Text>;
-              const planDetailKey = formatKeybinding(keybindings, "togglePlanDetail");
-              if (showPlanDetail || !planDetailKey) return progress;
-              return (
-                <>
-                  {progress}
-                  <Text dimColor italic>{`  ${planDetailKey}: full plan`}</Text>
-                </>
-              );
-            })()}
-          </Box>
-        )} />
+        <MessageList messages={allMessages} toolDetailKey={formatKeybinding(keybindings, "toggleToolDetail")} columns={termCols} onOpenRef={handleOpenRef} onCopyCode={handleCopyCode} renderPlan={renderPlan} />
 
         {systemMessages.length > 0 && (
           <Box marginBottom={1} flexDirection="column">
@@ -2082,12 +2121,12 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
               <Box flexDirection="column" marginBottom={1}>
                 <SubagentDisplay progress={focusedSubagent} mode="detail" />
                 <Box marginTop={1} paddingLeft={2} flexWrap="wrap" key={subagentSurface.revision}>
-                  <ConfirmControl label={`${subagentCancelKey}: cancel this subagent`} color="gray" bold={false} padded={false}
+                  <ConfirmControl label={`${subagentCancelKey} cancel this subagent`} color="gray" bold={false} padded={false}
                     surface={subagentSurface} onActivate={() => clickSubagentCancel(focusedSubagent.id)}
                     hovered={isSubagentHovered("cancel-one")} {...subagentHoverHandlers("cancel-one")} />
-                  <Text dimColor>{" · "}</Text>
+                  <Text dimColor>{HINT_SEPARATOR}</Text>
                   <Text dimColor={!isSubagentHovered("back")} inverse={isSubagentHovered("back")}
-                    {...subagentHoverHandlers("back")} onClick={onSubagentClick(backToSubagentOverview)}>Tab: back to overview</Text>
+                    {...subagentHoverHandlers("back")} onClick={onSubagentClick(backToSubagentOverview)}>{keyHint("tab", "back to overview")}</Text>
                 </Box>
               </Box>
             );
@@ -2134,11 +2173,11 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
               />
               {hasSubagents && (
                 <Box marginTop={1} paddingLeft={2} flexWrap="wrap" key={subagentSurface.revision}>
-                  <Text dimColor>{"↑↓: select · "}</Text>
+                  <Text dimColor>{keyHint(["up", "down"], "select") + HINT_SEPARATOR}</Text>
                   <Text dimColor={!isSubagentHovered("inspect")} inverse={isSubagentHovered("inspect")}
-                    {...subagentHoverHandlers("inspect")} onClick={onSubagentClick(() => inspectSubagent(selectedSubagentIdx))}>Enter: inspect</Text>
-                  <Text dimColor>{" · "}</Text>
-                  <ConfirmControl label={`${subagentCancelKey}: cancel all`} color="gray" bold={false} padded={false}
+                    {...subagentHoverHandlers("inspect")} onClick={onSubagentClick(() => inspectSubagent(selectedSubagentIdx))}>{keyHint("enter", "inspect")}</Text>
+                  <Text dimColor>{HINT_SEPARATOR}</Text>
+                  <ConfirmControl label={`${subagentCancelKey} cancel all`} color="gray" bold={false} padded={false}
                     surface={subagentSurface} onActivate={() => clickSubagentCancel(null)}
                     hovered={isSubagentHovered("cancel-all")} {...subagentHoverHandlers("cancel-all")} />
                 </Box>
@@ -2164,7 +2203,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
         {preview && (
           <AttachmentPreview
             content={preview}
-            closeKey="Esc"
+            closeKey={formatKeys("escape")}
             copyKey="c"
             columns={termCols}
           />
@@ -2181,6 +2220,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
         <RequestQueue
           requests={queuedRequests.map(request => ({ id: request.id, text: request.text, attachmentCount: request.attachments.length }))}
           onCancel={cancelQueuedRequest}
+          onEdit={editQueuedRequest}
           active={queueActive && !pickerActive && !workflowConsent && !pendingConfirmation && !pendingContextWindowRequest}
           onClose={() => setQueueActive(false)} onActivate={() => setQueueActive(true)} columns={termCols}
         />
@@ -2194,10 +2234,19 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
             diffLines={pendingConfirmation.diffLines}
             mcpServerName={pendingConfirmation.mcpServerName}
             warning={pendingConfirmation.warning}
-            onConfirm={(choice) => confirmTool(choice, keyStartConfirmationRef.current ?? pendingConfirmation ?? undefined)}
+            onConfirm={(choice) => {
+              const answer = confirmTool(choice, keyStartConfirmationRef.current ?? pendingConfirmation ?? undefined);
+              // A worker session applies these two limits itself, after the answer is sent.
+              if (answer === "always" && pendingConfirmation.toolName !== "run_background_job" && !blanketApprovalForbidden(config.orgPermissionFloor)) {
+                setSystemMessages([{ id: `sys-${++sysMessageId}`, role: "system", content: AUTO_ACCEPT_NOTICE }]);
+              }
+            }}
             subagentTask={pendingConfirmation.subagentTask}
             explicitApprovalOnly={pendingConfirmation.explicitApprovalOnly}
+            alwaysApprovesOnce={blanketApprovalForbidden(config.orgPermissionFloor)}
             keybindings={keybindings}
+            // The frame is one row short of the terminal and the document keeps at least 3 rows.
+            availableRows={termRows - 4 - statusHeight}
           />
         )}
         {workflowConsent && (
@@ -2254,6 +2303,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
               usage: tokenUsage.inputTokens + tokenUsage.outputTokens > 0 ? "… tokens" : "0 tokens",
               duration: lastTurnDurationMs != null ? "⏱ …" : "",
               speed: formatOutputSpeed(outputTokensPerSecond),
+              permission: formatPermissionSegment(effectivePermissionMode),
               sandbox: `sandbox: ${getSandboxName()}`,
               workspace: workspaceLabel,
               session: (sessionName ?? (sessionId ? sessionId.slice(0, 8) : ""))
@@ -2353,6 +2403,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
             onRegisterInsert={(fn) => { insertLabelRef.current = fn; }}
             onRegisterExpand={(fn) => { expandTileRef.current = fn; }}
             onOpenAttachment={handleOpenAttachment}
+            onNotice={(text) => reportNotice(text, "warning")}
             disabled={pickerActive || queueActive}
             readOnly={voice.phase === "preparing" || voice.phase === "model-consent" || voice.phase === "downloading" || voice.phase === "cancelling"}
             ownsVoiceControls={voice.isActive}
@@ -2381,34 +2432,44 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
           /></Box>
         )}
 
-        <SessionNoticeLine notices={notices} columns={termCols} />
-        <StatusBar
-          copyNotice={copyNotice}
-          queuedCommandNotice={queuedCommandNotice}
-          isPaused={isGenerationPaused || !!pendingConfirmation}
-          model={config.model}
-          provider={config.provider}
-          effort={config.effort}
-          messageCount={userMessageCount}
-          inputTokens={tokenUsage.inputTokens}
-          outputTokens={tokenUsage.outputTokens}
-          cacheReadTokens={tokenUsage.cacheReadTokens}
-          cacheWriteTokens={tokenUsage.cacheWriteTokens}
-          hint={statusHint}
-          psResponse={psResponse}
-          psLoading={psLoading}
-          loopStatus={(() => { const ls = getLoopStatus(); return ls ? `⟳ Loop: "${ls.prompt}" every ${ls.interval} (tick #${ls.tickCount})` : undefined; })()}
-          workflowStatus={workflowBadge}
-          sandboxBackend={`sandbox: ${getSandboxName()}`}
-          workspace={workspaceLabel}
-          branchName={sessionName ?? sessionId?.slice(0, 8)}
-          turnStartTime={turnStartTime}
-          lastTurnDurationMs={lastTurnDurationMs}
-          outputSpeed={outputTokensPerSecond}
-          isLoading={isLoading}
-          agentLock={agentLockState ?? undefined}
-          layout={config.statusBar}
-        />
+        <Box flexDirection="column" ref={statusRef}>
+          <SessionNoticeLine notices={notices} columns={termCols} />
+          <StatusBar
+            copyNotice={copyNotice}
+            queuedCommandNotice={queuedCommandNotice}
+            isPaused={isGenerationPaused || !!pendingConfirmation}
+            model={config.model}
+            provider={config.provider}
+            effort={config.effort}
+            messageCount={userMessageCount}
+            inputTokens={tokenUsage.inputTokens}
+            outputTokens={tokenUsage.outputTokens}
+            cacheReadTokens={tokenUsage.cacheReadTokens}
+            cacheWriteTokens={tokenUsage.cacheWriteTokens}
+            hint={statusHint}
+            psResponse={psResponse}
+            psLoading={psLoading}
+            loopStatus={() => {
+              const ls = getLoopStatus();
+              if (!ls) return undefined;
+              // Footer is one row: collapse line breaks and indentation, then cap the length. The stored prompt is unchanged.
+              const oneLine = ls.prompt.replace(/\s+/g, " ");
+              const shown = oneLine.length > 60 ? `${oneLine.slice(0, 59)}…` : oneLine;
+              return `⟳ Loop: "${shown}" every ${ls.interval} (tick #${ls.tickCount}) · next in ${ls.nextIn}`;
+            }}
+            workflowStatus={workflowBadge}
+            sandboxBackend={`sandbox: ${getSandboxName()}`}
+            permissionMode={effectivePermissionMode}
+            workspace={workspaceLabel}
+            branchName={sessionName ?? sessionId?.slice(0, 8)}
+            turnStartTime={turnStartTime}
+            lastTurnDurationMs={lastTurnDurationMs}
+            outputSpeed={outputTokensPerSecond}
+            isLoading={isLoading}
+            agentLock={agentLockState ?? undefined}
+            layout={config.statusBar}
+          />
+        </Box>
       </Box>
     </Box>
   );

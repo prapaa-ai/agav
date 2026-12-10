@@ -1,5 +1,6 @@
 import type { SlashCommand, CommandResult, CommandContext } from "./types.js";
 import type { InvocationReason } from "../providers/types.js";
+import { formatDuration } from "../components/status-bar.js";
 
 const MAX_LOOP_INTERVAL_MS = 2_147_483_647;
 
@@ -18,6 +19,8 @@ interface ActiveLoop {
   intervalMs: number;
   /** Unix timestamp captured when the loop was started. */
   startedAt: number;
+  /** Unix timestamp at which the next tick is due. */
+  nextRunAt: number;
   /** Number of prompt submissions triggered so far. */
   tickCount: number;
   /** Callback used to submit the prompt back into the app. */
@@ -85,18 +88,25 @@ function formatInterval(ms: number): string {
   return `${ms / 3_600_000}h`;
 }
 
+/** Whole seconds under a minute ("42s"), then the footer's turn timer format ("3m 12s", "1h 15m"). */
+function formatLoopTime(ms: number): string {
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  return seconds < 60 ? `${seconds}s` : formatDuration(seconds * 1000);
+}
+
 /**
  * Return status information for the current automated prompt loop.
  *
  * @returns A summary of the active loop, or `null` when no loop is running.
  */
-export function getLoopStatus(): { active: true; prompt: string; interval: string; tickCount: number } | null {
+export function getLoopStatus(): { active: true; prompt: string; interval: string; tickCount: number; nextIn: string } | null {
   if (!activeLoop) return null;
   return {
     active: true,
     prompt: activeLoop.prompt,
     interval: formatInterval(activeLoop.intervalMs),
     tickCount: activeLoop.tickCount,
+    nextIn: formatLoopTime(activeLoop.nextRunAt - Date.now()),
   };
 }
 
@@ -123,11 +133,12 @@ export const loopCommand: SlashCommand = {
       if (!activeLoop) {
         return { type: "message", text: "No active loop. Usage: /loop 5m <prompt>" };
       }
-      const elapsed = Math.round((Date.now() - activeLoop.startedAt) / 1000);
+      const now = Date.now();
       return {
         type: "message",
         text: `Loop active: "${activeLoop.prompt}" every ${formatInterval(activeLoop.intervalMs)}\n` +
-          `  Ticks: ${activeLoop.tickCount} · Running for: ${elapsed}s`,
+          `  Ticks: ${activeLoop.tickCount} · Running for: ${formatLoopTime(now - activeLoop.startedAt)}` +
+          ` · Next in: ${formatLoopTime(activeLoop.nextRunAt - now)}`,
       };
     }
 
@@ -139,18 +150,22 @@ export const loopCommand: SlashCommand = {
       return { type: "message", text: `Loop stopped after ${ticks} ticks.` };
     }
 
-    const parts = trimmed.split(/\s+/);
+    // Split off only the leading interval token so the prompt keeps its
+    // internal whitespace and line breaks.
+    const firstToken = trimmed.split(/\s/, 1)[0]!;
+    const remainder = trimmed.slice(firstToken.length).trimStart();
+    const hasPrompt = remainder.length > 0;
     let intervalMs: number;
     let prompt: string;
 
-    const parsed = parseInterval(parts[0]!);
-    if (parts.length > 1 && parsed.kind === "zero") {
+    const parsed = parseInterval(firstToken);
+    if (hasPrompt && parsed.kind === "zero") {
       return {
         type: "message",
         text: "Loop interval must be greater than 0 (e.g. 30s, 5m, 1h).",
       };
     }
-    if (parts.length > 1 && parsed.kind === "valid") {
+    if (hasPrompt && parsed.kind === "valid") {
       if (parsed.ms > MAX_LOOP_INTERVAL_MS) {
         return {
           type: "message",
@@ -158,7 +173,7 @@ export const loopCommand: SlashCommand = {
         };
       }
       intervalMs = parsed.ms;
-      prompt = parts.slice(1).join(" ");
+      prompt = remainder;
     } else {
       intervalMs = 10 * 60_000;
       prompt = trimmed;
@@ -171,6 +186,7 @@ export const loopCommand: SlashCommand = {
     const timer = setInterval(() => {
       if (!activeLoop) return;
       activeLoop.tickCount++;
+      activeLoop.nextRunAt = Date.now() + activeLoop.intervalMs;
       activeLoop.submitFn(activeLoop.prompt, {
         source: "loop",
         detail: `tick #${activeLoop.tickCount} · every ${formatInterval(activeLoop.intervalMs)}`,
@@ -178,11 +194,13 @@ export const loopCommand: SlashCommand = {
     }, intervalMs);
     timer.unref();
 
+    const startedAt = Date.now();
     activeLoop = {
       timer,
       prompt,
       intervalMs,
-      startedAt: Date.now(),
+      startedAt,
+      nextRunAt: startedAt + intervalMs,
       tickCount: 0,
       submitFn,
     };

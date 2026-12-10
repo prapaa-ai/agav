@@ -1,12 +1,17 @@
 import { EventEmitter } from "node:events";
 import { createElement as h } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi, beforeAll, afterAll } from "vitest";
 import stringWidth from "string-width";
 import chalk from "chalk";
 import render from "../ink/render.js";
 import { ResourceManager } from "../components/resource-manager.js";
 import type { ResourceAdapter, ResourceItem } from "../resources/types.js";
 import { filterResources, resourcePage } from "../resources/types.js";
+import { setKeyLabelStyle } from "../utils/key-labels.js";
+
+// Pin how keys are written so these assertions read the same on every platform.
+beforeAll(() => setKeyLabelStyle({ platform: "mac", glyphs: true }));
+afterAll(() => setKeyLabelStyle());
 
 const clipboard = vi.hoisted(() => ({ listener: undefined as ((notice: "Copied to clipboard" | "Copy sent to terminal") => void) | undefined }));
 vi.mock("../ink/termio/clipboard.js", () => ({
@@ -77,7 +82,7 @@ describe("shared resource manager", () => {
         };
         expect(ui.output()).toContain("\x1b[?1003h");
         expect(styled("Item 1 [enabled]", 4, 24)).toBe(false);
-        expect(styled("t: Enable/disable", 4, 24)).toBe(false);
+        expect(styled("t Enable/disable", 4, 24)).toBe(false);
         await ui.hover("Item 1 [enabled]");
         expect(ui.frame()).toContain("→ Item 1");
         expect(styled("Item 1 [enabled]", 7, 27)).toBe(true);
@@ -89,9 +94,9 @@ describe("shared resource manager", () => {
         await ui.hover("tem 1 [enabled]");
         expect(ui.frame()).toContain("→ Item 1");
         await ui.resize(52);
-        await ui.hover("ENTER/i: Inspect");
-        expect(styled("ENTER/i: Inspect", 7, 27)).toBe(true);
-        expect(styled("ENTER/i: Inspect", 4, 24)).toBe(false);
+        await ui.hover("⏎/i Inspect");
+        expect(styled("⏎/i Inspect", 7, 27)).toBe(true);
+        expect(styled("⏎/i Inspect", 4, 24)).toBe(false);
         expect(styled("Item 1 [enabled]", 7, 27)).toBe(true);
         expect(ui.frame()).toContain("→ Item 1");
         expect(ui.adapter.get).not.toHaveBeenCalled();
@@ -111,9 +116,9 @@ describe("shared resource manager", () => {
       expect(ui.adapter.get).not.toHaveBeenCalled();
       await ui.key("\r");
       expect(ui.adapter.get).toHaveBeenCalledWith("10");
-      await ui.click("b/ESC: Back");
+      await ui.click("b/Esc Back");
       await ui.key("\x1b[A");
-      await ui.click("ENTER/i: Inspect");
+      await ui.click("⏎/i Inspect");
       expect(ui.adapter.get).toHaveBeenLastCalledWith("9");
     } finally { ui.instance.unmount(); }
   });
@@ -127,13 +132,13 @@ describe("shared resource manager", () => {
       await ui.clickAt(45, row + 1);
       await ui.key("\r");
       expect(ui.adapter.get).toHaveBeenLastCalledWith("0");
-      await ui.click("b/ESC: Back");
-      await ui.click("t: Enable/disable");
+      await ui.click("b/Esc Back");
+      await ui.click("t Enable/disable");
       expect(ui.adapter.setEnabled).not.toHaveBeenCalled();
-      await ui.click("s: Search");
+      await ui.click("s Search");
       await ui.key("Item 11");
       await ui.key("\r");
-      await ui.click("ENTER/i: Inspect");
+      await ui.click("⏎/i Inspect");
       expect(ui.adapter.get).toHaveBeenLastCalledWith("11");
     } finally { ui.instance.unmount(); }
   });
@@ -219,7 +224,7 @@ describe("shared resource manager", () => {
       await ui.key("\r");
       const frame = ui.output().replaceAll(/\x1b\[[0-9;?]*[a-zA-Z]/g, "").split("Test resources · Inspect").at(-1) ?? "";
       expect(frame).toContain("JOB OUTPUT START");
-      expect(frame).toContain("↑↓: Scroll");
+      expect(frame).toContain("↑↓ Scroll");
       expect(frame.trimEnd().split("\n").length).toBeLessThan(10);
     } finally { ui.instance.unmount(); }
   });
@@ -259,7 +264,7 @@ describe("shared resource manager", () => {
   it("inspects with Enter, backs out with ESC, and toggles explicitly", async () => {
     const ui = await mount();
     try {
-      expect(ui.output()).toContain("t: Enable/disable");
+      expect(ui.output()).toContain("t Enable/disable");
       await ui.key("\r");
       expect(ui.adapter.get).toHaveBeenCalledWith("0");
       expect(ui.output()).toContain("Full detail 0");
@@ -272,11 +277,11 @@ describe("shared resource manager", () => {
 
   it("labels inspection with the adapter's own wording when it provides one", async () => {
     const plain = await mount();
-    try { expect(plain.output()).toContain("ENTER/i: Inspect"); } finally { plain.instance.unmount(); }
+    try { expect(plain.output()).toContain("⏎/i Inspect"); } finally { plain.instance.unmount(); }
     const custom = await mount({ inspectLabel: "Details & logs" });
     try {
-      expect(custom.output()).toContain("ENTER/i: Details & logs");
-      expect(custom.output()).not.toContain("ENTER/i: Inspect");
+      expect(custom.output()).toContain("⏎/i Details & logs");
+      expect(custom.output()).not.toContain("⏎/i Inspect");
     } finally { custom.instance.unmount(); }
   });
 
@@ -324,9 +329,9 @@ describe("shared resource manager", () => {
   it("hides and ignores unsupported operations", async () => {
     const ui = await mount({ remove: undefined, setEnabled: undefined });
     try {
-      expect(ui.output()).not.toContain("d: Delete");
-      expect(ui.output()).not.toContain("t: Enable/disable");
-      expect(ui.output()).not.toContain("n: Create");
+      expect(ui.output()).not.toContain("d Delete");
+      expect(ui.output()).not.toContain("t Enable/disable");
+      expect(ui.output()).not.toContain("n Create");
       await ui.key("d"); await ui.key("y"); await ui.key("t");
       expect(ui.adapter.list).toHaveBeenCalledOnce();
     } finally { ui.instance.unmount(); }
@@ -401,7 +406,7 @@ describe("shared resource manager", () => {
     const entry = { id: "bundled", title: "Bundled", description: "desc", detail: "detail", removable: false, values: { name: "old" } };
     const ui = await mount({ list: vi.fn(async () => [entry]), fields: [{ name: "name", label: "Name", required: true }], update, remove });
     try {
-      expect(ui.output()).not.toContain("d: Delete");
+      expect(ui.output()).not.toContain("d Delete");
       await ui.key("d"); await ui.key("y");
       expect(remove).not.toHaveBeenCalled();
       await ui.key("e");
@@ -519,5 +524,66 @@ describe("shared resource manager", () => {
     expect(filterResources(items, "absent")).toEqual([]);
     expect(resourcePage(99, 0, 5)).toEqual({ selected: 0, page: 0, pages: 1 });
     expect(resourcePage(99, 6, 5)).toEqual({ selected: 5, page: 1, pages: 2 });
+  });
+
+  it.each([
+    ["emoji", "a🙂", "a", "\x7f"],
+    ["emoji with Delete", "a🙂", "a", "\x1b[3~"],
+    ["combining accent", "ae\u0301", "a", "\x7f"],
+    ["combining accent with Delete", "ae\u0301", "a", "\x1b[3~"],
+    ["ZWJ emoji sequence", "a👨\u200D👩\u200D👧\u200D👦", "a", "\x7f"],
+    ["flag emoji", "a🇯🇵", "a", "\x1b[3~"],
+    ["skin-tone emoji", "a👍🏽", "a", "\x7f"],
+    ["ZWNJ-joined Persian grapheme", "می\u200C", "م", "\x7f"],
+  ])("deletes whole %s grapheme in create form", async (_name, input, expected, deleteKey) => {
+    const create = vi.fn(async () => {});
+    const ui = await mount({ fields: [{ name: "name", label: "Name" }], create });
+    try {
+      await ui.key("n");
+      await ui.key(`\x1b[200~${input}\x1b[201~`);
+      await ui.key(deleteKey);
+      await ui.key("\r");
+      expect(create).toHaveBeenCalledExactlyOnceWith({ name: expected });
+    } finally { ui.instance.unmount(); }
+  });
+
+  it("deletes whole graphemes in edit form and preserves ASCII, empty fields, navigation, and submission", async () => {
+    const update = vi.fn(async () => {});
+    const entry = {
+      id: "item-1",
+      title: "Item 1",
+      description: "desc",
+      detail: "detail",
+      values: { name: "a🙂", note: "be\u0301", empty: "", ascii: "abc" },
+    };
+    const ui = await mount({
+      list: vi.fn(async () => [entry]),
+      fields: [
+        { name: "name", label: "Name" },
+        { name: "note", label: "Note" },
+        { name: "empty", label: "Empty" },
+        { name: "ascii", label: "Ascii" },
+      ],
+      update,
+    });
+    try {
+      await ui.key("e");
+      await ui.key("\x7f");
+      await ui.key("\t");
+      await ui.key("\x1b[3~");
+      await ui.key("\t");
+      await ui.key("\x7f");
+      await ui.key("\x1b[3~");
+      await ui.key("\t");
+      await ui.key("\x7f");
+      await ui.key("\x1b[3~");
+      await ui.key("\r");
+      expect(update).toHaveBeenCalledExactlyOnceWith("item-1", {
+        name: "a",
+        note: "b",
+        empty: "",
+        ascii: "a",
+      });
+    } finally { ui.instance.unmount(); }
   });
 });
