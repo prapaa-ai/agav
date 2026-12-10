@@ -260,7 +260,8 @@ try {
 
   const output = join(root, "dist", outputName);
   if (forceKillWorkers) forceKillOutputWorkers(output);
-  const buildArgs = ["build", "source/cli.tsx", "--compile"];
+  // Trust the OS certificate store (corporate/proxy CAs) with TLS verification left on.
+  const buildArgs = ["build", "source/cli.tsx", "--compile", "--compile-exec-argv=--use-system-ca"];
   if (!(target === "native" || (host === "win32-x64" && voiceTarget === host))) {
     buildArgs.push(`--target=bun-${target}`);
   }

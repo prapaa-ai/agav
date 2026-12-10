@@ -1,12 +1,17 @@
 import { EventEmitter } from "node:events";
 import { createElement as h, type ReactNode } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi, beforeAll, afterAll } from "vitest";
 import Ink from "../ink/ink.js";
 import { Box } from "../ink/index.js";
 import type { DOMNode } from "../ink/dom.js";
 import WorkflowConsent from "../components/workflow-consent.js";
 import WorkflowToolConfirm from "../components/workflow-tool-confirm.js";
 import type { ConsentRequest } from "../workflows/consent-prompt.js";
+import { setKeyLabelStyle } from "../utils/key-labels.js";
+
+// Pin how keys are written so these assertions read the same on every platform.
+beforeAll(() => setKeyLabelStyle({ platform: "mac", glyphs: true }));
+afterAll(() => setKeyLabelStyle());
 
 const request: ConsentRequest = { workflowName: "deploy", cwd: "/work", permissionMode: "ask", capabilities: { tools: ["write_file"], jobCommands: ["npm test"] }, envNames: ["AAA", "BBB", "CCC"] };
 
@@ -63,7 +68,7 @@ describe("WorkflowConsent", () => {
       expect(out).toContain("Permission mode: ask");
       expect(out).toContain("write_file");
       expect(out).toContain("$ npm test");
-      expect(out).toContain("y: Approve · n/ESC: Deny");
+      expect(out).toContain("y Approve · n/Esc Deny");
       expect(out).toContain("[ ] AAA");
     } finally { ui.instance.unmount(); }
   });
@@ -118,7 +123,7 @@ describe("WorkflowConsent mouse controls", () => {
       await ui.click("[x] BBB");
       expect(ui.screen()).toContain("❯ [ ] BBB");
       await ui.click("[ ] CCC", "y"); // No repaint between the release and approval.
-      await ui.click("n/ESC: Deny");
+      await ui.click("n/Esc Deny");
       expect(ui.onDecide).toHaveBeenCalledExactlyOnceWith(["CCC"]);
     } finally { ui.instance.unmount(); }
   });
@@ -156,9 +161,9 @@ describe("WorkflowConsent mouse controls", () => {
   it("still offers explicit approval without an environment checklist", async () => {
     const ui = await mount({ ...request, envNames: [] });
     try {
-      expect(ui.screen()).not.toContain("Space: Toggle");
+      expect(ui.screen()).not.toContain("Space Toggle");
       expect(ui.screen()).not.toContain("Always");
-      await ui.click("y: Approve", "n");
+      await ui.click("y Approve", "n");
       expect(ui.onDecide).toHaveBeenCalledExactlyOnceWith([]);
     } finally { ui.instance.unmount(); }
   });
@@ -168,13 +173,13 @@ describe("WorkflowConsent mouse controls", () => {
     const next = vi.fn();
     try {
       await ui.key("a");
-      await ui.key(press(ui.cell("y: Approve")));
+      await ui.key(press(ui.cell("y Approve")));
       await ui.render(h(WorkflowConsent, { request: { ...request, workflowName: "next" }, onDecide: next }));
-      await ui.key(release(ui.cell("y: Approve")));
+      await ui.key(release(ui.cell("y Approve")));
       expect(next).not.toHaveBeenCalled();
       expect(ui.onDecide).not.toHaveBeenCalled();
       expect(ui.screen()).toContain("0/3 selected");
-      await ui.click("n/ESC: Deny", "y");
+      await ui.click("n/Esc Deny", "y");
       expect(next).toHaveBeenCalledExactlyOnceWith(undefined);
     } finally { ui.instance.unmount(); }
   });
@@ -186,7 +191,7 @@ describe("WorkflowToolConfirm", () => {
     return { ...await mountPrompt(h(WorkflowToolConfirm, { toolName: "write_file", input, onConfirm })), onConfirm };
   }
 
-  it.each([["y: Approve", true], ["n/ESC: Deny", false]] as const)("clicks %s as a one-shot decision", async (label, approved) => {
+  it.each([["y Approve", true], ["n/Esc Deny", false]] as const)("clicks %s as a one-shot decision", async (label, approved) => {
     const ui = await mountTool();
     try {
       expect(ui.screen()).toContain("Allow workflow tool write_file?");
@@ -212,14 +217,14 @@ describe("WorkflowToolConfirm", () => {
   it("does not approve from drag, wheel, or click outside a control", async () => {
     const ui = await mountTool({ path: "target.txt", lines: Array.from({ length: 40 }, (_, i) => `line ${i}`) });
     try {
-      const approve = ui.cell("y: Approve");
+      const approve = ui.cell("y Approve");
       const otherCell = { ...approve, x: approve.x + 1 };
       await ui.key(press(approve) + report(32, otherCell) + report(32, approve) + release(approve));
       await ui.key(press(approve) + report(65, approve) + release(approve));
       await ui.click("Single invocation only");
       expect(ui.onConfirm).not.toHaveBeenCalled();
-      expect(ui.screen()).toContain("↑↓: inspect full inputs");
-      await ui.click("y: Approve");
+      expect(ui.screen()).toContain("↑↓ inspect full inputs");
+      await ui.click("y Approve");
       expect(ui.onConfirm).toHaveBeenCalledExactlyOnceWith(true);
     } finally { ui.instance.unmount(); }
   });

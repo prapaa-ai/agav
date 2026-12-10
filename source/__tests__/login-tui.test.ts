@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { createElement as h } from "react";
 import stringWidth from "string-width";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, beforeAll, afterAll } from "vitest";
 import render from "../ink/render.js";
 import { LoginTUI } from "../components/login-tui.js";
 import { signInWithApiKey } from "../account/account-login.js";
@@ -10,6 +10,11 @@ import { signInWithBrowser } from "../account/browser-auth.js";
 
 vi.mock("../utils/clipboard-text.js", () => ({ getClipboardText: vi.fn() }));
 import { getClipboardText } from "../utils/clipboard-text.js";
+import { setKeyLabelStyle } from "../utils/key-labels.js";
+
+// Pin how keys are written so these assertions read the same on every platform.
+beforeAll(() => setKeyLabelStyle({ platform: "mac", glyphs: true }));
+afterAll(() => setKeyLabelStyle());
 
 vi.mock("../account/account-login.js", () => ({ signInWithApiKey: vi.fn() }));
 vi.mock("../account/browser-auth.js", async original => ({
@@ -97,7 +102,7 @@ describe("login wizard", () => {
     expect(ui.output()).toContain("❯ 2. Paste an Agav API key");
     expect(signIn).not.toHaveBeenCalled();
     expect(browserSignIn).not.toHaveBeenCalled();
-    await ui.key(ui.clickSequence("Esc / Ctrl-C Cancel"));
+    await ui.key(ui.clickSequence("Esc/⌃C Cancel"));
     expect(ui.onDone).toHaveBeenCalledExactlyOnceWith({ cancelled: true });
   });
 

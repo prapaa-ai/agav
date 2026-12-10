@@ -10,6 +10,7 @@ import { parseMouseEvent, type ParsedMouse } from "../ink/parse-mouse.js";
 import { extendSelection, getSelectedText, type SelectionRange } from "../ink/selection.js";
 import { writeClipboard, type ClipboardResult } from "../ink/termio/clipboard.js";
 import { CURSOR_HOME, decreset, decset, DISABLE_MOUSE_TRACKING, ENABLE_MOUSE_TRACKING, ERASE_DISPLAY } from "../ink/termio/dec.js";
+import { formatKeyChoices, formatKeys, joinHints, keyHint } from "../utils/key-labels.js";
 
 /** Format an on-disk model size in bytes using compact IEC units (e.g. "4.7 GiB"). */
 function formatModelSize(bytes: number): string {
@@ -369,7 +370,7 @@ function pickModel(
       : copyNotice ? `\x1b[33m  ${copyNotice}\x1b[0m` : "";
     const lines = [
       `\x1b[1;36m  ${title}\x1b[0m\x1b[2m  (${filtered.length} of ${models.length})\x1b[0m${notice}`,
-      "\x1b[2m  ↑↓/scroll · Enter/click select · Ctrl+Y copy · Drag to copy · Type filter · Esc cancel\x1b[0m",
+      `\x1b[2m  ${joinHints([formatKeyChoices(["up", "down", "scroll"]), keyHint(["enter", "click"], "select"), keyHint("ctrl+y", "copy"), "Drag to copy", "Type filter", keyHint("escape", "cancel")])}\x1b[0m`,
       filter ? `\x1b[33m  Filter: ${filter}\x1b[0m` : "",
     ];
 
@@ -623,7 +624,7 @@ export const modelCommand: SlashCommand = {
   name: "model",
   description: "View all available models or change current model",
   argumentHint: "[name]",
-  usage: "Usage: /model [name]\n\n  /model                Open interactive model picker\n  /model gpt-5.4-mini   Switch to a specific model\n  /model gemini-3.5-pro  Auto-switches provider if needed\n\nIn the picker, press Ctrl+Y to copy the highlighted model ID, or drag across text and release to copy the selection. Click a model or press Enter to select it.",
+  usage: `Usage: /model [name]\n\n  /model                Open interactive model picker\n  /model gpt-5.4-mini   Switch to a specific model\n  /model gemini-3.5-pro  Auto-switches provider if needed\n\nIn the picker, press ${formatKeys("ctrl+y")} to copy the highlighted model ID, or drag across text and release to copy the selection. Click a model or press ${formatKeys("enter")} to select it.`,
   async execute(args: string, context: CommandContext): Promise<CommandResult> {
     const model = args.trim();
 

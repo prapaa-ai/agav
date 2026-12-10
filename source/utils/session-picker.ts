@@ -3,6 +3,8 @@ import stringWidth from "string-width";
 import { writeClipboard } from "../ink/termio/clipboard.js";
 import type { SessionRecord } from "../config/history.js";
 import { deleteSession, renameSession } from "../config/history.js";
+import { sessionPreview, wrapCells } from "./session-preview.js";
+import { formatKeyChoices, formatKeys, joinHints, keyHint } from "./key-labels.js";
 
 export interface PickSessionOptions {
   /**
@@ -167,7 +169,19 @@ export async function pickSession(
   // the 2-line footer, and one pad line.
   function currentCapacity(headerLines = headerLineCount()): number {
     const rows = process.stdout.rows || 21;
-    return Math.max(1, rows - headerLines - 3);
+    return Math.max(1, rows - headerLines - 3 - previewRowCount(headerLines));
+  }
+
+  // Rows reserved under the list for the highlighted session's preview: up to two
+  // lines each for its last prompt and last reply.
+  // Reserved only when the list would still keep MIN_LIST_ROWS rows without it.
+  // Like the capacity, this depends only on the terminal size, never on the
+  // selected session, so the frame height stays stable while the selection moves.
+  const PREVIEW_ROWS = 4;
+  const MIN_LIST_ROWS = 5;
+  function previewRowCount(headerLines = headerLineCount()): number {
+    const rows = process.stdout.rows || 21;
+    return rows - headerLines - 3 - PREVIEW_ROWS >= MIN_LIST_ROWS ? PREVIEW_ROWS : 0;
   }
 
   // Number of session rows actually DRAWN this frame: never more than match the
@@ -285,6 +299,27 @@ export async function pickSession(
     return out;
   }
 
+  // Preview of the highlighted session, drawn under the list: its last prompt and
+  // the start of its last reply, each cut to two lines. Always `rows` lines long.
+  function previewLines(cols: number, rows: number): string[] {
+    const out: string[] = [];
+    const session = items[selected];
+    if (session) {
+      const { prompt, reply } = sessionPreview(session.messages);
+      const entries: [string, string | undefined][] = [["You:  ", prompt], ["Agav: ", reply]];
+      for (const [label, text] of entries) {
+        const budget = Math.max(1, cols - 1 - 2 - label.length);
+        const wrapped = text ? wrapCells(text, budget, 2) : [];
+        for (let i = 0; i < 2; i++) {
+          const body = wrapped[i] ?? (i === 0 ? "\x1b[2m(none)\x1b[0m" : "");
+          out.push(`  \x1b[2m${i === 0 ? label : " ".repeat(label.length)}\x1b[0m${body}`);
+        }
+      }
+    }
+    while (out.length < rows) out.push("");
+    return out.slice(0, rows);
+  }
+
   function render(keepWindow = false) {
     // Move cursor up to overwrite previous output
     if (totalLinesRendered > 0) {
@@ -331,7 +366,7 @@ export async function pickSession(
     // Top border carries the "Search" label; a hint sits on the right when there
     // is room. The label/hint are embedded in the horizontal rule.
     const title = " Search ";
-    const topHint = searchActive ? " Esc done " : nameFilter ? " / edit " : " click or / ";
+    const topHint = searchActive ? ` ${keyHint("escape", "done")} ` : nameFilter ? " / edit " : " click or / ";
     const dashBudget = Math.max(0, boxWidth - 2 - title.length - topHint.length);
     const topRule = `${borderColor}┌${title}${"─".repeat(dashBudget)}${topHint}┐\x1b[0m`;
 
@@ -385,8 +420,8 @@ export async function pickSession(
     lines.push(operationError
       ? `  \x1b[31m${operationError}\x1b[0m`
       : searchActive
-        ? `\x1b[2m  type to filter · Backspace delete · Enter/Esc done · Ctrl+N new\x1b[0m`
-        : `\x1b[2m  ↑↓/scroll · Enter/click resume · / search · ${editHint} · n new · q quit\x1b[0m`);
+        ? `\x1b[2m  ${joinHints(["type to filter", keyHint("backspace", "delete"), keyHint(["enter", "escape"], "done"), keyHint("ctrl+n", "new")])}\x1b[0m`
+        : `\x1b[2m  ${joinHints([formatKeyChoices(["up", "down", "scroll"]), keyHint(["enter", "click"], "resume"), keyHint("/", "search"), editHint, keyHint("n", "new"), keyHint("q", "quit")])}\x1b[0m`);
 
     // Header line 7 (conditional): the approval CTA banner. Shown whenever ANY
     // session needs approval, regardless of the active filters, so pending
@@ -495,7 +530,7 @@ export async function pickSession(
     if (items.length === 0) {
       lines.push("");
       lines.push("\x1b[2m  No sessions match the current filters.\x1b[0m");
-      lines.push(`\x1b[2m  Backspace to clear text · Tab/S/A to change facets · ${searchActive ? "Ctrl+N" : "n"} new session.\x1b[0m`);
+      lines.push(`\x1b[2m  ${formatKeys("backspace")} to clear text · ${formatKeyChoices(["tab", "S", "A"])} to change facets · ${formatKeys(searchActive ? "ctrl+n" : "n")} new session.\x1b[0m`);
     }
 
     if (items.length > pageSize) {
@@ -533,7 +568,16 @@ export async function pickSession(
     // drawn this pass: a filtered-short list must still pad to the full height so
     // its shorter frame overwrites every row of the previous (taller) frame
     // instead of leaving stale sessions on screen below it.
-    const frameHeight = capacity + headerLines + 3; // header + rows + footer + pad
+    const previewRows = previewRowCount(headerLines);
+    // List region: header + rows + 2-line footer. The preview sits below it at a
+    // fixed offset, so mouse row mapping and the footer never move.
+    const listHeight = headerLines + capacity + 2;
+    if (previewRows > 0) {
+      clamped.length = Math.min(clamped.length, listHeight);
+      while (clamped.length < listHeight) clamped.push("");
+      clamped.push(...previewLines(cols, previewRows));
+    }
+    const frameHeight = capacity + headerLines + 3 + previewRows; // header + rows + footer + preview + pad
     const rows = process.stdout.rows ?? frameHeight;
     const fixedHeight = Math.min(frameHeight, rows);
     while (clamped.length < fixedHeight) clamped.push("");
@@ -732,7 +776,7 @@ export async function pickSession(
         const title = session.title.replace(/[\x00-\x1f\x7f-\x9f]/g, " ");
         const headers = [
           `  Rename session "${title}"`,
-          "  Enter save · Esc cancel / back · click/drag select · release copies",
+          `  ${joinHints([keyHint("enter", "save"), keyHint("escape", "cancel / back"), "click/drag select", "release copies"])}`,
           "",
         ];
         let output = "\x1b[2J\x1b[H\x1b[?25h";
