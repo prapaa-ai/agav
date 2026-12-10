@@ -91,7 +91,7 @@ describe("save_memory announcement", () => {
         totalToolCalls: 1,
         streamingText: "",
         thinkingText: "",
-        tokenUsage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
+        tokenUsage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 },
         toolCalls: [{ toolName: "save_memory", toolCallId: "tc2", input: sampleInput, status: "done", result: "ok" }],
       },
     }));
