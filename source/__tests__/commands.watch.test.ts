@@ -18,6 +18,7 @@ vi.mock("node:child_process", async (importOriginal) => ({
 
 import { watch } from "node:fs";
 import { execFile } from "node:child_process";
+import stringWidth from "string-width";
 import { getWatchStatusLine, matchGlob, watchCommand } from "../commands/watch.js";
 import type { CommandContext } from "../commands/types.js";
 
@@ -353,12 +354,16 @@ describe("/watch footer line", () => {
     expect(getWatchStatusLine(Date.now(), 80)).toBe("👁 Watching source → echo a b · no runs yet");
   });
 
+  /** Display width as a terminal draws it: the eye counts as two cells. */
+  const cells = (line: string) => stringWidth(line) + 1;
+  const OUTCOME = / · (no runs yet|running…|last run [✓✗] \d+[smh] ago)$/;
+
   it("truncates the command, never the outcome, in narrow terminals", async () => {
     await run("source npm run test -- --coverage --reporter=verbose");
     for (const columns of [40, 50, 60]) {
       const line = getWatchStatusLine(Date.now(), columns)!;
-      expect(line.length).toBeLessThan(columns);
-      expect(line.endsWith(" · no runs yet")).toBe(true);
+      expect(cells(line)).toBeLessThan(columns);
+      expect(line).toMatch(OUTCOME);
       expect(line).toContain("…");
     }
     expect(getWatchStatusLine(Date.now(), 200)).toBe(
@@ -366,8 +371,50 @@ describe("/watch footer line", () => {
     );
   });
 
+  it("keeps the outcome when a long glob alone overflows (cols=60)", async () => {
+    await run("packages/very-long-package-name/src/components/**/*.ts npm test");
+    triggerRun()(null, "", "");
+    const line = getWatchStatusLine(Date.now(), 60)!;
+    expect(cells(line)).toBeLessThan(60);
+    expect(line).toMatch(/ · last run ✓ 0s ago$/);
+    expect(line.startsWith("👁 Watching packages/")).toBe(true);
+    expect(line).toContain("→ …");
+  });
+
+  it("keeps the outcome with a CJK command, measured in cells", async () => {
+    await run("docs/**/*.md 运行测试并生成报告然后部署到预发布环境");
+    for (const columns of [30, 40, 60, 80]) {
+      const line = getWatchStatusLine(Date.now(), columns)!;
+      expect(cells(line)).toBeLessThan(columns);
+      expect(line).toMatch(OUTCOME);
+    }
+    const wide = getWatchStatusLine(Date.now(), 60)!;
+    expect(wide).toContain("运行测试");
+    expect(wide).toContain("…");
+  });
+
+  it("keeps the outcome with wide and emoji characters in the glob", async () => {
+    await run("文档/目录/**/*.md 🚀deploy🚀now");
+    for (const columns of [30, 40, 60]) {
+      const line = getWatchStatusLine(Date.now(), columns)!;
+      expect(cells(line)).toBeLessThan(columns);
+      expect(line).toMatch(OUTCOME);
+    }
+  });
+
+  it("keeps the outcome at every width from 30 columns up, for long targets and commands", async () => {
+    await run("a/very/long/directory/name/**/*.{ts,tsx,js} npm run some-extremely-long-script-name --flag");
+    for (let columns = 30; columns <= 140; columns++) {
+      const line = getWatchStatusLine(Date.now(), columns)!;
+      expect(cells(line), `cols=${columns}`).toBeLessThan(columns);
+      expect(line, `cols=${columns}`).toMatch(OUTCOME);
+    }
+  });
+
   it("does not throw or go negative when the terminal is tiny", async () => {
     await run("source npm test");
-    expect(getWatchStatusLine(Date.now(), 5)).toContain("→ …");
+    for (const columns of [0, 1, 5, 12, 20]) {
+      expect(getWatchStatusLine(Date.now(), columns)).toMatch(OUTCOME);
+    }
   });
 });

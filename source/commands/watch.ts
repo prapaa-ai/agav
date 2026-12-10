@@ -1,6 +1,7 @@
 import { watch } from "node:fs"
 import { execFile } from "node:child_process"
 import { resolve } from "node:path"
+import { visualLen } from "../utils/wrap-text.js"
 import type { SlashCommand, CommandResult, CommandContext } from "./types.js"
 
 let activeWatcher: ReturnType<typeof watch> | null = null
@@ -27,9 +28,19 @@ function formatAgo(ms: number): string {
   return `${Math.floor(minutes / 60)}h ago`
 }
 
+/** Cuts `text` to at most `cells` terminal cells, ending in `…` when anything was removed. */
+function fitCells(text: string, cells: number): string {
+  if (visualLen(text) <= cells) return text
+  if (cells < 1) return ""
+  const chars = Array.from(text)
+  while (chars.length > 0 && visualLen(chars.join("")) + 1 > cells) chars.pop()
+  return `${chars.join("")}…`
+}
+
 /**
  * Footer line for the active watcher, or undefined when none is running.
- * Truncates the command so the line fits `columns` (the footer is one row).
+ * Measured in terminal cells: the outcome is always kept, the command is cut
+ * first, then the target, then the "Watching" label.
  */
 export function getWatchStatusLine(now: number = Date.now(), columns: number = 80): string | undefined {
   if (!activeWatcher || !activeTarget) return undefined
@@ -40,12 +51,22 @@ export function getWatchStatusLine(now: number = Date.now(), columns: number = 8
       : "no runs yet"
   const target = activeTarget.pattern.replace(/\s+/g, " ")
   const command = activeTarget.command.replace(/\s+/g, " ")
-  const prefix = `👁 Watching ${target} → `
   const suffix = ` · ${outcome}`
-  // The eye emoji takes two cells but counts as one UTF-16 pair; budget one extra cell.
-  const room = columns - 1 - prefix.length - suffix.length - 1
-  const shown = command.length <= room ? command : room >= 2 ? `${command.slice(0, room - 1)}…` : "…"
-  return `${prefix}${shown}${suffix}`
+  // Leave the last column free, and count the eye as two cells (terminals disagree on its width).
+  const budget = columns - 2
+  for (const label of ["👁 Watching ", "👁 "]) {
+    const room = budget - visualLen(label) - visualLen(" → ") - visualLen(suffix)
+    if (room < 2 && label !== "👁 ") continue
+    if (visualLen(target) + visualLen(command) <= room) return `${label}${target} → ${command}${suffix}`
+    const commandRoom = room - visualLen(target)
+    if (commandRoom >= 2) return `${label}${target} → ${fitCells(command, commandRoom)}${suffix}`
+    // No usable room for the command: keep a lone ellipsis for it and cut the target.
+    const targetRoom = room - 1
+    if (targetRoom >= 2 || (label === "👁 " && targetRoom >= 1)) {
+      return `${label}${fitCells(target, targetRoom)} → …${suffix}`
+    }
+  }
+  return `👁 …${suffix}`
 }
 
 export function matchGlob(
