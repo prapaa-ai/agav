@@ -443,6 +443,24 @@ describe("shared resource manager", () => {
     } finally { ui.instance.unmount(); }
   });
 
+  it("keeps the selected item when a manual refresh inserts items above it", async () => {
+    let items: ResourceItem[] = [0, 1, 2].map((i) => ({ id: `id${i}`, title: `Item ${i}`, description: "d", detail: `detail ${i}` }));
+    const list = vi.fn(async () => items);
+    const ui = await mount({ list, remove: undefined, setEnabled: undefined });
+    try {
+      await ui.key("\x1b[B");
+      expect(ui.frame()).toContain("→ Item 1");
+      items = [{ id: "new", title: "Item new", description: "d", detail: "detail new" }, ...items];
+      await ui.key("r");
+      expect(ui.frame()).toContain("Item new");
+      expect(ui.frame()).toContain("→ Item 1");
+      items = items.filter((i) => i.id !== "id1");
+      await ui.key("r");
+      expect(ui.frame()).not.toContain("Item 1");
+      expect(ui.frame()).toMatch(/→ Item (2|new)/);
+    } finally { ui.instance.unmount(); }
+  });
+
   it("refreshes the list and the open detail on an interval, keeping the selection, and stops on unmount", async () => {
     let tick = 0;
     let items: ResourceItem[] = [0, 1, 2].map((i) => ({ id: `id${i}`, title: `Item ${i}`, description: "d", detail: `detail ${i} v0` }));

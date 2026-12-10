@@ -164,7 +164,12 @@ export function ResourceManager({ adapter, onExit, actions = [], onBusyChange, h
 
   const reload = async () => {
     const loaded = await adapter.list();
-    if (mounted.current) { setItems(loaded); setIndex((i) => Math.min(i, Math.max(0, loaded.length - 1))); }
+    if (!mounted.current) return;
+    const { itemId, searchQuery: query } = live.current;
+    const visible = filterResources(loaded, query);
+    const at = itemId === undefined ? -1 : visible.findIndex((entry) => entry.id === itemId);
+    setItems(loaded);
+    setIndex((i) => at >= 0 ? at : Math.min(i, Math.max(0, visible.length - 1)));
   };
   const run = async (operation: () => Promise<void>) => {
     if (busyRef.current) return;
