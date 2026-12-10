@@ -131,6 +131,45 @@ describe("sessions-cli", () => {
     expect(consoleErrorMock).toHaveBeenCalledWith(expect.stringContaining("Failed to delete session 'session-abc-123'"));
   });
 
+  describe("delete --dry-run", () => {
+    const sessions = [
+      { id: "abcdef-12345", title: "Refactor parser\u001b[31m", createdAt: "", model: "", provider: "", messages: [] },
+      { id: "abzzzz-67890", title: "Other", createdAt: "", model: "", provider: "", messages: [] },
+    ];
+
+    beforeEach(() => vi.mocked(history.listSessions).mockResolvedValue(sessions));
+
+    it.each([
+      ["delete", ["abc", "--dry-run"]],
+      ["rm", ["--dry-run", "abc"]],
+    ])("%s previews the resolved session without deleting", async (command, args) => {
+      expect(await runSessionsCommand(command, args)).toBe(0);
+      const output = consoleLogMock.mock.calls.flat().join("\n");
+      expect(output).toContain("abcdef-12345");
+      expect(output).toContain("Title: Refactor parser");
+      expect(output).toContain("nothing was removed");
+      expect(output).not.toContain("\u001b");
+      expect(output).not.toContain("✓ Deleted");
+      expect(history.deleteSession).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [["missing", "--dry-run"], "Session 'missing' not found"],
+      [["ab", "--dry-run"], "Ambiguous session ID prefix 'ab'"],
+      [["--dry-run"], "No session ID provided"],
+    ])("still fails for %j", async (args, message) => {
+      expect(await runSessionsCommand("delete", args)).toBe(1);
+      expect(consoleErrorMock.mock.calls.flat().join("\n")).toContain(message);
+      expect(consoleLogMock).not.toHaveBeenCalled();
+      expect(history.deleteSession).not.toHaveBeenCalled();
+    });
+
+    it("rejects --dry-run for show", async () => {
+      expect(await runSessionsCommand("show", ["abc", "--dry-run"])).toBe(1);
+      expect(consoleErrorMock).toHaveBeenCalledWith(expect.stringContaining("Unknown option '--dry-run'"));
+    });
+  });
+
   describe("show", () => {
     const sessions = [
       { id: "abc", title: "Example", createdAt: "2026-01-02T03:04:05Z", model: "test-model", provider: "test-provider", messages: [{ role: "user" as const, content: [{ type: "text" as const, text: "SECRET_TRANSCRIPT" }] }] },
