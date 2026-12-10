@@ -1,3 +1,4 @@
+import { join, sep } from "node:path";
 import { describe, expect, it } from "vitest";
 import { canSetTerminalTitle, createTerminalTitle, formatTerminalTitle } from "../utils/terminal-title.js";
 
@@ -10,7 +11,7 @@ describe("formatTerminalTitle", () => {
   it("uses the session name, or the project directory when the session has none", () => {
     expect(formatTerminalTitle("fix login", "/home/me/agav", "idle")).toBe("Agav · fix login");
     expect(formatTerminalTitle(undefined, "/home/me/agav", "idle")).toBe("Agav · agav");
-    expect(formatTerminalTitle("   ", "C:\\work\\shop", "idle")).toBe("Agav · shop");
+    expect(formatTerminalTitle("   ", join(sep, "work", "shop"), "idle")).toBe("Agav · shop");
   });
 
   it("falls back to the full path when the directory has no base name", () => {
