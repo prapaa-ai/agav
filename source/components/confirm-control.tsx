@@ -2,6 +2,7 @@ import React from "react";
 import { Box, Text, useStdin, type MouseEventData } from "../ink/index.js";
 import { useHover, usePointerMotion } from "./hover-text.js";
 import type { Key } from "../ink/hooks/use-input.js";
+import { HINT_SEPARATOR, keyHint } from "../utils/key-labels.js";
 
 const DOUBLE_CLICK_MS = 400;
 
@@ -86,9 +87,9 @@ export function WorkflowConfirmControls({ surface, approve, deny }: {
 }) {
   usePointerMotion();
   return <Box flexWrap="wrap" key={surface.revision}>
-    <ConfirmControl label="y: Approve" color="green" surface={surface} onActivate={approve} padded={false} />
-    <Text dimColor>{" · "}</Text>
-    <ConfirmControl label="n/ESC: Deny" color="red" surface={surface} onActivate={deny} padded={false} />
+    <ConfirmControl label={keyHint("y", "Approve")} color="green" surface={surface} onActivate={approve} padded={false} />
+    <Text dimColor>{HINT_SEPARATOR}</Text>
+    <ConfirmControl label={keyHint(["n", "escape"], "Deny")} color="red" surface={surface} onActivate={deny} padded={false} />
   </Box>;
 }
 

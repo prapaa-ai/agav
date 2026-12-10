@@ -26,6 +26,7 @@ import { getToolLabel } from "./utils/tool-labels.js";
 import { tempOutputManager } from "./utils/temp-output.js";
 import { loadKeybindings, setKeyHintCapabilities } from "./config/keybindings.js";
 import { dim, icons } from "./utils/color.js";
+import { joinHints, keyHint } from "./utils/key-labels.js";
 import { stopAllA2AAgents } from "./agents/a2a-client.js";
 import {
   createOutputValidator,
@@ -99,7 +100,7 @@ function pickProviderForModel(model: string, matches: FetchedModel[]): Promise<F
     if (rendered) process.stdout.write(`\x1b[${lineCount}A`);
     rendered = true;
     process.stdout.write(`\x1b[2K  Select provider for ${model}\n`);
-    process.stdout.write("\x1b[2K  ↑↓ navigate · Enter select · Esc cancel\n");
+    process.stdout.write(`\x1b[2K  ${joinHints([keyHint(["up", "down"], "navigate"), keyHint("enter", "select"), keyHint("escape", "cancel")])}\n`);
     process.stdout.write("\x1b[2K\n");
     for (let i = 0; i < matches.length; i++) {
       process.stdout.write(`\x1b[2K${i === selected ? "  ❯" : "   "} ${matches[i]!.provider}\n`);

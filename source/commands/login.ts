@@ -1,4 +1,5 @@
 import type { SlashCommand, CommandResult, CommandContext } from "./types.js";
+import { formatKeyChoices, formatKeys } from "../utils/key-labels.js";
 
 /**
  * `/login` and `/logout` — the in-session equivalents of `agav login` /
@@ -139,7 +140,7 @@ async function runConsumerLogout(): Promise<CommandResult> {
 export const loginCommand: SlashCommand = {
   name: "login",
   description: "Sign in to your Agav account, or your organization (enterprise)",
-  usage: "Usage:\n  /login     Open the Agav account sign-in wizard (sign in with your account, or paste an API key)\n  /login [--device | --oidc | --auth-code | --saml] [--control-plane URL] [--issuer URL] [--client-id ID]     Enterprise enrollment\n\nIn the wizard: ↑/↓ or 1/2 to choose · Enter · Esc / Ctrl-C to cancel. During secure key entry: Ctrl-C or Esc then Enter cancels. An incomplete paste stays isolated until its closing marker or EOF.",
+  usage: `Usage:\n  /login     Open the Agav account sign-in wizard (sign in with your account, or paste an API key)\n  /login [--device | --oidc | --auth-code | --saml] [--control-plane URL] [--issuer URL] [--client-id ID]     Enterprise enrollment\n\nIn the wizard: ${formatKeyChoices(["up", "down"])} or 1/2 to choose · ${formatKeys("enter")} to confirm · ${formatKeyChoices(["escape", "ctrl+c"])} to cancel. During secure key entry: ${formatKeys("ctrl+c")} or ${formatKeys("escape")} then ${formatKeys("enter")} cancels. An incomplete paste stays isolated until its closing marker or EOF.`,
   async execute(args: string, context: CommandContext): Promise<CommandResult> {
     const { parseConsumerArgs } = await import("../account/account-login.js");
     const argv = args.trim().length ? args.trim().split(/\s+/) : [];

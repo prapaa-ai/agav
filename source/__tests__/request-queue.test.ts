@@ -1,8 +1,13 @@
 import { EventEmitter } from "node:events";
 import { createElement as h, useState } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi, beforeAll, afterAll } from "vitest";
 import render from "../ink/render.js";
 import RequestQueue from "../components/request-queue.js";
+import { setKeyLabelStyle } from "../utils/key-labels.js";
+
+// Pin how keys are written so these assertions read the same on every platform.
+beforeAll(() => setKeyLabelStyle({ platform: "mac", glyphs: true }));
+afterAll(() => setKeyLabelStyle());
 
 async function mount(active = true, withEdit = true) {
   const chunks: string[] = [];
@@ -76,7 +81,7 @@ describe("queue controls", () => {
   it("Enter edits the highlighted request by ID and leaves cancellation to Delete", async () => {
     const ui = await mount();
     try {
-      expect(ui.output()).toContain("Enter edit");
+      expect(ui.output()).toContain("⏎ edit");
       await ui.key("\x1b[B"); await ui.key("\x1b[B");
       await ui.key("\r");
       expect(ui.edit).toHaveBeenCalledExactlyOnceWith(12);
@@ -89,7 +94,7 @@ describe("queue controls", () => {
     try {
       await plain.key("\r");
       expect(plain.edit).not.toHaveBeenCalled();
-      expect(plain.output()).not.toContain("Enter edit");
+      expect(plain.output()).not.toContain("⏎ edit");
     } finally { plain.instance.unmount(); }
     const idle = await mount(false);
     try {

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Box, Text, measureElement, useInput, useStdout, type DOMElement, type MouseEventData } from "../ink/index.js";
 import { pointerSelect, usePointerMotion } from "./hover-text.js";
 import { wheelSelect } from "./wheel-select.js";
+import { formatKeyChoices, joinHints, keyHint } from "../utils/key-labels.js";
 import { getTheme } from "../config/theme.js";
 import { buildStatusBarText, type StatusBarSegments } from "./status-bar.js";
 import {
@@ -96,7 +97,7 @@ function CustomizeHub({ onOpen, onExit }: { onOpen: (screen: Screen) => void; on
         })}
       </Box>
       <Box marginTop={1}>
-        <Text dimColor>↑/↓ Navigate · Enter Open · Esc Close</Text>
+        <Text dimColor>{joinHints([keyHint(["up", "down"], "Navigate"), keyHint("enter", "Open"), keyHint("escape", "Close")])}</Text>
       </Box>
     </Box>
   );
@@ -259,8 +260,8 @@ function StatusBarEditor({
       </Box>
 
       <Box flexDirection="column" flexShrink={0}>
-        <Text dimColor>↑/↓ Navigate · Space Show/Hide · [ / ] Move · Shift+↑/↓ Move</Text>
-        <Text dimColor>r Restore defaults · Enter Save &amp; close · Esc Back</Text>
+        <Text dimColor>{joinHints([keyHint(["up", "down"], "Navigate"), keyHint("space", "Show/Hide"), `${formatKeyChoices(["[", "]"])} or ${keyHint(["shift+up", "shift+down"], "Move")}`])}</Text>
+        <Text dimColor>{joinHints([keyHint("r", "Restore defaults"), keyHint("enter", "Save & close"), keyHint("escape", "Back")])}</Text>
       </Box>
     </Box>
   );

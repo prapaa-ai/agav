@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import stringWidth from "string-width";
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach, beforeAll, afterAll } from "vitest";
 
 // Mock the history layer so the picker's rename/delete calls don't touch disk.
 const renameSession = vi.fn(async (id: string, name: string) => ({
@@ -29,6 +29,11 @@ vi.mock("../config/history.js", () => ({
 
 import type { SessionRecord } from "../config/history.js";
 import { pickSession, START_NEW_SESSION, type PickSessionResult } from "../utils/session-picker.js";
+import { setKeyLabelStyle } from "../utils/key-labels.js";
+
+// Pin how keys are written so these assertions read the same on every platform.
+beforeAll(() => setKeyLabelStyle({ platform: "mac", glyphs: true }));
+afterAll(() => setKeyLabelStyle());
 
 // Resumed session id, or the non-session outcome ("new" / null) itself.
 const pickedId = (result: PickSessionResult) =>
@@ -1016,7 +1021,7 @@ describe("session picker pagination", () => {
     const out = allOutput(stdout);
     expect(out).toContain("scroll");
     expect(out).toContain("click");
-    expect(out).toContain("Enter/click resume");
+    expect(out).toContain("⏎/click resume");
 
     stdin.send("\x1b");
     expect(await promise).toBeNull();
@@ -1878,7 +1883,7 @@ describe("session picker start-new-session key", () => {
     expect(allOutput(stdout)).toContain("n new · q quit");
     stdin.send("/");
     await tick();
-    expect(allOutput(stdout)).toContain("Ctrl+N new");
+    expect(allOutput(stdout)).toContain("⌃N new");
     stdin.send("zzz");
     const focusedFrame = stripAnsi(stdout.chunks.at(-1)!);
     stdin.send("\x1b");
@@ -1887,11 +1892,11 @@ describe("session picker start-new-session key", () => {
     stdin.send("q");
     expect(await promise).toBeNull();
     expect(focusedFrame).toContain("No sessions match");
-    expect(focusedFrame).toContain("Ctrl+N new session");
+    expect(focusedFrame).toContain("⌃N new session");
     expect(focusedFrame).not.toContain("n new session");
     expect(blurredFrame).toContain("No sessions match");
     expect(blurredFrame).toContain("n new session");
-    expect(blurredFrame).not.toContain("Ctrl+N new session");
+    expect(blurredFrame).not.toContain("⌃N new session");
   });
 
   it("types n into the focused search query; Ctrl+N still starts a new session", async () => {
@@ -1926,7 +1931,7 @@ describe("session picker start-new-session key", () => {
     stdout.columns = 80;
     const promise = pickSession(makeSessions());
     await tick();
-    const hint = allOutput(stdout).split("\n").find((line) => line.includes("Enter/click resume"));
+    const hint = allOutput(stdout).split("\n").find((line) => line.includes("⏎/click resume"));
     expect(hint).toBeDefined();
     expect(hint).toContain("q quit");
     expect(stringWidth(hint!)).toBeLessThan(80);
