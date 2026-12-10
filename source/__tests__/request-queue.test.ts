@@ -15,12 +15,12 @@ async function mount(active = true, withEdit = true) {
   Object.assign(stdout, { isTTY: true, columns: 80, rows: 20, write: (text: string) => { chunks.push(text); return true; } });
   const stdin = new EventEmitter() as NodeJS.ReadStream;
   Object.assign(stdin, { isTTY: true, setRawMode: () => stdin, resume: () => stdin, pause: () => stdin, read: () => null });
-  const cancel = vi.fn(); const close = vi.fn(); const edit = vi.fn();
+  const cancel = vi.fn(); const close = vi.fn(); const edit = vi.fn(); const move = vi.fn();
   let remove = (_ids: number[]) => {};
   function App() {
     const [requests, setRequests] = useState(Array.from({ length: 6 }, (_, i) => ({ id: 10 + i, text: `task${i}`, attachmentCount: 0 })));
     remove = ids => setRequests(prev => prev.filter(request => !ids.includes(request.id)));
-    return h(RequestQueue, { requests, active, onClose: close, onEdit: withEdit ? edit : undefined, onActivate: vi.fn(), columns: 80,
+    return h(RequestQueue, { requests, active, onClose: close, onEdit: withEdit ? edit : undefined, onMove: move, onActivate: vi.fn(), columns: 80,
       onCancel: (id: number) => { cancel(id); setRequests(prev => prev.filter(request => request.id !== id)); } });
   }
   const instance = render(h(App), { stdout, stdin, patchConsole: false, exitOnCtrlC: false });
@@ -28,7 +28,7 @@ async function mount(active = true, withEdit = true) {
   const key = async (value: string) => { stdin.emit("data", Buffer.from(value)); await settle(); };
   await settle();
   const removeExternally = async (...ids: number[]) => { remove(ids); await settle(); };
-  return { instance, key, cancel, close, edit, removeExternally, output: () => chunks.join("").replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, "") };
+  return { instance, key, cancel, close, edit, move, removeExternally, output: () => chunks.join("").replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, "") };
 }
 
 describe("queue controls", () => {
@@ -44,6 +44,19 @@ describe("queue controls", () => {
       await ui.key("\x7f"); expect(ui.cancel).toHaveBeenLastCalledWith(10);
       for (let i = 0; i < 3; i++) await ui.key("\x7f");
       expect(ui.close).toHaveBeenCalled();
+    } finally { ui.instance.unmount(); }
+  });
+  it("moves the highlighted request with [ ] or shift+arrows, stays on it, and never moves past the ends", async () => {
+    const ui = await mount();
+    try {
+      await ui.key("\x1b[B"); await ui.key("]");
+      expect(ui.move).toHaveBeenLastCalledWith(11, 1);
+      await ui.key("\x1b[1;2B"); await ui.key("\x1b[1;2A");
+      expect(ui.move).toHaveBeenLastCalledWith(11, -1);
+      expect(ui.cancel).not.toHaveBeenCalled();
+      expect(ui.output()).toContain("[/] move");
+      await ui.key("\x1b[A"); await ui.key("[");
+      expect(ui.move).toHaveBeenCalledTimes(3);
     } finally { ui.instance.unmount(); }
   });
   it("clicks the intended cancellation target without activating keyboard mode", async () => {

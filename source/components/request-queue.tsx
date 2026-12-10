@@ -8,6 +8,8 @@ interface Props {
   onCancel: (id: number) => void;
   /** Enter on the selected request: move it back into the composer. */
   onEdit?: (id: number) => void;
+  /** Move the selected request one place earlier (-1) or later (+1) in the queue. */
+  onMove?: (id: number, delta: -1 | 1) => void;
   active: boolean;
   onClose: () => void;
   onActivate: () => void;
@@ -34,7 +36,7 @@ function selectedIndex(requests: Props["requests"], selection: Selection) {
 }
 
 /** A bounded footer queue with stable-ID cancellation, independent of the editor. */
-export default function RequestQueue({ requests, onCancel, onEdit, active, onClose, onActivate, columns }: Props) {
+export default function RequestQueue({ requests, onCancel, onEdit, onMove, active, onClose, onActivate, columns }: Props) {
   const [selection, setSelection] = useState<Selection>(() => ({ id: requests[0]?.id, ids: requests.map(request => request.id) }));
   const index = selectedIndex(requests, selection);
   const selectedId = requests[index]?.id;
@@ -49,6 +51,15 @@ export default function RequestQueue({ requests, onCancel, onEdit, active, onClo
   };
   useInput((input, key) => {
     if (key.escape || (key.ctrl && input === "q")) { onClose(); return; }
+    const delta = input === "[" || (key.shift && key.upArrow) ? -1
+      : input === "]" || (key.shift && key.downArrow) ? 1 : 0;
+    if (delta && onMove) {
+      // Reordering only changes queue order; the selection follows the request by ID.
+      const request = requests[index];
+      const target = index + delta;
+      if (request && target >= 0 && target < requests.length) onMove(request.id, delta);
+      return;
+    }
     if (key.upArrow) select(Math.max(0, index - 1));
     if (key.downArrow) select(Math.min(requests.length - 1, index + 1));
     if (key.return && onEdit) {
@@ -69,7 +80,7 @@ export default function RequestQueue({ requests, onCancel, onEdit, active, onClo
   };
   return <Box flexDirection="column">
     <Text color="cyan" onClick={onActivate}>Queued {requests.length} · {active
-      ? joinHints([keyHint(["up", "down"], "select"), onEdit && keyHint("enter", "edit"), keyHint("backspace", "cancel"), keyHint("escape", "back")])
+      ? joinHints([keyHint(["up", "down"], "select"), onMove && keyHint(["[", "]"], "move"), onEdit && keyHint("enter", "edit"), keyHint("backspace", "cancel"), keyHint("escape", "back")])
       : joinHints([keyHint("ctrl+q", "manage"), "click × to cancel"])}</Text>
     {visible.map((request, row) => <Box key={request.id} flexDirection="row">
       <Text color={active && start + row === index ? "cyan" : undefined}>{active && start + row === index ? "› " : "  "}{start + row + 1}. {summary(request.text || "Attached content", columns - 20)}{request.attachmentCount ? ` [${request.attachmentCount}]` : ""} </Text>

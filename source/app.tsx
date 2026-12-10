@@ -160,6 +160,17 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     queueRef.current = requests;
     setQueuedRequests(requests);
   }, []);
+  // Swap a queued prompt with its neighbour. Only the order changes: nothing runs or cancels, and
+  // attachments travel with their request object.
+  const moveQueuedRequest = useCallback((id: number, delta: -1 | 1) => {
+    const queue = queueRef.current;
+    const from = queue.findIndex(request => request.id === id);
+    const to = from + delta;
+    if (from < 0 || to < 0 || to >= queue.length) return;
+    const next = [...queue];
+    [next[from], next[to]] = [next[to]!, next[from]!];
+    updateQueue(next);
+  }, [updateQueue]);
   const cancelQueuedRequest = useCallback((id: number) => {
     const remaining = queueRef.current.filter(request => request.id !== id);
     updateQueue(remaining);
@@ -2266,6 +2277,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
           requests={queuedRequests.map(request => ({ id: request.id, text: request.text, attachmentCount: request.attachments.length }))}
           onCancel={cancelQueuedRequest}
           onEdit={editQueuedRequest}
+          onMove={moveQueuedRequest}
           active={queueActive && !pickerActive && !workflowConsent && !pendingConfirmation && !pendingContextWindowRequest}
           onClose={() => setQueueActive(false)} onActivate={() => setQueueActive(true)} columns={termCols}
         />
