@@ -1,11 +1,14 @@
 import { watch } from "node:fs"
 import { execFile } from "node:child_process"
 import { resolve } from "node:path"
+import { visualLen } from "../utils/wrap-text.js"
 import type { SlashCommand, CommandResult, CommandContext } from "./types.js"
 
 let activeWatcher: ReturnType<typeof watch> | null = null
 let pendingRun: ReturnType<typeof setTimeout> | null = null
 let activeTarget: { pattern: string; command: string } | null = null
+let lastRun: { ok: boolean; at: number } | null = null
+let runningCommand = false
 
 function stopWatcher(): void {
   if (pendingRun) clearTimeout(pendingRun)
@@ -13,6 +16,57 @@ function stopWatcher(): void {
   activeWatcher?.close()
   activeWatcher = null
   activeTarget = null
+  lastRun = null
+  runningCommand = false
+}
+
+function formatAgo(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / 1000))
+  if (seconds < 60) return `${seconds}s ago`
+  const minutes = Math.floor(seconds / 60)
+  if (minutes < 60) return `${minutes}m ago`
+  return `${Math.floor(minutes / 60)}h ago`
+}
+
+/** Cuts `text` to at most `cells` terminal cells, ending in `…` when anything was removed. */
+function fitCells(text: string, cells: number): string {
+  if (visualLen(text) <= cells) return text
+  if (cells < 1) return ""
+  const chars = Array.from(text)
+  while (chars.length > 0 && visualLen(chars.join("")) + 1 > cells) chars.pop()
+  return `${chars.join("")}…`
+}
+
+/**
+ * Footer line for the active watcher, or undefined when none is running.
+ * Measured in terminal cells: the outcome is always kept, the command is cut
+ * first, then the target, then the "Watching" label.
+ */
+export function getWatchStatusLine(now: number = Date.now(), columns: number = 80): string | undefined {
+  if (!activeWatcher || !activeTarget) return undefined
+  const outcome = runningCommand
+    ? "running…"
+    : lastRun
+      ? `last run ${lastRun.ok ? "✓" : "✗"} ${formatAgo(now - lastRun.at)}`
+      : "no runs yet"
+  const target = activeTarget.pattern.replace(/\s+/g, " ")
+  const command = activeTarget.command.replace(/\s+/g, " ")
+  const suffix = ` · ${outcome}`
+  // Leave the last column free, and count the eye as two cells (terminals disagree on its width).
+  const budget = columns - 2
+  for (const label of ["👁 Watching ", "👁 "]) {
+    const room = budget - visualLen(label) - visualLen(" → ") - visualLen(suffix)
+    if (room < 2 && label !== "👁 ") continue
+    if (visualLen(target) + visualLen(command) <= room) return `${label}${target} → ${command}${suffix}`
+    const commandRoom = room - visualLen(target)
+    if (commandRoom >= 2) return `${label}${target} → ${fitCells(command, commandRoom)}${suffix}`
+    // No usable room for the command: keep a lone ellipsis for it and cut the target.
+    const targetRoom = room - 1
+    if (targetRoom >= 2 || (label === "👁 " && targetRoom >= 1)) {
+      return `${label}${fitCells(target, targetRoom)} → …${suffix}`
+    }
+  }
+  return `👁 …${suffix}`
 }
 
 export function matchGlob(
@@ -117,7 +171,14 @@ export const watchCommand: SlashCommand = {
         pendingRun = setTimeout(() => {
           pendingRun = null
           _context.showStatus(`AUTOMATION  /watch · ${filename} changed → ${command}`)
+          const thisWatcher = activeWatcher
+          runningCommand = true
           execFile("/bin/sh", ["-c", command], { timeout: 30_000, cwd: process.cwd() }, (err, stdout, stderr) => {
+            // Ignore runs that finish after the watcher was stopped or replaced.
+            if (thisWatcher && thisWatcher === activeWatcher) {
+              runningCommand = false
+              lastRun = { ok: !err, at: Date.now() }
+            }
             const output = (stdout + stderr).trim()
             let failure = ""
             if (err) {
