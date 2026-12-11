@@ -1466,11 +1466,11 @@ export async function main() {
   process.on("SIGINT", handleSignal);
   process.on("SIGTERM", handleSignal);
 
-  const { getGitContext } = await import("./utils/git.js");
+  const { getCurrentBranchLabel } = await import("./utils/git.js");
   const { detectKittyKeyboard } = await import("./utils/terminal-keyboard.js");
   // The keyboard probe waits on the terminal, so overlap it with the git lookup
   // rather than adding its timeout to startup. Both settle rather than reject.
-  const [gitContext, enhancedKeyboard] = await Promise.all([getGitContext(), detectKittyKeyboard()]);
+  const [repoBranch, enhancedKeyboard] = await Promise.all([getCurrentBranchLabel(), detectKittyKeyboard()]);
   // Shortcut hints offer Cmd on macOS only when the terminal can report it.
   setKeyHintCapabilities({ enhancedKeyboard });
 
@@ -1491,7 +1491,7 @@ export async function main() {
     // Never block startup on changelog/launch-state failures.
   }
 
-  const instance = render(<App config={config} keybindings={keybindings} resumeMessages={resumeMessages} resumeExportContext={resumeSelection} resumeSessionId={resumeSessionId} resumeTokenUsage={resumeTokenUsage} resumeUsageAttribution={resumeUsageAttribution} resumeCompacted={resumeCompacted} resumeSessionName={initialSessionName} resumePermissionMode={resumePermissionMode} resumeDraft={resumeDraft} resumeRuntime={resumeRuntime} repoBranch={gitContext?.branch} enhancedKeyboard={enhancedKeyboard} showChangelogOnLaunch={showChangelogOnLaunch} startupWarning={startupWarning} shutdownRef={shutdownRef} detachedSessionRef={detachedSessionRef} terminalTitle={terminalTitle} />, {
+  const instance = render(<App config={config} keybindings={keybindings} resumeMessages={resumeMessages} resumeExportContext={resumeSelection} resumeSessionId={resumeSessionId} resumeTokenUsage={resumeTokenUsage} resumeUsageAttribution={resumeUsageAttribution} resumeCompacted={resumeCompacted} resumeSessionName={initialSessionName} resumePermissionMode={resumePermissionMode} resumeDraft={resumeDraft} resumeRuntime={resumeRuntime} repoBranch={repoBranch ?? undefined} enhancedKeyboard={enhancedKeyboard} showChangelogOnLaunch={showChangelogOnLaunch} startupWarning={startupWarning} shutdownRef={shutdownRef} detachedSessionRef={detachedSessionRef} terminalTitle={terminalTitle} />, {
     // App owns Ctrl+C so foreground workflows can abort and checkpoint before exit.
     exitOnCtrlC: false,
     // Alt-screen keeps the UI self-contained (no scrollback pollution, no
