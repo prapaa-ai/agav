@@ -74,6 +74,33 @@ describe("collapsing long user prompts", () => {
     instance.unmount();
   }, 15000);
 
+  it("does not collapse a 13-row prompt, but collapses a 14-row prompt with 2 hidden lines", async () => {
+    const thirteen = Array.from({ length: 13 }, (_, i) => `row ${i + 1}`).join("\n");
+    const fourteen = Array.from({ length: 14 }, (_, i) => `row ${i + 1}`).join("\n");
+
+    const renderPrompt = async (content: string) => {
+      const stdout = makeStdout();
+      const stdin = makeStdin();
+      const messages: DisplayMessage[] = [{ id: "u1", role: "user", content }];
+      const instance = render(
+        h(MessageList, { messages, toolDetailKey: "ctrl+o", columns: COLS }),
+        { stdout, stdin, patchConsole: false, exitOnCtrlC: false },
+      );
+      await settle(instance);
+      const painted = stdout.chunks.join("");
+      instance.unmount();
+      return painted;
+    };
+
+    const boundary = await renderPrompt(thirteen);
+    expect(boundary).toContain("row 13");
+    expect(boundary).not.toContain("more lines");
+
+    const over = await renderPrompt(fourteen);
+    expect(over).not.toContain("row 13");
+    expect(over).toContain("2 more lines");
+  }, 15000);
+
   it("leaves a short prompt unchanged, with no toggle row", async () => {
     const stdout = makeStdout();
     const stdin = makeStdin();

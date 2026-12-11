@@ -126,6 +126,9 @@ const ClickableMarkdown = React.memo(function ClickableMarkdown({
   );
 });
 
+/** Rows of a user prompt shown before it collapses behind a `… N more lines` toggle. */
+export const USER_PROMPT_COLLAPSED_ROWS = 12;
+
 /**
  * Renders a user message inside its padded background band, making every
  * detected URL/file path in it clickable.
@@ -136,9 +139,6 @@ const ClickableMarkdown = React.memo(function ClickableMarkdown({
  * padding is appended as a final plain run on that row rather than as a
  * separate `<Text>` sibling measured against the whole message.
  */
-/** Rows of a user prompt shown before it collapses behind a `… N more lines` toggle. */
-export const USER_PROMPT_COLLAPSED_ROWS = 12;
-
 const UserMessage = React.memo(function UserMessage({ message, columns, onOpenRef }: { message: DisplayMessage; columns: number; onOpenRef?: (ref: OpenRef) => void }) {
   const cols = columns;
   const usable = cols - 2;
@@ -159,7 +159,7 @@ const UserMessage = React.memo(function UserMessage({ message, columns, onOpenRe
   // clean band while each one fits on a single row — `wrapToWidth` (used
   // inside `wrapTextToRuns`) guarantees that.
   const allRunLines = wrapTextToRuns(message.content, usable, onOpenRef ? targets : [], (t) => targetToRefId(t, encodeOpenRef), { color: getTheme().linkColor, underline: true }, { color: "white" });
-  const collapsible = allRunLines.length > USER_PROMPT_COLLAPSED_ROWS;
+  const collapsible = allRunLines.length > USER_PROMPT_COLLAPSED_ROWS + 1;
   const hiddenCount = allRunLines.length - USER_PROMPT_COLLAPSED_ROWS;
   const runLines = collapsible && !expanded ? allRunLines.slice(0, USER_PROMPT_COLLAPSED_ROWS) : allRunLines;
   const toggleLabel = expanded ? "  … show less" : `  … ${hiddenCount} more lines`;
