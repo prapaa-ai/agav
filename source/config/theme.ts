@@ -31,11 +31,20 @@ const DEFAULT_THEME: AgavTheme = {
   linkColor: "cyan",
 };
 
-let currentTheme: AgavTheme = { ...DEFAULT_THEME };
+function defaults(): AgavTheme {
+  // COLORFGBG reports the background as the last field. Use the light
+  // palette only for the conventional ANSI white and bright white indices.
+  const lightTerminal = /^(?:\d+|default);(?:default;)?(?:7|15)$/.test(process.env["COLORFGBG"] ?? "");
+  return lightTerminal
+    ? { ...DEFAULT_THEME, userBg: "#ededed", userFg: "#242424" }
+    : { ...DEFAULT_THEME };
+}
+
+let currentTheme = defaults();
 
 export function loadTheme(overrides?: Partial<AgavTheme>): AgavTheme {
   if (overrides) {
-    currentTheme = { ...DEFAULT_THEME, ...overrides };
+    currentTheme = { ...defaults(), ...overrides };
   }
   return currentTheme;
 }
