@@ -258,7 +258,8 @@ export const DiffView = React.memo(function DiffView({ diffLines, maxLines = 40,
 
 /** Renders a single summarized tool result entry. */
 const ToolResultLine = React.memo(function ToolResultLine({ message, diffExpandKey }: { message: DisplayMessage; diffExpandKey?: string }) {
-  const label = message.toolDisplayName ?? (message.toolName ? getToolLabel(message.toolName) : "Tool");
+  const isMemoryTool = message.toolName === "save_memory";
+  const label = message.toolDisplayName ?? (isMemoryTool && message.isError ? "Memory" : message.toolName ? getToolLabel(message.toolName) : "Tool");
   const mcpServer = message.toolName ? getMcpServerName(message.toolName) : undefined;
   const summary = message.toolName && message.toolInput ? getToolSummary(message.toolName, message.toolInput) : "";
   const displayContent = terminalRelativePaths(message.content, toolPathValues(message.toolInput));
@@ -316,8 +317,12 @@ const ToolResultLine = React.memo(function ToolResultLine({ message, diffExpandK
   }
 
   const lines = displayContent.split("\n");
-  const preview = lines[0]?.slice(0, 120) ?? "";
-  const lineCount = lines.length;
+
+  const memoryName = isMemoryTool && !message.isError && typeof message.toolInput?.name === "string" ? message.toolInput.name.trim() : "";
+  const memoryHint = memoryName ? `/forget ${memoryName} to remove` : "";
+
+  const preview = memoryHint || (lines[0]?.slice(0, 120) ?? "");
+  const lineCount = memoryHint ? 1 : lines.length;
   const suffix = lineCount > 1 ? ` (${lineCount} lines)` : "";
   // Progress ticks stay in the scrollback for the rest of the session, so this
   // is where they most need to read as notes rather than as work. A failed one
@@ -337,7 +342,7 @@ const ToolResultLine = React.memo(function ToolResultLine({ message, diffExpandK
         <Text>
           <Text dimColor>{"     "}</Text>
           <Text dimColor={!message.isError} color={message.isError ? "red" : undefined}>
-            {preview}{lines.length > 1 || preview.length >= 120 ? "..." : ""}
+            {preview}{!memoryHint && (lines.length > 1 || preview.length >= 120) ? "..." : ""}
           </Text>
         </Text>
       ) : null}

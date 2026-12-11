@@ -68,7 +68,9 @@ function useElapsedMs(startedAt: number | undefined, running: boolean, paused: b
 
 /** Renders a single tool call with status, label, summary, and elapsed time while it runs. */
 export default function ToolCallDisplay({ toolCall, paused = false }: Props) {
-  const label = getToolLabel(toolCall.toolName);
+  const label = toolCall.toolName === "save_memory"
+    ? toolCall.status === "running" ? "Remembering" : toolCall.status === "error" ? "Memory" : getToolLabel(toolCall.toolName)
+    : getToolLabel(toolCall.toolName);
   const summary = getToolSummary(toolCall.toolName, toolCall.input);
   const mcpServer = getMcpServerName(toolCall.toolName);
   // A progress tick carries the same bold yellow as an edit or a shell command,
@@ -76,7 +78,15 @@ export default function ToolCallDisplay({ toolCall, paused = false }: Props) {
   const bookkeeping = isBookkeepingTool(toolCall.toolName);
   const elapsedMs = useElapsedMs(toolCall.startedAt, toolCall.status === "running", paused);
 
-  return (
+  const memoryName = toolCall.toolName === "save_memory" && typeof toolCall.input.name === "string" ? toolCall.input.name.trim() : "";
+  const memoryHint = toolCall.status === "done" && memoryName ? `/forget ${memoryName} to remove` : "";
+  const memoryDetail = memoryHint ? (
+    <Text dimColor>{"     "}{memoryHint}</Text>
+  ) : toolCall.toolName === "save_memory" && toolCall.status === "error" && toolCall.result ? (
+    <Text color="red">{"     "}{toolCall.result.split("\n")[0]}</Text>
+  ) : null;
+
+  const row = (
     <Box>
       <Text dimColor>{"  └─ "}</Text>
       {toolCall.status === "running" ? (
@@ -95,4 +105,6 @@ export default function ToolCallDisplay({ toolCall, paused = false }: Props) {
       {elapsedMs !== undefined ? <Text dimColor>{` (${formatDuration(elapsedMs)})`}</Text> : null}
     </Box>
   );
+
+  return memoryDetail ? <Box flexDirection="column">{row}{memoryDetail}</Box> : row;
 }
