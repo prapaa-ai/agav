@@ -12,7 +12,10 @@ vi.mock("../config/history.js", () => ({ listSessions: async () => [] }));
 vi.mock("../sessions/history.js", () => ({ listResumableSessions: vi.fn(), loadResumableSession: vi.fn() }));
 vi.mock("../ink/index.js", () => ({ render: vi.fn(() => ({ waitUntilExit: async () => {} })) }));
 vi.mock("../utils/auto-update.js", () => ({ checkAndUpdate: async () => {} }));
-vi.mock("../utils/git.js", () => ({ getGitContext: async () => null }));
+vi.mock("../utils/git.js", () => ({
+  getGitContext: async () => null,
+  getCurrentBranchLabel: async () => null,
+}));
 vi.mock("../utils/terminal-keyboard.js", () => ({ detectKittyKeyboard: async () => false }));
 vi.mock("../config/launch-state.js", () => ({ consumeChangelogDisplay: async () => false }));
 vi.mock("../config/org-config.js", async original => ({ ...await original<typeof import("../config/org-config.js")>(), loadOrgPolicy: vi.fn(async () => ({})) }));
