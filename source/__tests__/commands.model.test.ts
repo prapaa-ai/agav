@@ -5,6 +5,8 @@ vi.mock("../providers/vertex-ai.js", () => ({
   fetchVertexAIModels: vi.fn(),
 }));
 vi.mock("../ink/termio/clipboard.js", () => ({ writeClipboard: vi.fn() }));
+// Keep these tests away from the home directory; commands.model-recent.test.ts covers the list.
+vi.mock("../config/recent-models.js", () => ({ loadRecentModels: async () => [], recordRecentModel: async () => {} }));
 
 const { fetchVertexAIModels } = await import("../providers/vertex-ai.js");
 const { writeClipboard } = await import("../ink/termio/clipboard.js");

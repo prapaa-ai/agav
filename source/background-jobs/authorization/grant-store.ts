@@ -39,6 +39,9 @@ export interface GrantStore {
   list(): Promise<Grant[]>;
 }
 
+/** Bounded parallel reads avoid sequential I/O stalls as grants accumulate. */
+const GRANT_READ_CONCURRENCY = 32;
+
 export function createGrantStore(root: string): GrantStore {
   return {
     async put(grant: Grant): Promise<void> {
@@ -70,9 +73,12 @@ export function createGrantStore(root: string): GrantStore {
     async list(): Promise<Grant[]> {
       const ids = await listGrantIds(root);
       const grants: Grant[] = [];
-      for (const id of ids) {
-        const grant = await readJsonIfExists<Grant>(grantPath(root, id));
-        if (grant !== undefined) grants.push(grant);
+      for (let i = 0; i < ids.length; i += GRANT_READ_CONCURRENCY) {
+        const chunk = ids.slice(i, i + GRANT_READ_CONCURRENCY);
+        const loaded = await Promise.all(chunk.map((id) => readJsonIfExists<Grant>(grantPath(root, id))));
+        for (const grant of loaded) {
+          if (grant !== undefined) grants.push(grant);
+        }
       }
       return grants;
     },
