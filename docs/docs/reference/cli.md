@@ -38,7 +38,7 @@ agav -P -c provider=ollama "summarize this repo"
 
 - Repeatable; when the same key is given twice, the later one wins.
 - Dotted paths set one nested value without touching its siblings: `-c theme.promptColor=blue`. Scalars take a whole value (`-c maxTokens.foo=1` is rejected) and arrays are edited by index (`-c statusBar.0.enabled=false`).
-- `true`/`false` and numbers are coerced; object and array values are JSON: `-c 'hooks={"afterEdit":"npm test"}'`.
+- `true`/`false` and numbers are coerced; object and array values are JSON: `-c 'hooks={"afterEdit":"npm test"}'`. Under a dotted path, a JSON string literal keeps the value a string: `-c 'theme.promptColor="false"'`.
 - Unknown keys, malformed entries, or invalid values fail fast with a clear error, including a "did you mean" hint for typos.
 - Dedicated flags still win on conflict (`-c effort=low --effort high` → `high`), and overrides are never written back to `config.json`.
 - `agav login`, `agav logout`, `agav job`, `agav mcp`, and `agav workflows` reject `-c` outright: they dispatch before any session exists, so an override would be silently dropped. Use `agav login --control-plane <url>` to point login at a control plane.
