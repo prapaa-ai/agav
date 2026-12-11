@@ -1443,8 +1443,12 @@ export async function main() {
     } catch { }
   }
 
+  const { createTerminalTitle } = await import("./utils/terminal-title.js");
+  const terminalTitle = createTerminalTitle(process.stdout, config.terminalTitle);
+
   // Mark clean exits so crash recovery only offers truly interrupted sessions.
   process.on("exit", () => {
+    terminalTitle?.restore();
     markCleanExitSync();
     stopAllA2AAgents();
   });
@@ -1487,7 +1491,7 @@ export async function main() {
     // Never block startup on changelog/launch-state failures.
   }
 
-  const instance = render(<App config={config} keybindings={keybindings} resumeMessages={resumeMessages} resumeExportContext={resumeSelection} resumeSessionId={resumeSessionId} resumeTokenUsage={resumeTokenUsage} resumeUsageAttribution={resumeUsageAttribution} resumeCompacted={resumeCompacted} resumeSessionName={initialSessionName} resumePermissionMode={resumePermissionMode} resumeDraft={resumeDraft} resumeRuntime={resumeRuntime} repoBranch={gitContext?.branch} enhancedKeyboard={enhancedKeyboard} showChangelogOnLaunch={showChangelogOnLaunch} startupWarning={startupWarning} shutdownRef={shutdownRef} detachedSessionRef={detachedSessionRef} />, {
+  const instance = render(<App config={config} keybindings={keybindings} resumeMessages={resumeMessages} resumeExportContext={resumeSelection} resumeSessionId={resumeSessionId} resumeTokenUsage={resumeTokenUsage} resumeUsageAttribution={resumeUsageAttribution} resumeCompacted={resumeCompacted} resumeSessionName={initialSessionName} resumePermissionMode={resumePermissionMode} resumeDraft={resumeDraft} resumeRuntime={resumeRuntime} repoBranch={gitContext?.branch} enhancedKeyboard={enhancedKeyboard} showChangelogOnLaunch={showChangelogOnLaunch} startupWarning={startupWarning} shutdownRef={shutdownRef} detachedSessionRef={detachedSessionRef} terminalTitle={terminalTitle} />, {
     // App owns Ctrl+C so foreground workflows can abort and checkpoint before exit.
     exitOnCtrlC: false,
     // Alt-screen keeps the UI self-contained (no scrollback pollution, no
@@ -1501,6 +1505,7 @@ export async function main() {
   // A signal received during startup must still close the newly mounted UI.
   if (signalShutdown) await signalShutdown.then(() => instance.unmount());
   await instance.waitUntilExit();
+  terminalTitle?.restore();
   await shutdownRef.current?.();
   await markCleanExit();
   stopAllA2AAgents();
