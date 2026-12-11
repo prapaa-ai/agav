@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Box, Text, useInput } from "../ink/index.js";
 import { wrapToWidth } from "../utils/wrap-text.js";
-import { joinHints, keyHint } from "../utils/key-labels.js";
+import { formatKeyChoices, joinHints, keyHint } from "../utils/key-labels.js";
 
 interface Props {
   requests: { id: number; text: string; attachmentCount: number }[];
@@ -80,7 +80,7 @@ export default function RequestQueue({ requests, onCancel, onEdit, onMove, activ
   };
   return <Box flexDirection="column">
     <Text color="cyan" onClick={onActivate}>Queued {requests.length} · {active
-      ? joinHints([keyHint(["up", "down"], "select"), onMove && keyHint(["[", "]"], "move"), onEdit && keyHint("enter", "edit"), keyHint("backspace", "cancel"), keyHint("escape", "back")])
+      ? joinHints([keyHint(["up", "down"], "select"), onMove && requests.length > 1 && `${formatKeyChoices(["[", "]"])} or ${keyHint(["shift+up", "shift+down"], "move")}`,onEdit && keyHint("enter", "edit"), keyHint("backspace", "cancel"), keyHint("escape", "back")])
       : joinHints([keyHint("ctrl+q", "manage"), "click × to cancel"])}</Text>
     {visible.map((request, row) => <Box key={request.id} flexDirection="row">
       <Text color={active && start + row === index ? "cyan" : undefined}>{active && start + row === index ? "› " : "  "}{start + row + 1}. {summary(request.text || "Attached content", columns - 20)}{request.attachmentCount ? ` [${request.attachmentCount}]` : ""} </Text>

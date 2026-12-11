@@ -54,7 +54,7 @@ describe("queue controls", () => {
       await ui.key("\x1b[1;2B"); await ui.key("\x1b[1;2A");
       expect(ui.move).toHaveBeenLastCalledWith(11, -1);
       expect(ui.cancel).not.toHaveBeenCalled();
-      expect(ui.output()).toContain("[/] move");
+      expect(ui.output()).toContain("[/] or ⇧↑/⇧↓ move");
       await ui.key("\x1b[A"); await ui.key("[");
       expect(ui.move).toHaveBeenCalledTimes(3);
     } finally { ui.instance.unmount(); }
