@@ -15,7 +15,7 @@ order: 3
 | `agav --name <title>` | Start a new interactive session with an initial name. |
 | `agav sessions show <id-or-prefix>` | Show saved session metadata without resuming it. |
 | `agav sessions export <id-or-prefix\|--all> [-o <path>] [--sanitize] [--format jsonl\|openai]` | Export saved sessions as distillation JSONL or strict OpenAI SFT JSONL. |
-| `agav sessions delete <id>` | Delete a saved session by ID or unique prefix (alias: `rm`). |
+| `agav sessions delete <id>` | Delete a saved session by ID or unique prefix (alias: `rm`). Add `--dry-run` to preview the resolved ID and title without deleting. |
 | `/resume [id]` | List saved sessions, or resume one by ID or prefix match. |
 | `/history [list]` | Browse saved sessions; use `list` for plain text. |
 | `/history list --limit <count>` | Show the most recent saved sessions in a plain-text list. |

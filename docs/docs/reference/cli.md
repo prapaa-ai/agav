@@ -183,9 +183,10 @@ agav sessions show <id-or-prefix>      # Show saved session metadata
 agav sessions show <id-or-prefix> --json  # Print the metadata as a JSON object
 agav sessions delete <id>              # Delete a saved session by ID or unique prefix
 agav sessions rm <id>                  # Alias for delete
+agav sessions delete <id> --dry-run    # Show which session would be deleted without deleting it
 ```
 
-`show` displays the ID, title, provider, model, creation time, and message count without resuming the session or printing its transcript. With `--json`, it writes a single JSON object (`id`, `title`, `provider`, `model`, `createdAt`, and a numeric `messageCount`) to stdout instead. It accepts an exact ID (which takes precedence) or a unique ID prefix. `delete` (and its `rm` alias) also accept an ID or unique prefix. An unknown ID returns an error; an ambiguous prefix that matches more than one session is rejected rather than guessing. List session IDs with `--resume` or the `/resume` slash command.
+`show` displays the ID, title, provider, model, creation time, and message count without resuming the session or printing its transcript. With `--json`, it writes a single JSON object (`id`, `title`, `provider`, `model`, `createdAt`, and a numeric `messageCount`) to stdout instead. It accepts an exact ID (which takes precedence) or a unique ID prefix. `delete` (and its `rm` alias) also accept an ID or unique prefix. An unknown ID returns an error; an ambiguous prefix that matches more than one session is rejected rather than guessing. Add `--dry-run` to `delete` or `rm` to print the resolved full ID and title and confirm that nothing was removed. List session IDs with `--resume` or the `/resume` slash command.
 
 ## Enterprise login subcommands
 
