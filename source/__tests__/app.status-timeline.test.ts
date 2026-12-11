@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import { createElement as h, useState } from "react";
 import stringWidth from "string-width";
 import chalk from "chalk";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, beforeAll, afterAll } from "vitest";
 import render from "../ink/render.js";
 import App from "../app.js";
 import { DEFAULT_KEYBINDINGS } from "../config/keybindings.js";
@@ -12,6 +12,11 @@ import type { AgavConfig } from "../config/config.js";
 import type { Plan } from "../agent/planner.js";
 import type { SubagentProgress } from "../agent/subagent-types.js";
 import type { CommandContext } from "../commands/types.js";
+import { setKeyLabelStyle } from "../utils/key-labels.js";
+
+// Pin how keys are written so these assertions read the same on every platform.
+beforeAll(() => setKeyLabelStyle({ platform: "mac", glyphs: true }));
+afterAll(() => setKeyLabelStyle());
 
 type AgentState = {
   messages: DisplayMessage[];
@@ -242,14 +247,14 @@ describe("command status timeline", () => {
         'Delivered 1 steer to subagent "Parser inspection".', 'Delivered 1 steer to subagent "Test review".',
         "Overview completed tool output", "Overview completed reply"];
       expectTimeline(ui.frame(), [...timeline, "first worker", "second worker", "Live progress"]);
-      expect(ui.frame()).toContain("Enter: inspect");
+      expect(ui.frame()).toContain("⏎ inspect");
       await ui.update({ subagentStates: [{ ...first, totalToolCalls: 2 }, second] });
       expectTimeline(ui.frame(), [...timeline, "first worker", "second worker", "Live progress"]);
       expect(ui.frame()).toContain("2 tools");
 
       await ui.key("\r");
       expectTimeline(ui.frame(), [...timeline, "first worker", "Inspect timeline ordering"]);
-      expect(ui.frame()).toContain("Tab: back to overview");
+      expect(ui.frame()).toContain("Tab back to overview");
       expect(ui.frame()).not.toContain("second worker");
       expect(ui.frame()).not.toContain("Live progress");
       await ui.update({ subagentStates: [{ ...first, streamingText: "Focused subagent update" }, second] });
@@ -260,7 +265,7 @@ describe("command status timeline", () => {
       await ui.key("\t");
       expectTimeline(ui.frame(), [...timeline, "Completed while focused", "first worker", "second worker", "Live progress"]);
       expect(ui.frame()).not.toContain("Focused subagent update");
-      expect(ui.frame()).toContain("Enter: inspect");
+      expect(ui.frame()).toContain("⏎ inspect");
     } finally { ui.instance.unmount(); }
   });
 
@@ -268,15 +273,15 @@ describe("command status timeline", () => {
     const ui = await mount({ subagentStates: [progress("first"), progress("second")] });
     try {
       await ui.click("second worker");
-      expect(ui.frame()).toContain("Tab: back to overview");
+      expect(ui.frame()).toContain("Tab back to overview");
       expect(ui.frame()).not.toContain("first worker");
       await ui.key("\t");
       expect(ui.frame()).toContain("first worker");
       await ui.key("\x1b[A");
       await ui.resize(55);
-      await ui.click("Enter: inspect");
+      await ui.click("⏎ inspect");
       expect(ui.frame()).not.toContain("second worker");
-      await ui.click("Tab: back to overview");
+      await ui.click("Tab back to overview");
       expect(ui.frame()).toContain("second worker");
     } finally { ui.instance.unmount(); }
   });
@@ -296,25 +301,25 @@ describe("command status timeline", () => {
         });
         expect(ui.chunks.join("")).toContain(motionOn);
         expect(styled("second worker", underline)).toBe(false);
-        expect(styled("Enter: inspect", underline)).toBe(false);
+        expect(styled("⏎ inspect", underline)).toBe(false);
         await ui.hover("second worker");
         expect(ui.frame()).toMatch(/▸ .*second worker/);
         expect(ui.frame()).not.toMatch(/▸ .*first worker/);
         expect(styled("first worker", inverse)).toBe(false);
-        await ui.hover("Enter: inspect");
+        await ui.hover("⏎ inspect");
         expect(styled("second worker", inverse)).toBe(true);
-        expect(styled("Enter: inspect", inverse)).toBe(true);
+        expect(styled("⏎ inspect", inverse)).toBe(true);
         await ui.hover("cancel all");
         expect(styled("cancel all", inverse)).toBe(true);
         expect(styled("cancel all", underline)).toBe(false);
         await ui.key("\r");
         expect(ui.frame()).toContain("second worker");
         expect(ui.frame()).not.toContain("first worker");
-        await ui.hover("Tab: back to overview");
-        expect(styled("Tab: back to overview", inverse)).toBe(true);
+        await ui.hover("Tab back to overview");
+        expect(styled("Tab back to overview", inverse)).toBe(true);
         await ui.hover("cancel this subagent");
         expect(styled("cancel this subagent", inverse)).toBe(true);
-        expect(styled("Tab: back to overview", inverse)).toBe(false);
+        expect(styled("Tab back to overview", inverse)).toBe(false);
         expect(boundary.cancelSubagent).not.toHaveBeenCalled();
         expect(boundary.cancel).not.toHaveBeenCalled();
         await ui.update({ isLoading: false });
@@ -334,7 +339,7 @@ describe("command status timeline", () => {
       await ui.click("cancel this subagent");
       expect(boundary.cancelSubagent).toHaveBeenCalledExactlyOnceWith("second");
       expect(boundary.cancel).not.toHaveBeenCalled();
-      expect(ui.frame()).toContain("Enter: inspect");
+      expect(ui.frame()).toContain("⏎ inspect");
       await ui.awaitClickSettle();
       await ui.click("cancel all", { offset: 14 });
       expect(boundary.cancel).not.toHaveBeenCalled();

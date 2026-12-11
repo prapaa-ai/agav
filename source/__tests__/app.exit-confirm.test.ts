@@ -1,12 +1,17 @@
 import { EventEmitter } from "node:events";
 import { createElement as h } from "react";
-import { expect, it, vi } from "vitest";
+import { expect, it, vi, beforeAll, afterAll } from "vitest";
 import App from "../app.js";
 import Ink from "../ink/ink.js";
 import { useAgent } from "../hooks/use-agent.js";
 import { DEFAULT_KEYBINDINGS } from "../config/keybindings.js";
 import type { AgavConfig } from "../config/config.js";
 import { stripAnsi } from "../utils/wrap-text.js";
+import { setKeyLabelStyle } from "../utils/key-labels.js";
+
+// Pin how keys are written so these assertions read the same on every platform.
+beforeAll(() => setKeyLabelStyle({ platform: "mac", glyphs: true }));
+afterAll(() => setKeyLabelStyle());
 
 vi.mock("../hooks/use-agent.js", () => ({ useAgent: vi.fn() }));
 vi.mock("../providers/registry.js", () => ({ createProvider: () => null }));
@@ -16,7 +21,7 @@ const config: AgavConfig = {
   provider: "anthropic", model: "mock", effort: "low", maxTokens: 1000,
   maxIterations: 2, errorRetries: 0, permissionMode: "ask",
 };
-const NOTICE = "Press Ctrl+C again to exit";
+const NOTICE = "Press ⌃C again to exit";
 
 async function mount() {
   const stdout = Object.assign(new EventEmitter(), { columns: 80, rows: 24, fd: 1, isTTY: true, write: () => true }) as unknown as typeof process.stdout;

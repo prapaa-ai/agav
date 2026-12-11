@@ -25,6 +25,7 @@ import { InspectView, ConfigEditView } from "./agents-inspect.js";
 import { MarketplaceTab } from "./agents-marketplace.js";
 import { CreateTab } from "./agents-create.js";
 import { HoverText, usePointerMotion } from "./hover-text.js";
+import { joinHints, keyHint } from "../utils/key-labels.js";
 
 export function AgentsTUI({ onExit, provider, config, height }: AgentsTUIProps) {
   const [activeTab, setActiveTab] = useState<Tab>("list");
@@ -532,7 +533,7 @@ export function AgentsTUI({ onExit, provider, config, height }: AgentsTUIProps) 
       <Box marginTop={1} borderStyle="single" borderTop paddingTop={1}>
         {activeTab === "list" && listView === "list" && (
           <Text dimColor>
-            1: List | 2: Marketplace | 3: Create
+            {joinHints([keyHint("1", "List"), keyHint("2", "Marketplace"), keyHint("3", "Create")])}
           </Text>
         )}
         {activeTab === "list" && listView === "inspect" && (
@@ -540,23 +541,23 @@ export function AgentsTUI({ onExit, provider, config, height }: AgentsTUIProps) 
             {(() => {
               const a = filteredAgents[selectedIndex];
               const canImplement = a && a.origin === "global" && a.tools.some(t => t.schema.description?.includes("TODO")) && provider;
-              return `e: Edit config${canImplement ? " | f: Implement tools" : ""} | b/ESC: Back`;
+              return joinHints([keyHint("e", "Edit config"), canImplement && keyHint("f", "Implement tools"), keyHint(["b", "escape"], "Back")]);
             })()}
           </Text>
         )}
         {activeTab === "list" && listView === "config" && (
           <Text dimColor>
             {nativeToolsEditing
-              ? "↑↓: Navigate | SPACE: Toggle | ENTER: Save | ESC: Cancel"
+              ? joinHints([keyHint(["up", "down"], "Navigate"), keyHint("space", "Toggle"), keyHint("enter", "Save"), keyHint("escape", "Cancel")])
               : configPickerActive
-              ? "↑↓: Navigate | ENTER: Select | ESC: Cancel"
+              ? joinHints([keyHint(["up", "down"], "Navigate"), keyHint("enter", "Select"), keyHint("escape", "Cancel")])
               : configEditing
-              ? "Type value | DEL: Clear | ENTER: Save | ESC: Cancel"
-              : `↑↓: Navigate | ENTER: Edit value | ESC: Back to ${configEntryPoint}`}
+              ? joinHints(["Type value", keyHint("delete", "Clear"), keyHint("enter", "Save"), keyHint("escape", "Cancel")])
+              : joinHints([keyHint(["up", "down"], "Navigate"), keyHint("enter", "Edit value"), keyHint("escape", `Back to ${configEntryPoint}`)])}
           </Text>
         )}
         {activeTab === "marketplace" && (
-          <Text dimColor>↑↓: Navigate | ←→: Page | ENTER: Install | u: Update | i: Inspect | s: Search | r: Refresh | ESC: Exit/clear</Text>
+          <Text dimColor>{joinHints([keyHint(["up", "down"], "Navigate"), keyHint(["left", "right"], "Page"), keyHint("enter", "Install"), keyHint("u", "Update"), keyHint("i", "Inspect"), keyHint("s", "Search"), keyHint("r", "Refresh"), keyHint("escape", "Exit/clear")])}</Text>
         )}
         {activeTab === "create" && (
           <Text dimColor>Create wizard — follow the step prompts above</Text>

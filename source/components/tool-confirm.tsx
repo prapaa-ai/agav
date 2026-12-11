@@ -10,6 +10,7 @@ import { terminalToolValue } from "../utils/display-path.js";
 import { describeBackgroundConfirmation, detailViewport, parseBackgroundConfirmInput } from "./background-confirmation.js";
 import { type ConfirmResult, MAX_FEEDBACK_LENGTH, countGraphemes, truncateGraphemes } from "../agent/loop.js";
 import { isEscapeResidue } from "./input-prompt.js";
+import { formatKeys } from "../utils/key-labels.js";
 import { writeClipboard } from "../ink/termio/clipboard.js";
 import stringWidth from "string-width";
 import { checkWrite, formatWorkspaceWarning } from "../utils/workspace-guard.js";
@@ -602,7 +603,7 @@ export default function ToolConfirm({ toolName, input, diffLines, mcpServerName,
   const diffRowCounts = (diffLines ?? []).map((line) => detailViewport([diffText(line)], detailWidth, 1).contentRows);
   const wrappedRows = (text: string) => detailViewport([text], detailWidth, 1).contentRows;
   const buttonRows = isFeedbackMode
-    ? wrappedRows(`Feedback for agent: ${liveRef.current.value} `) + wrappedRows(` [Enter] Submit denial  [Esc] Cancel  max ${MAX_FEEDBACK_LENGTH} characters`)
+    ? wrappedRows(`Feedback for agent: ${liveRef.current.value} `) + wrappedRows(` [${formatKeys("enter")}] Submit denial  [${formatKeys("escape")}] Cancel  max ${MAX_FEEDBACK_LENGTH} characters`)
     : wrappedRows(` [Y]es  [N]o  [D]eny with feedback ${explicitApprovalOnly ? "" : alwaysApprovesOnce ? " [A]lways (this call only: org policy) " : " [A]lways (auto-accept this session) "}`);
   const chromeRows = (subagentTask ? 1 : 0) + 1 + (summary ? wrappedRows(`  ${summary}`) : 0) +
     detailViewport(details.map(({ text }) => text), detailWidth, 1).contentRows +
@@ -715,8 +716,8 @@ export default function ToolConfirm({ toolName, input, diffLines, mcpServerName,
               })()}
             </Box>
             <Box flexWrap="wrap" key={surface.revision}>
-              <ConfirmControl label="[Enter] Submit denial" color="red" surface={surface} onActivate={submitFeedback} />
-              <ConfirmControl label="[Esc] Cancel" color="gray" surface={surface} onActivate={cancelFeedback} />
+              <ConfirmControl label={`[${formatKeys("enter")}] Submit denial`} color="red" surface={surface} onActivate={submitFeedback} />
+              <ConfirmControl label={`[${formatKeys("escape")}] Cancel`} color="gray" surface={surface} onActivate={cancelFeedback} />
               <Text dimColor> max {MAX_FEEDBACK_LENGTH} characters</Text>
             </Box>
           </Box>
