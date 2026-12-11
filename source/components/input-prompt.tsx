@@ -6,7 +6,8 @@ import { KeybindingResolver, PROMPT_ACTIONS, formatKeybinding, formatUsableKeybi
 import { loadPromptHistory, savePromptHistory } from "../config/prompt-history.js";
 import { writeClipboard } from "../ink/termio/clipboard.js";
 import { readdir, realpath } from "node:fs/promises";
-import { relative, resolve, sep } from "node:path";
+import { basename, relative, resolve, sep } from "node:path";
+import { getProjectFileIndex, rankProjectFiles } from "../utils/project-files.js";
 import { ATTACHMENT_TILE_RE, attachmentTileScanner, attachmentTileForId } from "../utils/attachments.js";
 import { submissionCarriesApiKey } from "../account/credential-input.js";
 import { NO_EDITOR_MESSAGE, editInExternalEditor, externalEditorCommand, type ExternalEditResult } from "../utils/external-editor.js";
@@ -657,6 +658,11 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
     setSelectedSuggestion(0);
   };
 
+  // Build the project file index in the background so the first `@` lookup is not blocked on it.
+  useEffect(() => {
+    void getProjectFileIndex(process.cwd());
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     if (!activeFileToken) {
@@ -678,13 +684,21 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
         const [root, realDirectory] = await Promise.all([realpath(process.cwd()), realpath(directory)]);
         if (!isWithinRoot(root, realDirectory)) throw new Error("outside cwd");
         const entries = await readdir(realDirectory, { withFileTypes: true });
-        const suggestions = entries
+        const directoryMatches = entries
           .filter((entry) => !EXCLUDED_DIRECTORIES.has(entry.name))
           .filter((entry) => leaf.startsWith(".") || !entry.name.startsWith("."))
           .filter((entry) => entry.name.toLowerCase().startsWith(leaf.toLowerCase()))
           .map((entry) => ({ name: entry.name, path: `${directoryPart}${entry.name}`, isDirectory: entry.isDirectory() }))
           .sort((a, b) => Number(b.isDirectory) - Number(a.isDirectory) || a.name.localeCompare(b.name))
           .slice(0, 10);
+        // A bare name (no "/") also matches files anywhere in the project, ranked by name match.
+        const seen = new Set(directoryMatches.map((suggestion) => suggestion.path));
+        const projectMatches = slash < 0
+          ? rankProjectFiles(await getProjectFileIndex(process.cwd()), query, 10)
+              .filter((path) => !seen.has(path))
+              .map((path): FileSuggestion => ({ name: basename(path), path, isDirectory: false }))
+          : [];
+        const suggestions = [...directoryMatches, ...projectMatches].slice(0, 10);
         if (!cancelled) {
           setFileSuggestions(suggestions);
           setSelectedSuggestion(0);
