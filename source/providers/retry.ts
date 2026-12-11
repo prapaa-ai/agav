@@ -98,6 +98,8 @@ export class RetryProvider implements LLMProvider {
 
         if (!emittedContent && !params.signal?.aborted && attempt < this.maxRetries && isRetryable(err)) {
           const delay = getRetryDelay(attempt, err);
+          // Print mode writes `message` to stderr, where "attempt" counts retries. The TUI
+          // counts requests from the structured fields instead (attempt + 1 of maxRetries + 1).
           yield {
             type: "retry",
             message: `Request failed (${lastError.message}). Retrying in ${Math.ceil(delay / 1000)}s... (attempt ${attempt + 1}/${this.maxRetries})`,

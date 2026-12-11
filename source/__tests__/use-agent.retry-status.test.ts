@@ -95,6 +95,8 @@ describe("useAgent provider retry status", () => {
       expect(ui.agent().retryStatus).toBeNull();
       expect(ui.agent().messages.filter(message => message.isError).map(message => message.content))
         .toEqual(["Error: Rate limited (failed after 3 attempts)"]);
+      // The notice under the composer matches the transcript line.
+      expect(ui.agent().error).toBe("Rate limited (failed after 3 attempts)");
       expect(transcript(ui.agent()).some(content => /Retrying|Request failed/.test(content))).toBe(false);
     } finally {
       ui.instance.unmount();
@@ -112,6 +114,7 @@ describe("useAgent provider retry status", () => {
       await vi.waitFor(() => expect(ui.agent().messages.some(message => message.isError)).toBe(true));
       expect(ui.agent().messages.filter(message => message.isError).map(message => message.content))
         .toEqual(["Error: Invalid request"]);
+      expect(ui.agent().error).toBe("Invalid request");
     } finally {
       ui.instance.unmount();
     }

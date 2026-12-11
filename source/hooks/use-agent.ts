@@ -1822,7 +1822,7 @@ export function useAgent(
                 if (abortController.signal.aborted) throw event.error;
                 flushPartialText();
                 const errorMsg = event.error.message || "Unknown error";
-                setError(errorMsg);
+                setError(`${errorMsg}${failedAttemptsSuffix()}`);
                 setRetryStatus(null);
                 // A rejected key: point at the setting to fix, never at the key itself.
                 const authHint = isAuthFailure(event.error) ? `\n${rejectedKeyHint(configRef.current)}` : "";
@@ -1859,7 +1859,7 @@ export function useAgent(
           } else {
             flushPartialText();
             const errMsg = err instanceof Error ? err.message : String(err);
-            setError(errMsg || "Unknown error");
+            setError(`${errMsg || "Unknown error"}${failedAttemptsSuffix()}`);
             setMessages((prev) => [
               ...prev,
               {
