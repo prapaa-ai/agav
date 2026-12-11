@@ -47,6 +47,8 @@ export interface CommandContext {
   /** Open local dictation in the interactive composer; absent in headless mode. */
   startVoiceInput?: () => void
   showStatus: (text: string) => void
+  /** Append an entry to the transcript without sending it to the model; absent in headless mode. */
+  addDisplayMessage?: (message: import("../components/message-list.js").DisplayMessage) => void
   saveSession: () => void
   refreshDisplay: () => void
   loadSession: (session: SessionRecord) => void
