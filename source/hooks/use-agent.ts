@@ -3,6 +3,7 @@ import { useApp } from "../ink/index.js";
 import type { DisplayMessage } from "../components/message-list.js";
 import { formatKeyStroke } from "../config/keybindings.js";
 import type { ToolCallInfo } from "../components/tool-call-display.js";
+import type { RetryStatus } from "../components/streaming-response.js";
 import type { LLMProvider, ContentBlock, InvocationReason, Message, ToolSchema } from "../providers/types.js";
 import type { AgavConfig } from "../config/config.js";
 import { ConversationState, type SessionExportContext } from "../agent/conversation.js";
@@ -264,6 +265,8 @@ interface UseAgentReturn {
   turnStartTime: number | null;
   lastTurnDurationMs: number | null;
   outputTokensPerSecond: number | null;
+  /** The provider retry being waited on, shown as one live line instead of a transcript entry per attempt. */
+  retryStatus: RetryStatus | null;
   iterationsBudget?: { remaining: number; total: number };
 }
 
@@ -290,6 +293,7 @@ export function useAgent(
   const turnStartTimeRef = useRef<number | null>(null);
   const [lastTurnDurationMs, setLastTurnDurationMs] = useState<number | null>(null);
   const [outputSpeed, setOutputSpeed] = useState<number | null>(null);
+  const [retryStatus, setRetryStatus] = useState<RetryStatus | null>(null);
   /** Set turn start time in both state (for UI) and ref (for synchronous reads). */
   const updateTurnStart = useCallback((ts: number | null) => {
     turnStartTimeRef.current = ts;
@@ -723,6 +727,7 @@ export function useAgent(
     }
     isPausedRef.current = false;
     setIsGenerationPaused(false);
+    setRetryStatus(null);
   }, [invalidateContinuation]);
 
   useEffect(() => () => {
@@ -1173,6 +1178,7 @@ export function useAgent(
       setOutputSpeed(null);
       setStreamingText("");
       setToolCalls([]);
+      setRetryStatus(null);
 
       const confirmToolCallback = (
         toolName: string,
@@ -1202,6 +1208,9 @@ export function useAgent(
           pausedDuringResponseRef.current = false;
         };
         resetSpeedWindow();
+        // The attempt number of the last provider retry, until a later attempt produces output.
+        let lastRetryAttempt = 0;
+        const failedAttemptsSuffix = () => lastRetryAttempt > 0 ? ` (failed after ${lastRetryAttempt + 1} attempts)` : "";
         let workerLaunch = false;
         // What this turn did, for the dim summary line shown below the reply
         // when it finishes. Display only: never sent to the model or exported.
@@ -1525,6 +1534,11 @@ export function useAgent(
             if (abortController.signal.aborted && event.type === "tool_result") continue;
             abortController.signal.throwIfAborted();
             if (requestEpoch !== requestEpochRef.current) throw new Error("Stale request");
+            // A failed attempt reports usage before its retry, so usage does not end the retry.
+            if (lastRetryAttempt > 0 && event.type !== "retry" && event.type !== "usage" && event.type !== "error") {
+              lastRetryAttempt = 0;
+              setRetryStatus(null);
+            }
             switch (event.type) {
               case "thinking":
                 responseFirstTokenAt ??= Date.now();
@@ -1789,12 +1803,19 @@ export function useAgent(
                 break;
               }
 
-              case "retry":
+              case "retry": {
                 resetSpeedWindow();
-                setMessages((prev) => [...prev, {
-                  id: nextId(), role: "system", content: event.message,
-                }]);
+                const { reason, attempt, maxRetries } = event;
+                if (reason === undefined || attempt === undefined || maxRetries === undefined) {
+                  setMessages((prev) => [...prev, {
+                    id: nextId(), role: "system", content: event.message,
+                  }]);
+                  break;
+                }
+                lastRetryAttempt = attempt;
+                setRetryStatus({ reason, attempt: attempt + 1, maxAttempts: maxRetries + 1, retryAt: Date.now() + (event.delayMs ?? 0) });
                 break;
+              }
 
               case "error": {
                 // Cancellation (including retry backoff) is not a hard UI error.
@@ -1802,6 +1823,7 @@ export function useAgent(
                 flushPartialText();
                 const errorMsg = event.error.message || "Unknown error";
                 setError(errorMsg);
+                setRetryStatus(null);
                 // A rejected key: point at the setting to fix, never at the key itself.
                 const authHint = isAuthFailure(event.error) ? `\n${rejectedKeyHint(configRef.current)}` : "";
                 setMessages((prev) => [
@@ -1809,7 +1831,7 @@ export function useAgent(
                   {
                     id: nextId(),
                     role: "system",
-                    content: `Error: ${errorMsg}${authHint}`
+                    content: `Error: ${errorMsg}${failedAttemptsSuffix()}${authHint}`
                       + (event.reason === "iterations_exhausted" ? `\n${stepLimitNotice(iterationsBudget.total)}` : ""),
                     isError: true,
                   },
@@ -1843,7 +1865,7 @@ export function useAgent(
               {
                 id: nextId(),
                 role: "system",
-                content: `Error: ${errMsg || "Unknown error"}`,
+                content: `Error: ${errMsg || "Unknown error"}${failedAttemptsSuffix()}`,
                 isError: true,
               },
             ]);
@@ -1855,6 +1877,7 @@ export function useAgent(
         // A cancelled explicit skill still spent tokens and produced a tool result.
         if (skillInvocation && abortController.signal.aborted && sessionRevision === sessionRevisionRef.current) saveNow();
         setStreamingText("");
+        setRetryStatus(null);
         setToolCalls([]);
         setPendingConfirmation(null);
         abortRef.current = null;
@@ -2190,6 +2213,7 @@ export function useAgent(
     turnStartTime,
     lastTurnDurationMs,
     outputTokensPerSecond: outputSpeed,
+    retryStatus,
     iterationsBudget: currentIterationsBudgetRef.current ?? undefined,
   };
 }

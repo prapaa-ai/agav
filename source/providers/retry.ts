@@ -102,6 +102,9 @@ export class RetryProvider implements LLMProvider {
             type: "retry",
             message: `Request failed (${lastError.message}). Retrying in ${Math.ceil(delay / 1000)}s... (attempt ${attempt + 1}/${this.maxRetries})`,
             delayMs: delay,
+            reason: lastError.message,
+            attempt: attempt + 1,
+            maxRetries: this.maxRetries,
           };
           await delayWithSignal(delay, undefined, { signal: params.signal });
           continue;

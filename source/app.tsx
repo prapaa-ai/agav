@@ -381,6 +381,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     turnStartTime,
     lastTurnDurationMs,
     outputTokensPerSecond,
+    retryStatus,
     isGenerationPaused,
     togglePause,
     interveneWhilePaused,
@@ -2207,6 +2208,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
                 showThinking={showThinking}
                 isPaused={isGenerationPaused}
                 thinkingShortcut={formatUsableKeybinding(keybindings, "toggleThinking", enhancedKeyboard)}
+                retry={retryStatus}
               />
               {hasSubagents && (
                 <Box marginTop={1} paddingLeft={2} flexWrap="wrap" key={subagentSurface.revision}>
