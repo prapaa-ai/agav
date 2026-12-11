@@ -1,10 +1,11 @@
 import { execFile } from "node:child_process";
 
-/** Run a short git command and return trimmed stdout, or an empty string on failure. */
+/** Run a short git command and return stdout without trailing whitespace. */
 function run(cmd: string, args: string[]): Promise<string> {
   return new Promise((resolve) => {
     execFile(cmd, args, { timeout: 5000, cwd: process.cwd() }, (err, stdout) => {
-      resolve(err ? "" : stdout.trim());
+      // git status uses a leading space for an unstaged-only change.
+      resolve(err ? "" : stdout.trimEnd());
     });
   });
 }
@@ -53,11 +54,41 @@ export async function getGitContext(): Promise<GitContext | null> {
   };
 }
 
+const MAX_STATUS_ENTRIES = 50;
+const UNMERGED_STATUS = new Set(["DD", "AU", "UD", "UA", "DU", "AA", "UU"]);
+
+function compactGitStatus(status: string): string {
+  const entries = status.split("\n");
+  if (entries.length <= MAX_STATUS_ENTRIES) return status;
+
+  let staged = 0;
+  let unstaged = 0;
+  let untracked = 0;
+  let conflicted = 0;
+  for (const entry of entries) {
+    const code = entry.slice(0, 2);
+    if (code === "??") {
+      untracked++;
+    } else if (UNMERGED_STATUS.has(code)) {
+      conflicted++;
+    } else {
+      if (code[0] !== " ") staged++;
+      if (code[1] !== " ") unstaged++;
+    }
+  }
+
+  return [
+    ...entries.slice(0, MAX_STATUS_ENTRIES),
+    `… and ${entries.length - MAX_STATUS_ENTRIES} more status entries`,
+    `Status totals: ${staged} staged, ${unstaged} unstaged, ${untracked} untracked, ${conflicted} conflicted`,
+  ].join("\n");
+}
+
 /** Convert git metadata into a compact prompt block suitable for the system message. */
 export function formatGitPrompt(ctx: GitContext): string {
   const lines = [
     `Git branch: ${ctx.branch}`,
-    `Git status:\n${ctx.status}`,
+    `Git status:\n${compactGitStatus(ctx.status)}`,
   ];
   if (ctx.recentCommits) {
     lines.push(`Recent commits:\n${ctx.recentCommits}`);
