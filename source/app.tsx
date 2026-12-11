@@ -21,6 +21,7 @@ import { DEFAULT_UNKNOWN_CONTEXT_WINDOW } from "./agent/loop.js";
 import { blanketApprovalForbidden } from "./agent/confirmation-queue.js";
 import ToolDetailPanel from "./components/tool-detail-panel.js";
 import PlanDetailPanel from "./components/plan-detail-panel.js";
+import type { Plan } from "./agent/planner.js";
 import SubagentDisplay from "./components/subagent-display.js";
 import { makeAgentProgressTracker } from "./agent/subagent-progress.js";
 import type { SubagentProgress } from "./agent/subagent-types.js";
@@ -65,6 +66,7 @@ import { useClipboardImageDetector } from "./hooks/use-paste-handler.js";
 import { formatKeys, keyHint, HINT_SEPARATOR } from "./utils/key-labels.js";
 import { KeybindingResolver, GLOBAL_ACTIONS, formatKeybinding, formatKeybindings, formatKeyStroke, formatUsableKeybinding, normalizeKeyEvent, type Keybindings } from "./config/keybindings.js";
 import { getLoopStatus, stopActiveLoop } from "./commands/loop.js";
+import { getWatchStatusLine } from "./commands/watch.js";
 import { loadScheduledTasks, cronMatches, markTaskRun } from "./config/scheduler.js";
 import { getSharedCoordinator, reconcileWorkflowRunsOnStartup, startScheduleTicker, stopScheduleTicker } from "./background-jobs-integration.js";
 import { getSandboxName, isSandboxRequired, runInSandbox } from "./utils/sandbox.js";
@@ -1287,6 +1289,42 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
       resetDisplay();
       return;
     }
+    // On macOS a forwarded Cmd counts as Ctrl for bindings; Cmd+Z is undo, not suspend.
+    if (match.action === "suspend" && !key.super) {
+      if (process.platform === "win32") {
+        showStatusLine("Suspending to the shell isn't supported on Windows.");
+      } else if (isLoading || requestPendingRef.current || pendingConfirmation || workflowAbortRef.current || shellAbortRef.current) {
+        showStatusLine("Can't suspend while a turn or confirmation is active.");
+      } else {
+        // Hand the terminal back to the shell as for a full-screen child, stop
+        // with SIGTSTP, and take it back (with a full redraw) on `fg`. Stop the
+        // whole process group, as vim does, so a wrapper such as npx stops too
+        // and the shell sees the job as stopped.
+        const resumeTerminal = suspendTerminalSync({ childProcess: true });
+        let resumed = false;
+        const onCont = () => { resumed = true; resumeTerminal(); };
+        process.once("SIGCONT", onCont);
+        try {
+          const started = Date.now();
+          process.kill(0, "SIGTSTP");
+          // A stop sent to our own process group takes effect before kill()
+          // returns, so a real stop returns only after `fg`. The kernel discards
+          // SIGTSTP for an orphaned process group (exec agav, tmux new-window
+          // agav, ssh host agav), and then kill() returns at once with no
+          // SIGCONT to follow.
+          if (!resumed && Date.now() - started < 100) {
+            process.off("SIGCONT", onCont);
+            resumeTerminal();
+            showStatusLine("Agav isn't running as a shell job here, so Ctrl+Z can't suspend it.");
+          }
+        } catch (error) {
+          process.off("SIGCONT", onCont);
+          resumeTerminal();
+          showStatusLine(error instanceof Error ? error.message : String(error), true);
+        }
+      }
+      return;
+    }
     if (match.action === "scrollUp") { docControls.current?.scrollBy(5); return; }
     if (match.action === "scrollDown") { docControls.current?.scrollBy(-5); return; }
     if (match.action === "scrollTop") { docControls.current?.scrollToTop(); return; }
@@ -1907,6 +1945,46 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     return [banner, ...messages];
   }, [banner, messages]);
 
+  const handleCopyCode = useCallback((text: string) => {
+    if (stdout) writeClipboard(stdout, text);
+  }, [stdout]);
+
+  const planDetailKey = formatKeybinding(keybindings, "togglePlanDetail");
+  const renderPlan = useCallback((plan: Plan) => (
+    <Box flexDirection="column" marginBottom={1} marginLeft={2}>
+      <Text bold dimColor>Plan: {terminalRelativePaths(plan.goal)}</Text>
+      {plan.steps.map((step) => {
+        const icon = step.status === "done" ? "\x1b[32m✓\x1b[0m"
+          : step.status === "in_progress" ? "\x1b[36m◉\x1b[0m"
+            : step.status === "failed" ? "\x1b[31m✗\x1b[0m"
+              : "○";
+        const textColor = step.status === "done" ? "green"
+          : step.status === "in_progress" ? "cyan"
+            : step.status === "failed" ? "red"
+              : undefined;
+        return (
+          <Text key={step.id} dimColor={step.status === "done"} color={textColor as any}>
+            {`  ${icon} Step ${step.id}: ${terminalRelativePaths(step.title)}`}
+          </Text>
+        );
+      })}
+      {(() => {
+        const done = plan.steps.filter((s) => s.status === "done").length;
+        const total = plan.steps.length;
+        const progress = done === total
+          ? <Text color="green">{`  ✓ All ${total} steps complete`}</Text>
+          : <Text dimColor>{`  ${done}/${total} complete`}</Text>;
+        if (showPlanDetail || !planDetailKey) return progress;
+        return (
+          <>
+            {progress}
+            <Text dimColor italic>{`  ${planDetailKey} full plan`}</Text>
+          </>
+        );
+      })()}
+    </Box>
+  ), [planDetailKey, showPlanDetail]);
+
   // Explicit new user turns follow the tail; asynchronous replies and notices
   // should not pull the reader away from older messages.
   const userMessageCount = useMemo(() => messages.filter(message => message.role === "user").length, [messages]);
@@ -2024,41 +2102,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
         put instead of drifting.
       */}
       <ScrollBox height={documentHeight} stickToBottom={false} controls={docControls}>
-        <MessageList messages={allMessages} toolDetailKey={formatKeybinding(keybindings, "toggleToolDetail")} columns={termCols} onOpenRef={handleOpenRef} onCopyCode={(text) => { if (stdout) writeClipboard(stdout, text); }} renderPlan={(plan) => (
-          <Box flexDirection="column" marginBottom={1} marginLeft={2}>
-            <Text bold dimColor>Plan: {terminalRelativePaths(plan.goal)}</Text>
-            {plan.steps.map((step) => {
-              const icon = step.status === "done" ? "\x1b[32m✓\x1b[0m"
-                : step.status === "in_progress" ? "\x1b[36m◉\x1b[0m"
-                  : step.status === "failed" ? "\x1b[31m✗\x1b[0m"
-                    : "○";
-              const textColor = step.status === "done" ? "green"
-                : step.status === "in_progress" ? "cyan"
-                  : step.status === "failed" ? "red"
-                    : undefined;
-              return (
-                <Text key={step.id} dimColor={step.status === "done"} color={textColor as any}>
-                  {`  ${icon} Step ${step.id}: ${terminalRelativePaths(step.title)}`}
-                </Text>
-              );
-            })}
-            {(() => {
-              const done = plan.steps.filter((s) => s.status === "done").length;
-              const total = plan.steps.length;
-              const progress = done === total
-                ? <Text color="green">{`  ✓ All ${total} steps complete`}</Text>
-                : <Text dimColor>{`  ${done}/${total} complete`}</Text>;
-              const planDetailKey = formatKeybinding(keybindings, "togglePlanDetail");
-              if (showPlanDetail || !planDetailKey) return progress;
-              return (
-                <>
-                  {progress}
-                  <Text dimColor italic>{`  ${planDetailKey} full plan`}</Text>
-                </>
-              );
-            })()}
-          </Box>
-        )} />
+        <MessageList messages={allMessages} toolDetailKey={formatKeybinding(keybindings, "toggleToolDetail")} columns={termCols} onOpenRef={handleOpenRef} onCopyCode={handleCopyCode} renderPlan={renderPlan} />
 
         {systemMessages.length > 0 && (
           <Box marginBottom={1} flexDirection="column">
@@ -2458,6 +2502,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
               const shown = oneLine.length > 60 ? `${oneLine.slice(0, 59)}…` : oneLine;
               return `⟳ Loop: "${shown}" every ${ls.interval} (tick #${ls.tickCount}) · next in ${ls.nextIn}`;
             }}
+            watchStatus={() => getWatchStatusLine(Date.now(), termCols)}
             workflowStatus={workflowBadge}
             sandboxBackend={`sandbox: ${getSandboxName()}`}
             permissionMode={effectivePermissionMode}

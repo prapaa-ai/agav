@@ -151,6 +151,18 @@ const TOOL_META: Record<string, ToolMeta> = {
       return typeof input.jobId === "string" ? `job ${input.jobId}` : "";
     },
   },
+
+  save_memory: {
+    label: "Remembered",
+    formatSummary: (input) => {
+      const name = String(input.name ?? "").trim();
+      const type = String(input.type ?? "").trim();
+      const description = String(input.description ?? "").trim();
+      const head = name && type ? `${name} (${type})` : name || (type ? `(${type})` : "");
+      if (head && description) return shorten(`${head}: ${description}`);
+      return shorten(head || description);
+    },
+  },
 };
 
 const DEFAULT_META: ToolMeta = {

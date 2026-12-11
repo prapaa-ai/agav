@@ -8,6 +8,7 @@ import { ToolRegistry } from "../tools/registry.js";
 
 vi.mock("../utils/system-prompt.js", () => ({ buildSystemPrompt: async () => "baseline" }));
 vi.mock("../skills/loader.js", () => ({ getCachedSkills: () => [], buildSkillCatalog: () => "" }));
+vi.mock("../config/recent-models.js", () => ({ recordRecentModel: async () => {} }));
 
 const createContext = (provider: AgavConfig["provider"]): CommandContext => ({
   conversation: {} as any,

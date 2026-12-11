@@ -32,6 +32,8 @@ interface Props {
   psLoading?: boolean;
   /** Builds the loop line, countdown included, for the current moment; undefined without an active loop. */
   loopStatus?: () => string | undefined;
+  /** Builds the active /watch line, last-run age included; undefined without an active watcher. */
+  watchStatus?: () => string | undefined;
   /** Background workflow activity, e.g. "workflows: 1 running · 2 need approval" (omitted when idle). */
   workflowStatus?: string;
   sandboxBackend?: string;
@@ -132,6 +134,7 @@ export default function StatusBar({
   psResponse,
   psLoading,
   loopStatus,
+  watchStatus,
   workflowStatus,
   sandboxBackend,
   permissionMode,
@@ -182,13 +185,14 @@ export default function StatusBar({
 
   // The timer exists only while a loop is active; rendering re-reads the loop line.
   const loopLine = loopStatus?.();
-  const hasLoop = Boolean(loopLine);
+  const watchLine = watchStatus?.();
+  const needsRefresh = Boolean(loopLine) || Boolean(watchLine);
   const [, refreshLoopLine] = useState(0);
   useEffect(() => {
-    if (!hasLoop) return;
+    if (!needsRefresh) return;
     const timer = setInterval(() => refreshLoopLine((n) => n + 1), LOOP_STATUS_REFRESH_MS);
     return () => clearInterval(timer);
-  }, [hasLoop]);
+  }, [needsRefresh]);
 
   // Build the turn duration segment (without a leading separator; the layout
   // joiner inserts separators between enabled segments).
@@ -235,6 +239,9 @@ export default function StatusBar({
       )}
       {loopLine && (
         <Text color="yellow" dimColor>{loopLine}</Text>
+      )}
+      {watchLine && (
+        <Text color="yellow" dimColor wrap="truncate-end">{watchLine}</Text>
       )}
       {workflowStatus && (
         <Text color="yellow" dimColor>{workflowStatus}</Text>

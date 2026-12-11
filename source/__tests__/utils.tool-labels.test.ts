@@ -94,4 +94,30 @@ describe("utils/tool-labels", () => {
       expect(getMcpServerName("__leading")).toBeUndefined();
     });
   });
+
+
+  describe("save_memory", () => {
+    it("formats label and summary from name, type, and description without leaking content", () => {
+      expect(getToolLabel("save_memory")).toBe("Remembered");
+      const summary = getToolSummary("save_memory", {
+        name: "prefer-tabs",
+        type: "feedback",
+        description: "Use tabs for indentation",
+        content: "SECRET_BODY_SHOULD_NOT_APPEAR",
+      });
+      expect(summary).toBe("prefer-tabs (feedback): Use tabs for indentation");
+      expect(summary).not.toContain("SECRET_BODY_SHOULD_NOT_APPEAR");
+    });
+
+    it("truncates long save_memory descriptions cleanly", () => {
+      const summary = getToolSummary("save_memory", {
+        name: "long-rule",
+        type: "project",
+        description: "a".repeat(100),
+        content: "hidden body",
+      });
+      expect(summary).toMatch(/\.\.\.$/);
+      expect(summary).not.toContain("hidden body");
+    });
+  });
 });

@@ -23,6 +23,7 @@ export type KeybindingAction =
   | "openCommandPalette"
   | "showKeybindings"
   | "clearScreen"
+  | "suspend"
   | "scrollUp"
   | "scrollDown"
   | "scrollTop"
@@ -51,6 +52,7 @@ const ACTIONS: KeybindingAction[] = [
   "openCommandPalette",
   "showKeybindings",
   "clearScreen",
+  "suspend",
   "scrollUp",
   "scrollDown",
   "scrollTop",
@@ -67,7 +69,7 @@ export const GLOBAL_ACTIONS: KeybindingAction[] = [
   "detachSession",
   "cancel", "interrupt", "toggleToolDetail", "togglePlanDetail",
   "toggleThinking", "togglePause", "retryLastTurn", "showKeybindings", "clearScreen",
-  "scrollUp", "scrollDown", "scrollTop", "scrollBottom", "exit",
+  "suspend", "scrollUp", "scrollDown", "scrollTop", "scrollBottom", "exit",
 ];
 
 export const PROMPT_ACTIONS: KeybindingAction[] = [
@@ -109,6 +111,7 @@ export const DEFAULT_KEYBINDINGS: Keybindings = {
   openCommandPalette: ["ctrl+k ctrl+p"],
   showKeybindings: ["ctrl+k ctrl+s"],
   clearScreen: ["ctrl+l"],
+  suspend: ["ctrl+z"],
   scrollUp: ["ctrl+up", "shift+up"],
   scrollDown: ["ctrl+down", "shift+down"],
   scrollTop: ["shift+meta+up"],
