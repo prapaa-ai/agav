@@ -15,7 +15,10 @@ vi.mock("../config/launch-state.js", () => ({ consumeChangelogDisplay: async () 
 vi.mock("../config/session-state.js", () => ({ markCleanExit: async () => {}, markCleanExitSync: () => {} }));
 vi.mock("../ink/index.js", () => ({ render: () => ({ waitUntilExit: async () => {} }) }));
 vi.mock("../utils/auto-update.js", () => ({ checkAndUpdate: async () => {} }));
-vi.mock("../utils/git.js", () => ({ getGitContext: async () => null }));
+vi.mock("../utils/git.js", () => ({
+  getGitContext: async () => null,
+  getCurrentBranchLabel: async () => null,
+}));
 vi.mock("../utils/terminal-keyboard.js", () => ({ detectKittyKeyboard: async () => false }));
 
 const config: AgavConfig = {
