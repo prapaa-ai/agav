@@ -464,8 +464,38 @@ export class ConversationState {
     this.thinkingPrefix = prefix;
   }
 
+  /**
+   * Replace image previews in all but the most recent tool results with a text
+   * note (path and dimensions) so they stop being resent on every request.
+   * User-attached images live outside tool results and are never touched.
+   */
+  private dropStaleImages(keepRecent: number): boolean {
+    let kept = 0;
+    let changed = false;
+    for (let i = this.messages.length - 1; i >= 0; i--) {
+      const msg = this.messages[i]!;
+      if (msg.role !== "user") continue;
+      for (const block of msg.content) {
+        if (block.type !== "tool_result" || !block.toolResultContent?.some(b => b.type === "image")) continue;
+        if (kept < keepRecent) { kept++; continue; }
+        const sourcePath = block.toolResultContent
+          .map(b => b.type === "text" ? b.text?.match(/^(?:Path|Document): (.+)$/m)?.[1] : undefined)
+          .find(Boolean);
+        block.toolResultContent = block.toolResultContent.map((b): ContentBlock => {
+          if (b.type !== "image") return b;
+          const dimensions = b.imageWidth && b.imageHeight ? ` (${b.imageWidth}x${b.imageHeight})` : "";
+          return { type: "text", text: `[Image omitted from context: ${sourcePath ?? "unknown path"}${dimensions}. Read the file again if needed.]` };
+        });
+        changed = true;
+      }
+    }
+    // Blocks were mutated in place; the cached token count must not keep the images.
+    if (changed) this.invalidateTokenCache();
+    return changed;
+  }
+
   private trimToolResults(targetTokens: number, preserveRecent: number): void {
-    let trimmed = false;
+    let trimmed = this.dropStaleImages(3);
     const trimBoundary = Math.max(0, this.messages.length - preserveRecent);
     let currentTokens = this.tokenCount; // read once, cached
 
