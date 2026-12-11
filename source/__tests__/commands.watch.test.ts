@@ -18,7 +18,8 @@ vi.mock("node:child_process", async (importOriginal) => ({
 
 import { watch } from "node:fs";
 import { execFile } from "node:child_process";
-import { matchGlob, watchCommand } from "../commands/watch.js";
+import stringWidth from "string-width";
+import { getWatchStatusLine, matchGlob, watchCommand } from "../commands/watch.js";
 import type { CommandContext } from "../commands/types.js";
 
 const DEBOUNCE_MS = 300;
@@ -251,6 +252,169 @@ describe("/watch glob matching", () => {
       latestWatcher().listener("change", "part\\name.ts");
       vi.advanceTimersByTime(DEBOUNCE_MS);
       expect(commandsRun()).toEqual(["echo posix-backslash"]);
+    }
+  });
+});
+
+describe("/watch footer line", () => {
+  type ExecCallback = (err: (Error & { code?: number; killed?: boolean }) | null, stdout: string, stderr: string) => void;
+  const NOW = new Date("2026-12-09T10:00:00.000Z").getTime();
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    watchers.length = 0;
+    execFileMock.mockReset();
+  });
+
+  afterEach(async () => {
+    await run("stop");
+    vi.useRealTimers();
+  });
+
+  /** Fires a change and returns the callback execFile was handed, to finish the run by hand. */
+  const triggerRun = (file = "a.ts"): ExecCallback => {
+    latestWatcher().listener("change", file);
+    vi.advanceTimersByTime(DEBOUNCE_MS);
+    return execFileMock.mock.calls.at(-1)![3] as unknown as ExecCallback;
+  };
+
+  it("has no line without an active watcher", async () => {
+    expect(getWatchStatusLine(Date.now(), 80)).toBeUndefined();
+    await run("source echo hi");
+    await run("stop");
+    expect(getWatchStatusLine(Date.now(), 80)).toBeUndefined();
+  });
+
+  it("shows the target and command before the first run", async () => {
+    await run("source/**/*.ts npm test");
+    expect(getWatchStatusLine(Date.now(), 80)).toBe("👁 Watching source/**/*.ts → npm test · no runs yet");
+  });
+
+  it("shows running while the command executes", async () => {
+    await run("source npm test");
+    triggerRun();
+    expect(getWatchStatusLine(Date.now(), 80)).toBe("👁 Watching source → npm test · running…");
+  });
+
+  it("shows a successful run and its age", async () => {
+    await run("source npm test");
+    triggerRun()(null, "ok", "");
+    expect(getWatchStatusLine(Date.now(), 80)).toBe("👁 Watching source → npm test · last run ✓ 0s ago");
+
+    vi.setSystemTime(NOW + DEBOUNCE_MS + 12_000);
+    expect(getWatchStatusLine(Date.now(), 80)).toBe("👁 Watching source → npm test · last run ✓ 12s ago");
+    vi.setSystemTime(NOW + DEBOUNCE_MS + 185_000);
+    expect(getWatchStatusLine(Date.now(), 80)).toContain("last run ✓ 3m ago");
+    vi.setSystemTime(NOW + DEBOUNCE_MS + 2 * 3_600_000 + 5_000);
+    expect(getWatchStatusLine(Date.now(), 80)).toContain("last run ✓ 2h ago");
+  });
+
+  it("shows a failed run, including a timeout and a command that prints nothing", async () => {
+    await run("source npm test");
+    triggerRun()(Object.assign(new Error("boom"), { code: 1 }), "", "");
+    expect(getWatchStatusLine(Date.now(), 80)).toContain("last run ✗ 0s ago");
+
+    triggerRun("b.ts")(Object.assign(new Error("timeout"), { killed: true }), "", "");
+    expect(getWatchStatusLine(Date.now(), 80)).toContain("last run ✗");
+
+    triggerRun("c.ts")(null, "", "");
+    expect(getWatchStatusLine(Date.now(), 80)).toContain("last run ✓");
+  });
+
+  it("drops the previous result when the watcher is replaced", async () => {
+    await run("source echo old");
+    triggerRun()(null, "", "");
+    await run("docs echo new");
+    expect(getWatchStatusLine(Date.now(), 80)).toBe("👁 Watching docs → echo new · no runs yet");
+  });
+
+  it("ignores a run that finishes after stop or replacement", async () => {
+    await run("source echo old");
+    const finishOld = triggerRun();
+
+    await run("docs echo new");
+    finishOld(Object.assign(new Error("late"), { code: 1 }), "", "");
+    expect(getWatchStatusLine(Date.now(), 80)).toBe("👁 Watching docs → echo new · no runs yet");
+
+    await run("stop");
+    finishOld(null, "", "");
+    expect(getWatchStatusLine(Date.now(), 80)).toBeUndefined();
+  });
+
+  it("is not stuck on running after the replacement starts", async () => {
+    await run("source echo old");
+    triggerRun();
+    await run("docs echo new");
+    expect(getWatchStatusLine(Date.now(), 80)).toContain("no runs yet");
+  });
+
+  it("collapses whitespace and line breaks into one row", async () => {
+    await run("source echo   a\tb");
+    expect(getWatchStatusLine(Date.now(), 80)).toBe("👁 Watching source → echo a b · no runs yet");
+  });
+
+  /** Display width as a terminal draws it: the eye counts as two cells. */
+  const cells = (line: string) => stringWidth(line) + 1;
+  const OUTCOME = / · (no runs yet|running…|last run [✓✗] \d+[smh] ago)$/;
+
+  it("truncates the command, never the outcome, in narrow terminals", async () => {
+    await run("source npm run test -- --coverage --reporter=verbose");
+    for (const columns of [40, 50, 60]) {
+      const line = getWatchStatusLine(Date.now(), columns)!;
+      expect(cells(line)).toBeLessThan(columns);
+      expect(line).toMatch(OUTCOME);
+      expect(line).toContain("…");
+    }
+    expect(getWatchStatusLine(Date.now(), 200)).toBe(
+      "👁 Watching source → npm run test -- --coverage --reporter=verbose · no runs yet",
+    );
+  });
+
+  it("keeps the outcome when a long glob alone overflows (cols=60)", async () => {
+    await run("packages/very-long-package-name/src/components/**/*.ts npm test");
+    triggerRun()(null, "", "");
+    const line = getWatchStatusLine(Date.now(), 60)!;
+    expect(cells(line)).toBeLessThan(60);
+    expect(line).toMatch(/ · last run ✓ 0s ago$/);
+    expect(line.startsWith("👁 Watching packages/")).toBe(true);
+    expect(line).toContain("→ …");
+  });
+
+  it("keeps the outcome with a CJK command, measured in cells", async () => {
+    await run("docs/**/*.md 运行测试并生成报告然后部署到预发布环境");
+    for (const columns of [30, 40, 60, 80]) {
+      const line = getWatchStatusLine(Date.now(), columns)!;
+      expect(cells(line)).toBeLessThan(columns);
+      expect(line).toMatch(OUTCOME);
+    }
+    const wide = getWatchStatusLine(Date.now(), 60)!;
+    expect(wide).toContain("运行测试");
+    expect(wide).toContain("…");
+  });
+
+  it("keeps the outcome with wide and emoji characters in the glob", async () => {
+    await run("文档/目录/**/*.md 🚀deploy🚀now");
+    for (const columns of [30, 40, 60]) {
+      const line = getWatchStatusLine(Date.now(), columns)!;
+      expect(cells(line)).toBeLessThan(columns);
+      expect(line).toMatch(OUTCOME);
+    }
+  });
+
+  it("keeps the outcome at every width from 30 columns up, for long targets and commands", async () => {
+    await run("a/very/long/directory/name/**/*.{ts,tsx,js} npm run some-extremely-long-script-name --flag");
+    for (let columns = 30; columns <= 140; columns++) {
+      const line = getWatchStatusLine(Date.now(), columns)!;
+      expect(cells(line), `cols=${columns}`).toBeLessThan(columns);
+      expect(line, `cols=${columns}`).toMatch(OUTCOME);
+    }
+  });
+
+  it("does not throw or go negative when the terminal is tiny", async () => {
+    await run("source npm test");
+    for (const columns of [0, 1, 5, 12, 20]) {
+      expect(getWatchStatusLine(Date.now(), columns)).toMatch(OUTCOME);
     }
   });
 });
