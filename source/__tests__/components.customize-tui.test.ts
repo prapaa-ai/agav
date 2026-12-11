@@ -208,6 +208,22 @@ describe("CustomizeTUI", () => {
     expect(h.frame()).not.toContain("Press ? for help");
   });
 
+  it("keeps Tips as a fixed row that reordering does not move", async () => {
+    const h = await mount();
+    await h.key(ENTER); // editor; cursor on 'model' (index 0)
+    for (let i = 0; i < defaultStatusBarLayout().length - 1; i++) await h.key(DOWN);
+    await h.key("[");   // move Tips up: should be a no-op
+    expect(h.changes).toHaveLength(0);
+    await h.key("\x1b[A"); // onto 'Workspace', the last inline segment
+    await h.key("]");   // nothing inline below it, so no-op
+    expect(h.changes).toHaveLength(0);
+    await h.key("[");   // swaps with 'Session' only, leaving Tips last
+    const ids = h.changes.at(-1)!.map((item) => item.id);
+    expect(ids.at(-1)).toBe("hint");
+    expect(ids.indexOf("workspace")).toBe(8);
+    expect(ids.indexOf("session")).toBe(9);
+  });
+
   it("lists the permission mode segment, moves it and hides it", async () => {
     const ui = await mount(undefined, undefined, { permission: "auto-accept" });
     try {
