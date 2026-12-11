@@ -59,7 +59,7 @@ import {
   attachDroppedImages,
 } from "./utils/attachments.js";
 import { getAttachment, clearAttachmentRegistry, compactImageAttachments, unregisterAttachment, wasEvicted } from "./utils/attachment-registry.js";
-import { getRandomHint } from "./utils/hints.js";
+import { formatErrorWithRetryHint, getRandomHint } from "./utils/hints.js";
 import { getClipboardImage, type ClipboardImage } from "./utils/clipboard-image.js";
 import { getClipboardText } from "./utils/clipboard-text.js";
 import { useClipboardImageDetector } from "./hooks/use-paste-handler.js";
@@ -403,13 +403,26 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     setFeedback(previous => [{ text, severity }, ...previous.filter(notice =>
       notice.text !== text || notice.severity !== severity)].slice(0, 10));
   }, []);
+  const hasLastUserPrompt = useMemo(() => {
+    const lastUser = [...messages].reverse().find((message) => message.role === "user");
+    return Boolean(lastUser?.sourceText ?? lastUser?.content);
+  }, [messages]);
+  const canRetryLastTurn =
+    !isLoading &&
+    !pendingConfirmation &&
+    !requestPendingRef.current &&
+    !workflowAbortRef.current &&
+    !shellAbortRef.current &&
+    queuedRequests.length === 0 &&
+    input.length === 0 &&
+    hasLastUserPrompt;
   const notices = useMemo((): SessionNotice[] => [
     ...feedback,
-    ...(error ? [{ severity: "error" as const, text: error }] : []),
+    ...(error ? [{ severity: "error" as const, text: formatErrorWithRetryHint(error, canRetryLastTurn, keybindings) }] : []),
     ...(mcpAuthWarning ? [{ severity: "warning" as const, text: mcpAuthWarning }] : []),
     ...(mcpStartupWarnings ?? []).map(text => ({ severity: "warning" as const, text })),
     ...(startupWarning ? [{ severity: "warning" as const, text: startupWarning }] : []),
-  ], [feedback, error, mcpAuthWarning, mcpStartupWarnings, startupWarning]);
+  ], [feedback, error, canRetryLastTurn, keybindings, mcpAuthWarning, mcpStartupWarnings, startupWarning]);
   const [copyNotice, setCopyNotice] = useState<ClipboardNotice | null>(null);
   const [queuedCommandNotice, setQueuedCommandNotice] = useState<string | null>(null);
   const queuedCommandNoticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
