@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm, stat, writeFile as realWriteFile } from "node:fs/promises";
+import { mkdir as realMkdir, mkdtemp, readFile, readdir, rm, stat, writeFile as realWriteFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -293,6 +293,23 @@ describe("export command", () => {
     expect(output().match(/second line/g)).toHaveLength(1);
     expect(output()).not.toContain("\r");
     expect(output()).toContain("images are omitted");
+  });
+
+  it("saves into a quoted --dir with spaces and refuses a missing destination", async () => {
+    const root = await mkdtemp(join(tmpdir(), "export-dir-"));
+    try {
+      const dir = join(root, "my exports");
+      await realMkdir(dir);
+      await exportCommand.execute(`--dir "${dir}"`, context());
+      expect(vi.mocked(open).mock.calls[0][0]).toMatch(new RegExp(`^${dir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/agav-export-`));
+
+      vi.mocked(open).mockClear();
+      const missing = text(await exportCommand.execute(`--dir "${join(root, "nope")}"`, context()));
+      expect(missing).toMatch(/does not exist or is not a directory/);
+      expect(open).not.toHaveBeenCalled();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it("rejects full mode for JSON before creating a file", async () => {

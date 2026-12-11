@@ -1,6 +1,6 @@
-import { open, unlink } from "node:fs/promises";
+import { open, stat, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type { SlashCommand, CommandResult, CommandContext } from "./types.js";
 import type { ContentBlock, Message } from "../providers/types.js";
 import { loadSession } from "../config/history.js";
@@ -9,7 +9,7 @@ import { isInternalUserMessage } from "../agent/internal-prompts.js";
 import { createExportRedactor } from "../utils/export-redaction.js";
 import { buildOpenAISftRecord, describeMissingReasoning, formatOpenAISftJsonl } from "../utils/sft-export.js";
 
-const USAGE = "Usage: /export [json|jsonl|openai|--full] [sanitize|--sanitize] [--branch-only]\n\n"
+const USAGE = "Usage: /export [json|jsonl|openai|--full] [sanitize|--sanitize] [--branch-only] [--dir <directory>]\n\n"
   + "  /export                 Markdown preview (existing format)\n"
   + "  /export --full          Markdown with complete retained tool text\n"
   + "  /export json            Structured retained conversation\n"
@@ -19,8 +19,9 @@ const USAGE = "Usage: /export [json|jsonl|openai|--full] [sanitize|--sanitize] [
   + "  /export json sanitize   JSON with best-effort redaction\n"
   + "  /export jsonl sanitize  Distillation JSONL with best-effort redaction\n"
   + "  /export openai sanitize Strict OpenAI SFT JSONL with best-effort redaction\n"
-  + "  /export --branch-only   Only messages added to the active branch\n\n"
-  + "Saves a timestamped file in the working directory. Options may appear in either order.\n"
+  + "  /export --branch-only   Only messages added to the active branch\n"
+  + "  /export --dir <path>    Save into an existing directory (quote paths with spaces)\n\n"
+  + "Saves a timestamped file in the working directory, or in --dir. Options may appear in either order.\n"
   + "Both JSONL formats include the system prompt and tool schemas when recorded. JSON preserves retained tool data; Markdown previews tool inputs/results unless --full is set.\n"
   + "Sanitization masks common credentials and home paths, and omits image bytes from JSON/JSONL. Review before sharing; arbitrary secrets and personal data may remain.\n"
   + "JSON excludes opaque provider replay metadata and is not a session backup. See the Sessions and Memory guide for schemas.";
@@ -154,6 +155,13 @@ function markdown(messages: ExportMessage[], model: string, provider: string, ex
   return lines.join("\n");
 }
 
+// Splits on whitespace, honouring "double" and 'single' quotes. Returns undefined for an unmatched quote.
+function splitArgs(args: string): string[] | undefined {
+  if (/["']/.test(args.replace(/"[^"]*"|'[^']*'/g, ""))) return undefined;
+  const tokens = args.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) ?? [];
+  return tokens.map((token) => token.replace(/"([^"]*)"|'([^']*)'/g, (_, double: string | undefined, single: string | undefined) => double ?? single ?? ""));
+}
+
 function errorCode(error: unknown): string | undefined {
   return error && typeof error === "object" && "code" in error ? String(error.code) : undefined;
 }
@@ -193,10 +201,18 @@ async function saveExport(directory: string, stem: string, extension: string, ou
 export const exportCommand: SlashCommand = {
   name: "export",
   description: "Export the conversation as Markdown, JSON, distillation JSONL, or strict OpenAI SFT JSONL",
-  argumentHint: "[json|jsonl|openai|--full] [sanitize] [--branch-only]",
+  argumentHint: "[json|jsonl|openai|--full] [sanitize] [--branch-only] [--dir <directory>]",
   usage: USAGE,
   async execute(args: string, context: CommandContext): Promise<CommandResult> {
-    const options = args.trim().split(/\s+/).filter(Boolean);
+    const options = splitArgs(args);
+    if (!options) return { type: "message", text: `Unmatched quote in export options.\n\n${USAGE}` };
+    let dirArg: string | undefined;
+    const dirIndex = options.indexOf("--dir");
+    if (dirIndex !== -1) {
+      dirArg = options[dirIndex + 1];
+      if (!dirArg) return { type: "message", text: `--dir needs a directory path.\n\n${USAGE}` };
+      options.splice(dirIndex, 2);
+    }
     if (options.some((option) => !["json", "jsonl", "openai", "sanitize", "--sanitize", "--help", "--full", "--branch-only"].includes(option))) {
       return { type: "message", text: `Unknown export option.\n\n${USAGE}` };
     }
@@ -224,15 +240,24 @@ export const exportCommand: SlashCommand = {
     const branchUnavailable = "Branch-only export requires an active session with recorded fork metadata. Use /branch <name> to create one.";
     if (branchOnly && !branchSessionId) return { type: "message", text: branchUnavailable };
 
+    // Validate the destination before any conversation work or file creation.
+    let directory = process.cwd();
+    if (dirArg !== undefined) {
+      const target = resolve(process.cwd(), dirArg);
+      const info = await stat(target).catch(() => undefined);
+      if (!info?.isDirectory()) {
+        return { type: "message", text: `Export directory does not exist or is not a directory: ${target}\nNo export file was created.`, preservePaths: true };
+      }
+      directory = target;
+    }
+
     let output: string;
-    let directory: string;
     let stem: string;
     let compacted: boolean;
     let imagePayloads = 0;
     let reasoningWarning: string | undefined;
     try {
       const now = new Date();
-      directory = process.cwd();
       // History I/O may overlap a turn or session switch. Capture all live inputs
       // for the selected format before consulting the saved record.
       if (jsonl) {
