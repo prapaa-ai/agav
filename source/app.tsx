@@ -21,6 +21,7 @@ import { DEFAULT_UNKNOWN_CONTEXT_WINDOW } from "./agent/loop.js";
 import { blanketApprovalForbidden } from "./agent/confirmation-queue.js";
 import ToolDetailPanel from "./components/tool-detail-panel.js";
 import PlanDetailPanel from "./components/plan-detail-panel.js";
+import type { Plan } from "./agent/planner.js";
 import SubagentDisplay from "./components/subagent-display.js";
 import { makeAgentProgressTracker } from "./agent/subagent-progress.js";
 import type { SubagentProgress } from "./agent/subagent-types.js";
@@ -62,8 +63,10 @@ import { getRandomHint } from "./utils/hints.js";
 import { getClipboardImage, type ClipboardImage } from "./utils/clipboard-image.js";
 import { getClipboardText } from "./utils/clipboard-text.js";
 import { useClipboardImageDetector } from "./hooks/use-paste-handler.js";
+import { formatKeys, keyHint, HINT_SEPARATOR } from "./utils/key-labels.js";
 import { KeybindingResolver, GLOBAL_ACTIONS, formatKeybinding, formatKeybindings, formatKeyStroke, formatUsableKeybinding, normalizeKeyEvent, type Keybindings } from "./config/keybindings.js";
 import { getLoopStatus, stopActiveLoop } from "./commands/loop.js";
+import { getWatchStatusLine } from "./commands/watch.js";
 import { loadScheduledTasks, cronMatches, markTaskRun } from "./config/scheduler.js";
 import { getSharedCoordinator, reconcileWorkflowRunsOnStartup, startScheduleTicker, stopScheduleTicker } from "./background-jobs-integration.js";
 import { getSandboxName, isSandboxRequired, runInSandbox } from "./utils/sandbox.js";
@@ -475,7 +478,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     const id = `sys-${++sysMessageId}`;
     const timer = setTimeout(clearExitConfirm, EXIT_CONFIRM_MS);
     exitConfirmRef.current = { id, timer };
-    setSystemMessages([{ id, role: "system", content: "Press Ctrl+C again to exit" }]);
+    setSystemMessages([{ id, role: "system", content: `Press ${formatKeys("ctrl+c")} again to exit` }]);
   }, [clearExitConfirm]);
   useEffect(() => () => {
     if (exitConfirmRef.current) clearTimeout(exitConfirmRef.current.timer);
@@ -1934,6 +1937,46 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     return [banner, ...messages];
   }, [banner, messages]);
 
+  const handleCopyCode = useCallback((text: string) => {
+    if (stdout) writeClipboard(stdout, text);
+  }, [stdout]);
+
+  const planDetailKey = formatKeybinding(keybindings, "togglePlanDetail");
+  const renderPlan = useCallback((plan: Plan) => (
+    <Box flexDirection="column" marginBottom={1} marginLeft={2}>
+      <Text bold dimColor>Plan: {terminalRelativePaths(plan.goal)}</Text>
+      {plan.steps.map((step) => {
+        const icon = step.status === "done" ? "\x1b[32m✓\x1b[0m"
+          : step.status === "in_progress" ? "\x1b[36m◉\x1b[0m"
+            : step.status === "failed" ? "\x1b[31m✗\x1b[0m"
+              : "○";
+        const textColor = step.status === "done" ? "green"
+          : step.status === "in_progress" ? "cyan"
+            : step.status === "failed" ? "red"
+              : undefined;
+        return (
+          <Text key={step.id} dimColor={step.status === "done"} color={textColor as any}>
+            {`  ${icon} Step ${step.id}: ${terminalRelativePaths(step.title)}`}
+          </Text>
+        );
+      })}
+      {(() => {
+        const done = plan.steps.filter((s) => s.status === "done").length;
+        const total = plan.steps.length;
+        const progress = done === total
+          ? <Text color="green">{`  ✓ All ${total} steps complete`}</Text>
+          : <Text dimColor>{`  ${done}/${total} complete`}</Text>;
+        if (showPlanDetail || !planDetailKey) return progress;
+        return (
+          <>
+            {progress}
+            <Text dimColor italic>{`  ${planDetailKey} full plan`}</Text>
+          </>
+        );
+      })()}
+    </Box>
+  ), [planDetailKey, showPlanDetail]);
+
   // Explicit new user turns follow the tail; asynchronous replies and notices
   // should not pull the reader away from older messages.
   const userMessageCount = useMemo(() => messages.filter(message => message.role === "user").length, [messages]);
@@ -2051,41 +2094,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
         put instead of drifting.
       */}
       <ScrollBox height={documentHeight} stickToBottom={false} controls={docControls}>
-        <MessageList messages={allMessages} toolDetailKey={formatKeybinding(keybindings, "toggleToolDetail")} columns={termCols} onOpenRef={handleOpenRef} onCopyCode={(text) => { if (stdout) writeClipboard(stdout, text); }} renderPlan={(plan) => (
-          <Box flexDirection="column" marginBottom={1} marginLeft={2}>
-            <Text bold dimColor>Plan: {terminalRelativePaths(plan.goal)}</Text>
-            {plan.steps.map((step) => {
-              const icon = step.status === "done" ? "\x1b[32m✓\x1b[0m"
-                : step.status === "in_progress" ? "\x1b[36m◉\x1b[0m"
-                  : step.status === "failed" ? "\x1b[31m✗\x1b[0m"
-                    : "○";
-              const textColor = step.status === "done" ? "green"
-                : step.status === "in_progress" ? "cyan"
-                  : step.status === "failed" ? "red"
-                    : undefined;
-              return (
-                <Text key={step.id} dimColor={step.status === "done"} color={textColor as any}>
-                  {`  ${icon} Step ${step.id}: ${terminalRelativePaths(step.title)}`}
-                </Text>
-              );
-            })}
-            {(() => {
-              const done = plan.steps.filter((s) => s.status === "done").length;
-              const total = plan.steps.length;
-              const progress = done === total
-                ? <Text color="green">{`  ✓ All ${total} steps complete`}</Text>
-                : <Text dimColor>{`  ${done}/${total} complete`}</Text>;
-              const planDetailKey = formatKeybinding(keybindings, "togglePlanDetail");
-              if (showPlanDetail || !planDetailKey) return progress;
-              return (
-                <>
-                  {progress}
-                  <Text dimColor italic>{`  ${planDetailKey}: full plan`}</Text>
-                </>
-              );
-            })()}
-          </Box>
-        )} />
+        <MessageList messages={allMessages} toolDetailKey={formatKeybinding(keybindings, "toggleToolDetail")} columns={termCols} onOpenRef={handleOpenRef} onCopyCode={handleCopyCode} renderPlan={renderPlan} />
 
         {systemMessages.length > 0 && (
           <Box marginBottom={1} flexDirection="column">
@@ -2149,12 +2158,12 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
               <Box flexDirection="column" marginBottom={1}>
                 <SubagentDisplay progress={focusedSubagent} mode="detail" />
                 <Box marginTop={1} paddingLeft={2} flexWrap="wrap" key={subagentSurface.revision}>
-                  <ConfirmControl label={`${subagentCancelKey}: cancel this subagent`} color="gray" bold={false} padded={false}
+                  <ConfirmControl label={`${subagentCancelKey} cancel this subagent`} color="gray" bold={false} padded={false}
                     surface={subagentSurface} onActivate={() => clickSubagentCancel(focusedSubagent.id)}
                     hovered={isSubagentHovered("cancel-one")} {...subagentHoverHandlers("cancel-one")} />
-                  <Text dimColor>{" · "}</Text>
+                  <Text dimColor>{HINT_SEPARATOR}</Text>
                   <Text dimColor={!isSubagentHovered("back")} inverse={isSubagentHovered("back")}
-                    {...subagentHoverHandlers("back")} onClick={onSubagentClick(backToSubagentOverview)}>Tab: back to overview</Text>
+                    {...subagentHoverHandlers("back")} onClick={onSubagentClick(backToSubagentOverview)}>{keyHint("tab", "back to overview")}</Text>
                 </Box>
               </Box>
             );
@@ -2201,11 +2210,11 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
               />
               {hasSubagents && (
                 <Box marginTop={1} paddingLeft={2} flexWrap="wrap" key={subagentSurface.revision}>
-                  <Text dimColor>{"↑↓: select · "}</Text>
+                  <Text dimColor>{keyHint(["up", "down"], "select") + HINT_SEPARATOR}</Text>
                   <Text dimColor={!isSubagentHovered("inspect")} inverse={isSubagentHovered("inspect")}
-                    {...subagentHoverHandlers("inspect")} onClick={onSubagentClick(() => inspectSubagent(selectedSubagentIdx))}>Enter: inspect</Text>
-                  <Text dimColor>{" · "}</Text>
-                  <ConfirmControl label={`${subagentCancelKey}: cancel all`} color="gray" bold={false} padded={false}
+                    {...subagentHoverHandlers("inspect")} onClick={onSubagentClick(() => inspectSubagent(selectedSubagentIdx))}>{keyHint("enter", "inspect")}</Text>
+                  <Text dimColor>{HINT_SEPARATOR}</Text>
+                  <ConfirmControl label={`${subagentCancelKey} cancel all`} color="gray" bold={false} padded={false}
                     surface={subagentSurface} onActivate={() => clickSubagentCancel(null)}
                     hovered={isSubagentHovered("cancel-all")} {...subagentHoverHandlers("cancel-all")} />
                 </Box>
@@ -2231,7 +2240,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
         {preview && (
           <AttachmentPreview
             content={preview}
-            closeKey="Esc"
+            closeKey={formatKeys("escape")}
             copyKey="c"
             columns={termCols}
           />
@@ -2485,6 +2494,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
               const shown = oneLine.length > 60 ? `${oneLine.slice(0, 59)}…` : oneLine;
               return `⟳ Loop: "${shown}" every ${ls.interval} (tick #${ls.tickCount}) · next in ${ls.nextIn}`;
             }}
+            watchStatus={() => getWatchStatusLine(Date.now(), termCols)}
             workflowStatus={workflowBadge}
             sandboxBackend={`sandbox: ${getSandboxName()}`}
             permissionMode={effectivePermissionMode}

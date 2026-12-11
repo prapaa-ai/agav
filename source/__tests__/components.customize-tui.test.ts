@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import { createElement as h } from "react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, beforeAll, afterAll } from "vitest";
 import Ink from "../ink/ink.js";
 import { CustomizeTUI } from "../components/customize-tui.js";
 import type { StatusBarSegments } from "../components/status-bar.js";
@@ -8,6 +8,11 @@ import {
   defaultStatusBarLayout,
   type StatusBarLayout,
 } from "../config/status-bar-layout.js";
+import { setKeyLabelStyle } from "../utils/key-labels.js";
+
+// Pin how keys are written so these assertions read the same on every platform.
+beforeAll(() => setKeyLabelStyle({ platform: "mac", glyphs: true }));
+afterAll(() => setKeyLabelStyle());
 
 const stripAnsi = (text: string) => text.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, "");
 
@@ -223,7 +228,7 @@ describe("CustomizeTUI", () => {
 
   describe("in a short terminal", () => {
     const LABELS = ["Model", "Reasoning effort", "Message count", "Token usage", "Turn duration", "Output speed", "Permission mode", "Sandbox", "Session", "Workspace", "Tips"];
-    const SAVE_AND_BACK = "Enter Save & close · Esc Back";
+    const SAVE_AND_BACK = "⏎ Save & close · Esc Back";
     const shownLabels = (frame: string) => LABELS.filter((label) => frame.includes(`] ${label}  —`));
     const frameRows = (frame: string) => frame.replace(/\n+$/, "").split("\n");
 
@@ -314,7 +319,7 @@ describe("CustomizeTUI", () => {
         expect(rows.at(-1)).toMatch(/^╰─+╯$/);
         expect(shownLabels(ui.frame())).toEqual(["Token usage"]);
         expect(ui.frame()).toContain("❯ [x] Token usage");
-        expect(ui.frame()).toContain("Shift+↑/↓ Move");
+        expect(ui.frame()).toContain("[/] or ⇧↑/⇧↓ Move");
         expect(ui.frame()).toContain(SAVE_AND_BACK);
         expect(ui.frame()).not.toContain("Press ? for help");
       } finally { ui.unmount(); }

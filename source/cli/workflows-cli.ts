@@ -17,6 +17,7 @@ import type { ToolRegistry } from "../tools/registry.js";
 import { applySandboxRequiredPolicy } from "../utils/sandbox-startup.js";
 import { detectSandboxBackend, isSandboxRequired, setSandboxRequired, setSandboxNetwork, setWindowsSandboxEnabled } from "../utils/sandbox.js";
 import { getSharedCoordinator } from "../background-jobs-integration.js";
+import { formatKeys } from "../utils/key-labels.js";
 
 const USAGE = `Usage
   agav workflows validate <name|file>
@@ -36,7 +37,7 @@ Consent still requires interactive stdin and stderr and explicit approval.
 Runs execute in the background as supervised jobs and outlive this terminal. Every run asks
 for consent (capabilities and which environment variable names reach the runner), so run
 needs an interactive terminal. --wait follows the run until it finishes or needs approval;
-Ctrl+C detaches without cancelling. A run that needs a decision (approval, tool consent, an
+${formatKeys("ctrl+c")} detaches without cancelling. A run that needs a decision (approval, tool consent, an
 interrupted tool) parks and shows up in inbox; deciding it from any session resumes the run.
 A bare name is looked up in ./.agav/workflows then ~/.agav/workflows (*.json, *.yaml, *.yml).
 Enable both backgroundJobsEnabled and workflowsEnabled in ~/.agav/config.json. Approval nodes

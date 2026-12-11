@@ -427,10 +427,13 @@ jobs:
           # shellcheck disable=SC2193 # actionlint replaces ${{ matrix.target }} with
           # a fixed placeholder before shellcheck runs, so it wrongly concludes the
           # glob can never match; at runtime matrix.target is the real target string.
+          #
+          # --use-system-ca makes the binary trust the OS certificate store
+          # (corporate and proxy CAs) while keeping TLS verification on.
           if [[ "${{ matrix.target }}" == windows-* ]]; then
-            bun build source/cli.tsx --compile --outfile dist/agav-${{ matrix.target }}${{ matrix.ext }}
+            bun build source/cli.tsx --compile --compile-exec-argv=--use-system-ca --outfile dist/agav-${{ matrix.target }}${{ matrix.ext }}
           else
-            bun build source/cli.tsx --compile --target=bun-${{ matrix.target }} --outfile dist/agav-${{ matrix.target }}${{ matrix.ext }}
+            bun build source/cli.tsx --compile --compile-exec-argv=--use-system-ca --target=bun-${{ matrix.target }} --outfile dist/agav-${{ matrix.target }}${{ matrix.ext }}
           fi
       # Prove — per published artifact, including cross-compiled targets — that it
       # embeds exactly the pinned Bun (the version whose runtime and vendored C

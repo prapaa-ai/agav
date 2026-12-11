@@ -133,7 +133,9 @@ function DetailView({ progress, elapsed }: {
       {recentTools.map((tc, i) => {
         const isLast = i === recentTools.length - 1 && !progress.streamingText;
         const branch = isLast ? "└─" : "├─";
-        const label = getToolLabel(tc.toolName);
+        const label = tc.toolName === "save_memory"
+          ? tc.status === "running" ? "Remembering" : tc.status === "error" ? "Memory" : getToolLabel(tc.toolName)
+          : getToolLabel(tc.toolName);
         const summary = getToolSummary(tc.toolName, tc.input);
         const bookkeeping = isBookkeepingTool(tc.toolName);
 
@@ -151,7 +153,15 @@ function DetailView({ progress, elapsed }: {
               <Text bold={!bookkeeping} color={bookkeeping ? undefined : "yellow"} dimColor={bookkeeping}>{label}</Text>
               {summary ? <Text dimColor> {summary}</Text> : null}
             </Box>
-            <ToolInput input={tc.input} argsJson={tc.argsJson} />
+            {tc.toolName === "save_memory" ? (
+              tc.status === "error" && tc.result ? (
+                <Text color="red">{"     "}{terminalRelativePaths(tc.result.split("\n")[0] ?? "")}</Text>
+              ) : tc.status === "done" && typeof tc.input.name === "string" && tc.input.name.trim() ? (
+                <Text dimColor>{"     "}/forget {tc.input.name.trim()} to remove</Text>
+              ) : null
+            ) : (
+              <ToolInput input={tc.input} argsJson={tc.argsJson} />
+            )}
             {tc.diffLines && tc.diffLines.length > 0 ? (
               <Box paddingLeft={5}>
                 <DiffView diffLines={tc.diffLines} moreLabel="more diff lines" />

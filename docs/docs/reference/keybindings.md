@@ -40,13 +40,34 @@ Agav loads defaults, then `~/.agav/keybindings.json`, then `./.agav/keybindings.
 
 ## Ctrl, Cmd, and Option on macOS
 
-Shortcuts shown as **Ctrl** use the **Control** key (`⌃`), which every Mac keyboard has. **Alt** shortcuts use **Option** (`⌥`), and Agav's own hints say Option and Return on macOS.
+Shortcuts shown as **Ctrl** use the **Control** key (`⌃`), which every Mac keyboard has. **Alt** shortcuts use **Option** (`⌥`). See [How Agav writes keys](#how-agav-writes-keys) for the symbols Agav's hints use on macOS.
 
-Some terminals also report the **Cmd** key to Agav. These are terminals that speak the [Kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/): Kitty, Ghostty, WezTerm, recent iTerm2, and the integrated terminal of VS Code 1.109.5 or newer and editors built on it, such as Cursor. In them, Cmd works anywhere Ctrl does, and Agav's hints show both forms, for example `Ctrl+T / Cmd+T`. Which one works depends on your terminal or editor, because each keeps some shortcuts for itself. VS Code and Cursor, for example, handle many Ctrl and Cmd combinations before the terminal sees them. If one form does nothing, try the other. Terminal.app does not report Cmd, so use Control there.
+Some terminals also report the **Cmd** key to Agav. These are terminals that speak the [Kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/): Kitty, Ghostty, WezTerm, recent iTerm2, and the integrated terminal of VS Code 1.109.5 or newer and editors built on it, such as Cursor. In them, Cmd works anywhere Ctrl does, and Agav's hints show both forms, for example `⌃T / ⌘T`. Which one works depends on your terminal or editor, because each keeps some shortcuts for itself. VS Code and Cursor, for example, handle many Ctrl and Cmd combinations before the terminal sees them. If one form does nothing, try the other. Terminal.app does not report Cmd, so use Control there.
 
 Agav never offers Cmd for shortcuts that macOS apps keep: Cmd+Q (quit), Cmd+W (close), Cmd+C (copy), Cmd+V (paste), Cmd+X, Cmd+Z, Cmd+A, Cmd+H, Cmd+M, Cmd+Tab, and Cmd+Space. Use Control for `Ctrl+Q`, `Ctrl+W`, and `Ctrl+C`; pressing Cmd+Q would quit your terminal or editor.
 
 > **VS Code and Cursor:** to send a shortcut the editor would otherwise take, such as `Ctrl+T`, to the terminal instead, add its command to `terminal.integrated.commandsToSkipShell` with a leading `-`, or set `terminal.integrated.sendKeybindingsToShell` to `true` to send most shortcuts to the terminal.
+
+## How Agav writes keys
+
+Every hint, footer and help text writes keys the same way, following your platform's conventions:
+
+| Key | macOS | Windows and Linux |
+| --- | --- | --- |
+| Control | `⌃` (`⌃C`) | `Ctrl` (`Ctrl+C`) |
+| Option / Alt | `⌥` (`⌥S`) | `Alt` (`Alt+S`) |
+| Shift | `⇧` (`⇧⏎`) | `Shift` (`Shift+⏎`) |
+| Cmd | `⌘` (`⌘T`) | — |
+| Return / Enter | `⏎` | `⏎` |
+| Delete / Backspace | `⌫` | `Backspace` |
+| Arrows | `↑` `↓` `←` `→` | `↑` `↓` `←` `→` |
+| Esc, Tab, Space | `Esc`, `Tab`, `Space` | `Esc`, `Tab`, `Space` |
+
+macOS hints put the modifiers in Apple's order (`⌃⌥⇧⌘`) directly before the key, as in macOS menus. Windows and Linux spell modifiers out and join them with `+`. Hints read as the key followed by its action, for example `⏎ Save · Esc Cancel`.
+
+Some terminal fonts cannot draw `⏎` and the modifier symbols, so Agav spells keys out instead (`Ctrl+C`, `Return` or `Enter`, `Option` or `Alt`) in the Linux virtual console, `TERM=dumb`, and the legacy Windows console host. Windows Terminal, VS Code, ConEmu and mintty draw the symbols. Set `AGAV_KEY_GLYPHS=0` to always spell keys out, or `AGAV_KEY_GLYPHS=1` to always draw the symbols.
+
+The tables on this page use the spelled-out names, which are also what `keybindings.json` accepts.
 
 ## Mouse controls
 

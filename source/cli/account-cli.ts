@@ -1,6 +1,7 @@
 import { signInWithApiKey, signOutAccount, parseConsumerArgs } from "../account/account-login.js";
 import { readSecretFromTty } from "../account/secret-prompt.js";
 import { AccountError } from "../account/types.js";
+import { formatKeys } from "../utils/key-labels.js";
 
 /**
  * `agav login` / `agav logout --account` — consumer Agav account sign-in from
@@ -41,7 +42,7 @@ export async function runConsumerLoginCli(
   if (process.stdin.isTTY) {
     console.log("Sign in to your Agav account. Create or copy a key at https://agav.dev/account.");
     key = await readSecretFromTty({
-      label: "Paste your Agav API key, then Enter (hidden): ",
+      label: `Paste your Agav API key, then press ${formatKeys("enter")} (hidden): `,
       // Standalone CLI owns the terminal: leave bracketed paste OFF on exit.
       restoreBracketedPaste: "disabled",
     });

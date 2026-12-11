@@ -1,10 +1,16 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from "vitest";
 
 vi.mock("node:fs/promises", () => ({
   readFile: vi.fn(),
 }));
 
 const readFile = vi.mocked((await import("node:fs/promises")).readFile);
+
+// These tests reset modules, so the key style is pinned through the
+// environment. Spelled-out names exercise the fallback for terminals without
+// key symbols; keybindings.mac-hints.test.ts covers the symbols.
+beforeAll(() => vi.stubEnv("AGAV_KEY_GLYPHS", "0"));
+afterAll(() => vi.unstubAllEnvs());
 
 describe("keybindings", () => {
   beforeEach(() => {
