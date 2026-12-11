@@ -73,6 +73,7 @@ import { getSandboxName, isSandboxRequired, runInSandbox } from "./utils/sandbox
 import { getCurrentBranchLabel } from "./utils/git.js";
 import { resolvedCwd } from "./utils/fs.js";
 import { formatWorkspaceSegment } from "./utils/workspace-label.js";
+import { formatTerminalTitle, type TerminalTitle } from "./utils/terminal-title.js";
 import { basename } from "node:path";
 import { expandFileMentions } from "./utils/file-mentions.js";
 import { terminalRelativePaths } from "./utils/display-path.js";
@@ -107,6 +108,8 @@ interface Props {
   /** Retained after unmount so the terminal host can await foreground settlement. */
   shutdownRef?: { current: (() => Promise<void>) | null };
   detachedSessionRef?: { current: string | null };
+  /** Window/tab title handle; absent when titles are off or stdout is not a terminal. */
+  terminalTitle?: TerminalTitle;
 }
 
 interface QueuedRequest {
@@ -132,7 +135,7 @@ function confirmationKey(confirmation: object): number {
 }
 
 /** Render the interactive terminal UI and coordinate command, tool, and subagent views. */
-export default function App({ config: initialConfig, keybindings, resumeMessages, resumeSessionId, resumeTokenUsage, resumeUsageAttribution, resumeCompacted, resumeExportContext, resumeSessionName, resumePermissionMode, resumeDraft, resumeRuntime, repoBranch, enhancedKeyboard = false, showChangelogOnLaunch = false, startupWarning, shutdownRef, detachedSessionRef }: Props) {
+export default function App({ config: initialConfig, keybindings, resumeMessages, resumeSessionId, resumeTokenUsage, resumeUsageAttribution, resumeCompacted, resumeExportContext, resumeSessionName, resumePermissionMode, resumeDraft, resumeRuntime, repoBranch, enhancedKeyboard = false, showChangelogOnLaunch = false, startupWarning, shutdownRef, detachedSessionRef, terminalTitle }: Props) {
 
   const [input, setInput] = useState("");
   // Hand a restored draft to the composer after mount: a value the prompt did not
@@ -397,6 +400,11 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     return () => { cancelled = true; };
   }, [isLoading]);
   const workspaceLabel = formatWorkspaceSegment(basename(process.cwd()), branchLabel);
+
+  const titleActivity = pendingConfirmation || pendingContextWindowRequest ? "confirm" : isLoading ? "running" : "idle";
+  useEffect(() => {
+    terminalTitle?.set(formatTerminalTitle(sessionName, banner.projectDir ?? resolvedCwd(), titleActivity));
+  }, [terminalTitle, sessionName, titleActivity, banner.projectDir]);
 
   const [systemMessages, setSystemMessages] = useState<DisplayMessage[]>([]);
   const [feedback, setFeedback] = useState<SessionNotice[]>([]);

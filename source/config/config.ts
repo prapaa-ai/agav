@@ -77,6 +77,8 @@ export interface AgavConfig {
   agentMarketplace?: string; // URL to agent marketplace repository
   hideAbsolutePath?: boolean;
   showThinking?: boolean;
+  /** Set to false to stop Agav from setting the terminal window/tab title. */
+  terminalTitle?: boolean;
   /** Customized footer layout (which segments show and their order). Reconciled
    * against the current catalog on use; see config/status-bar-layout.ts. */
   statusBar?: import("./status-bar-layout.js").StatusBarLayout;
@@ -236,6 +238,11 @@ export const PROJECT_CONFIG_TEMPLATE = {
     description: "Whether to display the model's reasoning/thinking text as it streams. Toggle at runtime with the toggleThinking shortcut (Ctrl+T by default; on macOS, Cmd+T also works in terminals that report Cmd).",
     type: "boolean",
     eg: false,
+  },
+  terminalTitle: {
+    description: "Whether to show the session name or project directory, and whether a turn is running or waiting for approval, in the terminal window/tab title. The previous title is restored on exit. Defaults to true.",
+    type: "boolean",
+    eg: true,
   },
   backgroundJobsEnabled: {
     description: "Opt in to the background-jobs subsystem, enabling worker-owned interactive turns with /detach, and the run_background_job tool and /job command for launching, polling, tailing logs for, waiting on and stopping long-running commands outside the normal shell timeout and sandbox.",
