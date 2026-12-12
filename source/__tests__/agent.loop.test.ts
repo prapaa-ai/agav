@@ -100,7 +100,7 @@ describe("runAgentLoop", () => {
   });
 
   it("refreshes project-file suggestions after a successful file write", async () => {
-    const before = await getProjectFileIndex(cwd);
+    const before = await getProjectFileIndex(process.cwd());
     expect(before).not.toContain("newly-written.ts");
 
     const provider = new MockProvider([
@@ -122,7 +122,7 @@ describe("runAgentLoop", () => {
       permissionMode: "auto-accept", iterationsBudget: { remaining: 3, total: 3 },
     }));
 
-    expect(await getProjectFileIndex(cwd)).toContain("newly-written.ts");
+    expect(await getProjectFileIndex(process.cwd())).toContain("newly-written.ts");
   });
 
   it.each(["execution", "result event"] as const)("aborts a seeded skill at budget exhaustion during %s without completing or draining steers", async (abortAt) => {
