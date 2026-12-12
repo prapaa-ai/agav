@@ -1405,7 +1405,8 @@ describe("ToolConfirm clickable controls", () => {
     });
 
     it("answers the control under the pointer after a resize", async () => {
-      const input = { path: "test.txt", content: "data" };
+      // The path's summary line wraps at the narrow width, so the controls move down.
+      const input = { path: "source/some/longer/path/test.txt", content: "data" };
       const { instance, stdin, stdout, onConfirm } = await mount({ input }, { columns: 80, rows: 60 });
       try {
         const before = cellOf(instance, "[N]o");
@@ -1473,6 +1474,19 @@ describe("ToolConfirm queue position", () => {
     try {
       expect(headerLine(single.getFrame())).not.toContain(" of ");
       expect(queued.getFrame().split("\n")).toHaveLength(single.getFrame().split("\n").length);
+    } finally {
+      single.instance.unmount();
+      queued.instance.unmount();
+    }
+  });
+
+  it("keeps a long header to one row in a narrow terminal", async () => {
+    const toolName = "a_long_server_name_for_this_test__run_a_long_tool_name";
+    const single = await mount({ toolName, input: {} }, { columns: 40 });
+    const queued = await mount({ toolName, input: {}, queuePosition: { position: 12, total: 14 } }, { columns: 40 });
+    try {
+      expect(queued.getFrame().split("\n")).toHaveLength(single.getFrame().split("\n").length);
+      expect(headerLine(queued.getFrame())).toContain("Allow ");
     } finally {
       single.instance.unmount();
       queued.instance.unmount();
