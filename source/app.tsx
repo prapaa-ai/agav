@@ -28,6 +28,7 @@ import type { SubagentProgress } from "./agent/subagent-types.js";
 import type { AgavConfig } from "./config/config.js";
 import { saveSessionDraft } from "./config/history.js";
 import { orgPolicyError, resolveResumePermissionMode } from "./config/startup.js";
+import type { ExitSessionSummary } from "./utils/exit-summary.js";
 import type { LLMProvider } from "./providers/types.js";
 import { createProvider } from "./providers/registry.js";
 import type { ContentBlock, InvocationReason } from "./providers/types.js";
@@ -108,6 +109,7 @@ interface Props {
   /** Retained after unmount so the terminal host can await foreground settlement. */
   shutdownRef?: { current: (() => Promise<void>) | null };
   detachedSessionRef?: { current: string | null };
+  exitSummaryRef?: { current: (() => ExitSessionSummary) | null };
   /** Window/tab title handle; absent when titles are off or stdout is not a terminal. */
   terminalTitle?: TerminalTitle;
 }
@@ -135,7 +137,7 @@ function confirmationKey(confirmation: object): number {
 }
 
 /** Render the interactive terminal UI and coordinate command, tool, and subagent views. */
-export default function App({ config: initialConfig, keybindings, resumeMessages, resumeSessionId, resumeTokenUsage, resumeUsageAttribution, resumeCompacted, resumeExportContext, resumeSessionName, resumePermissionMode, resumeDraft, resumeRuntime, repoBranch, enhancedKeyboard = false, showChangelogOnLaunch = false, startupWarning, shutdownRef, detachedSessionRef, terminalTitle }: Props) {
+export default function App({ config: initialConfig, keybindings, resumeMessages, resumeSessionId, resumeTokenUsage, resumeUsageAttribution, resumeCompacted, resumeExportContext, resumeSessionName, resumePermissionMode, resumeDraft, resumeRuntime, repoBranch, enhancedKeyboard = false, showChangelogOnLaunch = false, startupWarning, shutdownRef, detachedSessionRef, exitSummaryRef, terminalTitle }: Props) {
 
   const [input, setInput] = useState("");
   // Hand a restored draft to the composer after mount: a value the prompt did not
@@ -394,6 +396,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     renameSession,
     sessionId,
     sessionName,
+    getSessionStats,
     turnStartTime,
     lastTurnDurationMs,
     outputTokensPerSecond,
@@ -2002,6 +2005,20 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
   // Explicit new user turns follow the tail; asynchronous replies and notices
   // should not pull the reader away from older messages.
   const userMessageCount = useMemo(() => messages.filter(message => message.role === "user").length, [messages]);
+  useEffect(() => {
+    if (!exitSummaryRef) return;
+    exitSummaryRef.current = () => {
+      const { startedAt, filesEdited } = getSessionStats();
+      return {
+        sessionName,
+        durationMs: Math.max(0, Date.now() - startedAt),
+        turns: userMessageCount,
+        filesEdited,
+        inputTokens: tokenUsage.inputTokens,
+        outputTokens: tokenUsage.outputTokens,
+      };
+    };
+  }, [exitSummaryRef, getSessionStats, sessionName, userMessageCount, tokenUsage]);
   useEffect(() => { docControls.current?.scrollToBottom(); }, [userMessageCount]);
 
   const toolMessages = useMemo(() => messages.filter((m) => m.role === "tool"), [messages]);

@@ -39,6 +39,7 @@ import type { SlashCommand } from "../commands/types.js";
 import { loadPlugins } from "../plugins/loader.js";
 import { createSubagentTool } from "../tools/subagent.js";
 import { ConfirmationQueue } from "../agent/confirmation-queue.js";
+import { isFileEditTool } from "../utils/exit-summary.js";
 import type { SubagentProgress } from "../agent/subagent-types.js";
 import { expandFileMentions } from "../utils/file-mentions.js";
 import { outputTokensPerSecond } from "../utils/output-speed.js";
@@ -260,6 +261,7 @@ interface UseAgentReturn {
   interveneWhilePaused: (input: string, extraBlocks?: ContentBlock[], displayText?: string, followUpMessages?: DisplayMessage[], invocationReason?: InvocationReason) => Promise<boolean>;
   sessionId: string | undefined;
   sessionName: string | undefined;
+  getSessionStats: () => { startedAt: number; filesEdited: number };
   transcriptRevision: number;
   turnStartTime: number | null;
   lastTurnDurationMs: number | null;
@@ -327,6 +329,8 @@ export function useAgent(
   const getUsageAttribution = useCallback(() => usageAttributionRef.current, []);
   const [loadedPlugins, setLoadedPlugins] = useState<string[]>([]);
   const sessionIdRef = useRef<string | null>(resumeSessionId ?? null);
+  const sessionStartedAtRef = useRef(Date.now());
+  const editedFilesRef = useRef<Set<string>>(new Set());
   const [sessionId, setSessionId] = useState<string | undefined>(resumeSessionId);
   const sessionNameRef = useRef<string | undefined>(resumeSessionName);
   const pendingSessionNameRef = useRef<string | undefined>(resumeSessionId ? undefined : resumeSessionName);
@@ -782,6 +786,8 @@ export function useAgent(
     localPermissionOverrideRef.current = false;
     setTokenUsage({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
     usageAttributionRef.current = undefined;
+    sessionStartedAtRef.current = Date.now();
+    editedFilesRef.current = new Set();
     resetPlanContinue();
     // Back to the draft slot, and drop whatever the last unsaved session left
     // there so the new session does not inherit a plan it never made.
@@ -1019,6 +1025,8 @@ export function useAgent(
       : undefined;
     setTokenUsage(session.tokenUsage ?? { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
     usageAttributionRef.current = restoreUsageAttribution(session.usageAttribution, session.tokenUsage);
+    sessionStartedAtRef.current = Date.now();
+    editedFilesRef.current = new Set();
     setError(null);
     // Show the plan belonging to the session being loaded — not whichever plan
     // happened to be on screen, and without deleting either one.
@@ -1600,6 +1608,10 @@ export function useAgent(
                 const resultOutput = event.output;
                 const resultDiffLines = event.diffLines;
                 const resolvedInput = resultToolCallId ? toolInputsRef.current.get(resultToolCallId) : undefined;
+                if (!resultIsError && isFileEditTool(resultToolName)) {
+                  const editedPath = typeof resolvedInput?.path === "string" ? resolvedInput.path : undefined;
+                  if (editedPath) editedFilesRef.current.add(editedPath);
+                }
                 turnActivity.recordToolResult(resultToolName, resolvedInput, resultIsError);
                 setToolCalls((prev) => {
                   let matched = false;
@@ -2186,6 +2198,10 @@ export function useAgent(
     renameSession,
     sessionId,
     sessionName,
+    getSessionStats: useCallback(() => ({
+      startedAt: sessionStartedAtRef.current,
+      filesEdited: editedFilesRef.current.size,
+    }), []),
     transcriptRevision,
     turnStartTime,
     lastTurnDurationMs,

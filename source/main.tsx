@@ -1447,16 +1447,21 @@ export async function main() {
     }
   }
 
-  /** Print the most recent resumable session and any background job notices. */
+  /** Print the session summary, most recent resumable session, and any background job notices. */
   async function showResumeHint() {
     try {
-      const { listSessions } = await import("./config/history.js");
+      const [{ listSessions }, { formatExitSessionSummary }] = await Promise.all([
+        import("./config/history.js"),
+        import("./utils/exit-summary.js"),
+      ]);
       const sessions = await listSessions();
       const jobLines = await Promise.race([
         backgroundJobExitLines(),
         new Promise<string[]>((resolve) => setTimeout(() => resolve([]), 2000).unref()),
       ]);
       const lines: string[] = [];
+      const summaryLine = exitSummaryRef.current ? formatExitSessionSummary(exitSummaryRef.current()) : null;
+      if (summaryLine) lines.push(summaryLine);
       if (detachedSessionRef.current) {
         lines.push(`Session ${detachedSessionRef.current} continues in the background.`);
         lines.push(`To resume: agav --resume ${detachedSessionRef.current}`);
@@ -1477,6 +1482,7 @@ export async function main() {
   });
   const shutdownRef: { current: (() => Promise<void>) | null } = { current: null };
   const detachedSessionRef: { current: string | null } = { current: null };
+  const exitSummaryRef: { current: (() => import("./utils/exit-summary.js").ExitSessionSummary) | null } = { current: null };
   let unmount: (() => void) | undefined;
   let signalShutdown: Promise<void> | undefined;
   const handleSignal = () => {
@@ -1519,7 +1525,7 @@ export async function main() {
     import("./app.js"),
   ]);
 
-  const instance = render(<App config={config} keybindings={keybindings} resumeMessages={resumeMessages} resumeExportContext={resumeSelection} resumeSessionId={resumeSessionId} resumeTokenUsage={resumeTokenUsage} resumeUsageAttribution={resumeUsageAttribution} resumeCompacted={resumeCompacted} resumeSessionName={initialSessionName} resumePermissionMode={resumePermissionMode} resumeDraft={resumeDraft} resumeRuntime={resumeRuntime} repoBranch={repoBranch ?? undefined} enhancedKeyboard={enhancedKeyboard} showChangelogOnLaunch={showChangelogOnLaunch} startupWarning={startupWarning} shutdownRef={shutdownRef} detachedSessionRef={detachedSessionRef} terminalTitle={terminalTitle} />, {
+  const instance = render(<App config={config} keybindings={keybindings} resumeMessages={resumeMessages} resumeExportContext={resumeSelection} resumeSessionId={resumeSessionId} resumeTokenUsage={resumeTokenUsage} resumeUsageAttribution={resumeUsageAttribution} resumeCompacted={resumeCompacted} resumeSessionName={initialSessionName} resumePermissionMode={resumePermissionMode} resumeDraft={resumeDraft} resumeRuntime={resumeRuntime} repoBranch={repoBranch ?? undefined} enhancedKeyboard={enhancedKeyboard} showChangelogOnLaunch={showChangelogOnLaunch} startupWarning={startupWarning} shutdownRef={shutdownRef} detachedSessionRef={detachedSessionRef} exitSummaryRef={exitSummaryRef} terminalTitle={terminalTitle} />, {
     // App owns Ctrl+C so foreground workflows can abort and checkpoint before exit.
     exitOnCtrlC: false,
     // Alt-screen keeps the UI self-contained (no scrollback pollution, no
