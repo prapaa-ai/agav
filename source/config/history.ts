@@ -1,4 +1,4 @@
-import { access, readFile, readdir, unlink, rm } from "node:fs/promises";
+import { access, readFile, readdir, stat, unlink, rm, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import crypto from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -115,6 +115,7 @@ function historyPath(id: string): string {
 /** Image payloads live in `history/assets/<sha256>.b64`, shared by content hash. */
 const ASSET_REF = /^[a-f0-9]{64}$/;
 const ASSET_REF_IN_JSON = /"imageRef":\s*"([a-f0-9]{64})"/g;
+const ASSET_GC_GRACE_MS = 5 * 60 * 1000;
 
 function assetPath(hash: string): string {
   return join(getHistoryDir(), "assets", `${hash}.b64`);
@@ -162,8 +163,14 @@ async function writeSessionFile(path: string, record: SessionRecord): Promise<vo
   await withAssetLock(async () => {
     for (const [hash, data] of assets) {
       const target = assetPath(hash);
-      try { await access(target); }
-      catch { await writeAtomic(target, data); }
+      try {
+        await access(target);
+        const now = new Date();
+        await utimes(target, now, now);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        await writeAtomic(target, data);
+      }
     }
     await writeAtomic(path, json);
     await removeUnreferencedAssets(new Set([...previousRefs].filter(hash => !nextRefs.has(hash))));
@@ -212,7 +219,6 @@ async function sessionAssetRefs(id: string): Promise<Set<string>> {
 
 /** Delete candidate sidecars that no remaining session JSON references. */
 async function removeUnreferencedAssets(candidates: Set<string>): Promise<void> {
-  if (candidates.size === 0) return;
   const referenced = new Set<string>();
   const dir = getHistoryDir();
   for (const file of await readdir(dir).catch(() => [] as string[])) {
@@ -220,10 +226,19 @@ async function removeUnreferencedAssets(candidates: Set<string>): Promise<void> 
     const raw = await readFile(join(dir, file), "utf-8").catch(() => "");
     for (const match of raw.matchAll(ASSET_REF_IN_JSON)) referenced.add(match[1]!);
   }
-  for (const hash of candidates) {
+  // Sweep all sidecars so a recently-used orphan skipped by the grace period can
+  // still be collected on a later save, even after its original ref was removed.
+  const assetDir = join(dir, "assets");
+  const sidecars = await readdir(assetDir).catch(() => [] as string[]);
+  const unreferenced = new Set([...candidates, ...sidecars.filter(file => file.endsWith(".b64")).map(file => file.slice(0, -4))]);
+  for (const hash of unreferenced) {
     if (referenced.has(hash)) continue;
-    try { await unlink(assetPath(hash)); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+    try {
+      const path = assetPath(hash);
+      const info = await stat(path);
+      if (Date.now() - info.mtimeMs < ASSET_GC_GRACE_MS) continue;
+      await unlink(path);
+    } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
   }
 }
 

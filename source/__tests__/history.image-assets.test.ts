@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as config from "../config/config.js";
@@ -56,9 +56,36 @@ describe("history image sidecars", () => {
     expect(await readdir(join(root, "history", "assets"))).toHaveLength(0);
   });
 
-  it("removes a sidecar when a later save drops its image message", async () => {
+  it("keeps a recent orphan sidecar briefly, then collects it on a later save", async () => {
     const id = await saveSession(imageMessages(PAYLOAD), "model", "anthropic", "sess-drop");
-    expect(await readdir(join(root, "history", "assets"))).toHaveLength(1);
+    const assets = join(root, "history", "assets");
+    const [sidecar] = await readdir(assets);
+    expect(sidecar).toBeDefined();
+    await saveSession(imageMessages(PAYLOAD).slice(0, 1), "model", "anthropic", id);
+    expect(await readdir(assets)).toHaveLength(1);
+
+    const stale = new Date(Date.now() - 10 * 60 * 1000);
+    await utimes(join(assets, sidecar!), stale, stale);
+    await saveSession([], "model", "anthropic", "sess-gc-trigger");
+    expect(await readdir(assets)).toHaveLength(0);
+  });
+
+  it("refreshes a reused sidecar so another process's collector sees it as recent", async () => {
+    await saveSession(imageMessages(PAYLOAD), "model", "anthropic", "sess-touch");
+    const assets = join(root, "history", "assets");
+    const [sidecar] = await readdir(assets);
+    const stale = new Date(Date.now() - 10 * 60 * 1000);
+    await utimes(join(assets, sidecar!), stale, stale);
+    await saveSession(imageMessages(PAYLOAD), "model", "anthropic", "sess-touch");
+    expect((await stat(join(assets, sidecar!))).mtimeMs).toBeGreaterThan(stale.getTime());
+  });
+
+  it("removes an old sidecar when a later save drops its image message", async () => {
+    const id = await saveSession(imageMessages(PAYLOAD), "model", "anthropic", "sess-drop-old");
+    const assets = join(root, "history", "assets");
+    const [sidecar] = await readdir(assets);
+    const stale = new Date(Date.now() - 10 * 60 * 1000);
+    await utimes(join(assets, sidecar!), stale, stale);
     await saveSession(imageMessages(PAYLOAD).slice(0, 1), "model", "anthropic", id);
     expect(await readdir(join(root, "history", "assets"))).toHaveLength(0);
   });
