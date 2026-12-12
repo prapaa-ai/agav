@@ -6,7 +6,8 @@ import { Box, Text } from "../ink/index.js";
 import { renderMarkdown } from "./markdown-text.js";
 import ClickableLine from "./clickable-line.js";
 import { getMcpServerName, getToolLabel, getToolSummary, isBookkeepingTool } from "../utils/tool-labels.js";
-import { getTheme } from "../config/theme.js";
+import { getTheme, promptAccents } from "../config/theme.js";
+import { noColorRequested } from "../utils/color.js";
 import type { DiffLine } from "../utils/diff.js";
 import type { InvocationReason } from "../providers/types.js";
 import { projectRelativePath, terminalRelativePaths, toolPathValues } from "../utils/display-path.js";
@@ -148,7 +149,8 @@ const UserMessage = React.memo(function UserMessage({ message, columns, onOpenRe
   const [expanded, setExpanded] = React.useState(false);
 
   const theme = getTheme();
-  const useColor = process.env["NO_COLOR"] === undefined;
+  const useColor = !noColorRequested();
+  const accents = promptAccents(theme);
   const backgroundColor = useColor ? theme.userBg : undefined;
   const color = useColor ? theme.userFg : undefined;
   const band = { color, backgroundColor };
@@ -165,7 +167,7 @@ const UserMessage = React.memo(function UserMessage({ message, columns, onOpenRe
   // Every line is padded out to the full width below, which only paints a
   // clean band while each one fits on a single row — `wrapToWidth` (used
   // inside `wrapTextToRuns`) guarantees that.
-  const allRunLines = wrapTextToRuns(message.content, usable, onOpenRef ? targets : [], (t) => targetToRefId(t, encodeOpenRef), { color, underline: true }, { color });
+  const allRunLines = wrapTextToRuns(message.content, usable, onOpenRef ? targets : [], (t) => targetToRefId(t, encodeOpenRef), { color: useColor ? theme.linkColor : undefined, underline: true }, { color });
   const collapsible = allRunLines.length > USER_PROMPT_COLLAPSED_ROWS + 1;
   const hiddenCount = allRunLines.length - USER_PROMPT_COLLAPSED_ROWS;
   const runLines = collapsible && !expanded ? allRunLines.slice(0, USER_PROMPT_COLLAPSED_ROWS) : allRunLines;
@@ -176,7 +178,7 @@ const UserMessage = React.memo(function UserMessage({ message, columns, onOpenRe
       <Text {...band}>{emptyLine}</Text>
       {invocationText ? (
         <Text {...band}>
-          <Text bold>{"  AUTOMATION"}</Text>
+          <Text color={useColor ? accents.heading : undefined} bold>{"  AUTOMATION"}</Text>
           <Text dimColor>{`  /${message.invocationReason!.source} · ${message.invocationReason!.detail}`}</Text>
           {" ".repeat(Math.max(0, cols - visualLen(invocationText) - 2))}
         </Text>
@@ -186,7 +188,7 @@ const UserMessage = React.memo(function UserMessage({ message, columns, onOpenRe
         const lineText = runs.map((r) => r.text).join("");
         const pad = Math.max(0, cols - prefix.length - visualLen(lineText));
         const prefixRun = i === 0
-          ? { text: prefix, bold: true, ...band }
+          ? { text: prefix, bold: true, ...band, color: useColor ? accents.marker : undefined }
           : { text: prefix, dimColor: true, ...band };
         const styledRuns = runs.map((r) => ({ ...r, backgroundColor }));
         const padRun = { text: " ".repeat(pad), ...band, copyExclude: true };

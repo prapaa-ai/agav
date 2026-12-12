@@ -105,6 +105,11 @@ Because the key fields are removed from project config, a value like `openaiApiK
 For prompt colors you leave unset, Agav uses light defaults when `COLORFGBG`
 reports a white background (ANSI index 7 or 15), and dark defaults otherwise.
 `NO_COLOR` disables prompt colors even when you set those overrides.
+Set `userBg` and `userFg` together: an override of one keeps the default of the
+other, so a light `userBg` alone can leave white text on a light band when the
+terminal doesn't report its background. The prompt marker and the `AUTOMATION`
+heading stay green and yellow on a dark band and use darker shades on a light
+one; links in a prompt use `linkColor`.
 
 ### MCP server fields
 
