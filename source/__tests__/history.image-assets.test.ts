@@ -47,13 +47,20 @@ describe("history image sidecars", () => {
     expect(loaded!.messages[2]!.content[0]!.toolResultContent![0]!.imageData).toBe(PAYLOAD);
   });
 
-  it("deletes sidecars with their session unless another session still references them", async () => {
+  it("keeps shared sidecars and collects them after the last reference expires", async () => {
     const first = await saveSession(imageMessages(PAYLOAD), "model", "anthropic", "sess-a");
     const second = await saveSession(imageMessages(PAYLOAD), "model", "anthropic", "sess-b");
     expect(await deleteSession(first)).toBe(true);
-    expect(await readdir(join(root, "history", "assets"))).toHaveLength(1);
+    const assets = join(root, "history", "assets");
+    const [sidecar] = await readdir(assets);
+    expect(sidecar).toBeDefined();
+    expect(await readdir(assets)).toHaveLength(1);
+    expect(await readFile(join(assets, sidecar!), "utf8")).toBe(PAYLOAD);
+
+    const stale = new Date(Date.now() - 10 * 60 * 1000);
+    await utimes(join(assets, sidecar!), stale, stale);
     expect(await deleteSession(second)).toBe(true);
-    expect(await readdir(join(root, "history", "assets"))).toHaveLength(0);
+    expect(await readdir(assets)).toHaveLength(0);
   });
 
   it("keeps a recent orphan sidecar briefly, then collects it on a later save", async () => {
