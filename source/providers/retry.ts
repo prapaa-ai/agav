@@ -58,6 +58,7 @@ export class RetryProvider implements LLMProvider {
   readonly getThinkingPrefix?: LLMProvider["getThinkingPrefix"];
   readonly getContextWindow?: LLMProvider["getContextWindow"];
   readonly isContextWindowConfirmedMissing?: LLMProvider["isContextWindowConfirmedMissing"];
+  readonly reportsCachedInputSeparately?: LLMProvider["reportsCachedInputSeparately"];
 
   constructor(inner: LLMProvider, maxRetries = DEFAULT_MAX_RETRIES) {
     this.inner = inner;
@@ -71,6 +72,9 @@ export class RetryProvider implements LLMProvider {
     }
     if (inner.isContextWindowConfirmedMissing) {
       this.isContextWindowConfirmedMissing = inner.isContextWindowConfirmedMissing.bind(inner);
+    }
+    if (inner.reportsCachedInputSeparately) {
+      this.reportsCachedInputSeparately = inner.reportsCachedInputSeparately.bind(inner);
     }
   }
 

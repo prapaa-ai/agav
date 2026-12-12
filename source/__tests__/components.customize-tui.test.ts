@@ -220,8 +220,8 @@ describe("CustomizeTUI", () => {
     await h.key("[");   // swaps with 'Session' only, leaving Tips last
     const ids = h.changes.at(-1)!.map((item) => item.id);
     expect(ids.at(-1)).toBe("hint");
-    expect(ids.indexOf("workspace")).toBe(8);
-    expect(ids.indexOf("session")).toBe(9);
+    expect(ids.indexOf("workspace")).toBe(9);
+    expect(ids.indexOf("session")).toBe(10);
   });
 
   it("lists the permission mode segment, moves it and hides it", async () => {
@@ -230,20 +230,63 @@ describe("CustomizeTUI", () => {
       await ui.key(ENTER);
       const previewLine = () => ui.frame().split("\n").find((line) => line.includes("effort: high"))!;
       expect(previewLine()).toContain("0 tokens · auto-accept · sandbox: seatbelt · session");
-      for (let i = 0; i < 6; i++) await ui.key(DOWN);
+      for (let i = 0; i < 7; i++) await ui.key(DOWN);
       expect(ui.frame()).toContain("❯ [x] Permission mode");
       await ui.key("]");
       expect(previewLine()).toContain("0 tokens · sandbox: seatbelt · auto-accept · session");
       await ui.key(" ");
       expect(ui.frame()).toContain("❯ [ ] Permission mode");
       expect(previewLine()).not.toContain("auto-accept");
-      expect(ui.changes.at(-1)!.map((item) => item.id).slice(6, 8)).toEqual(["sandbox", "permission"]);
+      expect(ui.changes.at(-1)!.map((item) => item.id).slice(7, 9)).toEqual(["sandbox", "permission"]);
       expect(ui.changes.at(-1)!.find((item) => item.id === "permission")!.enabled).toBe(false);
     } finally { ui.unmount(); }
   });
 
+  it("lists the context window segment hidden, then shows, moves and hides it", async () => {
+    const ui = await mount(undefined, undefined, { context: "ctx 62%" });
+    try {
+      await ui.key(ENTER);
+      const previewLine = () => ui.frame().split("\n").find((line) => line.includes("effort: high"))!;
+      expect(previewLine()).not.toContain("ctx");
+      for (let i = 0; i < 4; i++) await ui.key(DOWN);
+      expect(ui.frame()).toContain("❯ [ ] Context window");
+      await ui.key(" ");
+      expect(ui.frame()).toContain("❯ [x] Context window");
+      expect(previewLine()).toContain("0 msgs · 0 tokens · ctx 62% · sandbox: seatbelt");
+      await ui.key("[");
+      expect(previewLine()).toContain("0 msgs · ctx 62% · 0 tokens · sandbox: seatbelt");
+      expect(ui.changes.at(-1)!.slice(3, 5)).toEqual([{ id: "context", enabled: true }, { id: "usage", enabled: true }]);
+      await ui.key(" ");
+      expect(previewLine()).not.toContain("ctx");
+      expect(ui.changes.at(-1)!.find((item) => item.id === "context")!.enabled).toBe(false);
+    } finally { ui.unmount(); }
+  });
+
+  it("offers the context window segment below a layout saved before it existed", async () => {
+    const saved = defaultStatusBarLayout().filter((item) => item.id !== "context");
+    // Wide enough that the preview line never wraps.
+    const ui = await mount(saved, { columns: 140, rows: 40 }, { context: "ctx 62%" });
+    try {
+      await ui.key(ENTER);
+      const previewLine = () => ui.frame().split("\n").find((line) => line.includes("effort: high"))!;
+      expect(previewLine()).toMatch(/0 tokens · sandbox: seatbelt · session: abc12345 *│$/);
+      for (let i = 0; i < saved.length; i++) await ui.key(DOWN);
+      expect(ui.frame()).toContain("❯ [ ] Context window");
+      await ui.key(" ");
+      expect(previewLine()).toMatch(/session: abc12345 · ctx 62% *│$/);
+      // Moving up skips the fixed Tips row and the workspace, which has no text here.
+      await ui.key("[");
+      await ui.key("[");
+      expect(previewLine()).toMatch(/sandbox: seatbelt · ctx 62% · session: abc12345 *│$/);
+      const ids = ui.changes.at(-1)!.map((item) => item.id);
+      expect(ids.slice(-4)).toEqual(["context", "session", "hint", "workspace"]);
+      await ui.key(ENTER);
+      expect(ui.exited.at(-1)).toEqual(ui.changes.at(-1));
+    } finally { ui.unmount(); }
+  });
+
   describe("in a short terminal", () => {
-    const LABELS = ["Model", "Reasoning effort", "Message count", "Token usage", "Turn duration", "Output speed", "Permission mode", "Sandbox", "Session", "Workspace", "Tips"];
+    const LABELS = ["Model", "Reasoning effort", "Message count", "Token usage", "Context window", "Turn duration", "Output speed", "Permission mode", "Sandbox", "Session", "Workspace", "Tips"];
     const SAVE_AND_BACK = "⏎ Save & close · Esc Back";
     const shownLabels = (frame: string) => LABELS.filter((label) => frame.includes(`] ${label}  —`));
     const frameRows = (frame: string) => frame.replace(/\n+$/, "").split("\n");
@@ -255,13 +298,13 @@ describe("CustomizeTUI", () => {
         const rows = frameRows(ui.frame());
         expect(shownLabels(ui.frame())).toEqual(LABELS);
         expect(ui.frame()).not.toMatch(/[↑↓] \d+ more/);
-        // border, title, gap, 3 preview rows, gap, 11 items, gap, 2 control rows, border
-        expect(rows).toHaveLength(22);
+        // border, title, gap, 3 preview rows, gap, 12 items, gap, 2 control rows, border
+        expect(rows).toHaveLength(23);
         expect(rows[6]).toMatch(/^│ +│$/);
         expect(rows[7]).toContain("❯ [x] Model");
-        expect(rows[17]).toContain("[x] Tips");
-        expect(rows[18]).toMatch(/^│ +│$/);
-        expect(rows[21]).toMatch(/^╰─+╯$/);
+        expect(rows[18]).toContain("[x] Tips");
+        expect(rows[19]).toMatch(/^│ +│$/);
+        expect(rows[22]).toMatch(/^╰─+╯$/);
       } finally { ui.unmount(); }
     });
 
@@ -275,7 +318,7 @@ describe("CustomizeTUI", () => {
         expect(ui.frame()).toContain(SAVE_AND_BACK);
         expect(ui.frame()).toContain("Press ? for help");
         expect(shownLabels(ui.frame())).toEqual(LABELS.slice(0, 4));
-        expect(ui.frame()).toContain("↓ 7 more");
+        expect(ui.frame()).toContain("↓ 8 more");
         expect(ui.frame()).not.toMatch(/↑ \d+ more/);
       } finally { ui.unmount(); }
     });
@@ -284,16 +327,16 @@ describe("CustomizeTUI", () => {
       const ui = await mount(undefined, { columns: 100, rows: 16 });
       try {
         await ui.key(ENTER);
-        for (let i = 0; i < 5; i++) await ui.key(DOWN);
+        for (let i = 0; i < 6; i++) await ui.key(DOWN);
         expect(ui.frame()).toContain("❯ [ ] Output speed");
-        expect(shownLabels(ui.frame())).toEqual(LABELS.slice(2, 6));
-        expect(ui.frame()).toContain("↑ 2 more");
+        expect(shownLabels(ui.frame())).toEqual(LABELS.slice(3, 7));
+        expect(ui.frame()).toContain("↑ 3 more");
         expect(ui.frame()).toContain("↓ 5 more");
 
         for (let i = 0; i < 5; i++) await ui.key(DOWN);
         expect(ui.frame()).toContain("❯ [x] Tips");
-        expect(shownLabels(ui.frame())).toEqual(LABELS.slice(7));
-        expect(ui.frame()).toContain("↑ 7 more");
+        expect(shownLabels(ui.frame())).toEqual(LABELS.slice(8));
+        expect(ui.frame()).toContain("↑ 8 more");
         expect(ui.frame()).not.toMatch(/↓ \d+ more/);
         expect(ui.frame()).toContain(SAVE_AND_BACK);
 
@@ -314,7 +357,7 @@ describe("CustomizeTUI", () => {
       const ui = await mount(undefined, { columns: 100, rows: 16 });
       try {
         await ui.key(ENTER);
-        for (let i = 0; i < 10; i++) await ui.key(DOWN);
+        for (let i = 0; i < 11; i++) await ui.key(DOWN);
         await ui.mouse("Session");
         expect(ui.frame()).toContain("❯ [x] Session");
         await ui.mouse("Session", 64); // wheel up to Sandbox
@@ -345,7 +388,7 @@ describe("CustomizeTUI", () => {
       const ui = await mount(undefined, { columns: 60, rows: 18 });
       try {
         await ui.key(ENTER);
-        for (let i = 0; i < 5; i++) await ui.key(DOWN);
+        for (let i = 0; i < 6; i++) await ui.key(DOWN);
         const rows = frameRows(ui.frame());
         expect(rows.length).toBeLessThanOrEqual(17);
         expect(rows.at(-1)).toMatch(/^╰─+╯$/);
@@ -360,7 +403,7 @@ describe("CustomizeTUI", () => {
       const ui = await mount();
       try {
         await ui.key(ENTER);
-        for (let i = 0; i < 10; i++) await ui.key(DOWN);
+        for (let i = 0; i < 11; i++) await ui.key(DOWN);
         await ui.resize(14);
         expect(frameRows(ui.frame()).length).toBeLessThanOrEqual(13);
         expect(ui.frame()).toContain("❯ [x] Tips");
@@ -375,7 +418,7 @@ describe("CustomizeTUI", () => {
         await ui.resize(40, 100);
         expect(shownLabels(ui.frame())).toEqual(LABELS);
         expect(ui.frame()).not.toMatch(/[↑↓] \d+ more/);
-        expect(frameRows(ui.frame())).toHaveLength(22);
+        expect(frameRows(ui.frame())).toHaveLength(23);
       } finally { ui.unmount(); }
     });
   });

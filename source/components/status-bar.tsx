@@ -39,6 +39,8 @@ interface Props {
   sandboxBackend?: string;
   /** Effective session permission mode, after org-floor clamping. */
   permissionMode?: PermissionMode;
+  /** Context window fill as a whole percentage; omitted when unknown. */
+  contextPercent?: number;
   /** Pre-formatted workspace segment, e.g. "agav (feat/footer)". */
   workspace?: string;
   branchName?: string;
@@ -94,6 +96,11 @@ export function formatPermissionSegment(mode?: PermissionMode): string {
   return mode && mode !== "ask" ? mode : "";
 }
 
+/** Empty while the fill is unknown. */
+export function formatContextSegment(percent?: number): string {
+  return percent === undefined ? "" : `ctx ${percent}%`;
+}
+
 /**
  * Join the enabled segments in the layout's order with the footer's separator,
  * skipping any segment that has no text for the current session (e.g. no
@@ -138,6 +145,7 @@ export default function StatusBar({
   workflowStatus,
   sandboxBackend,
   permissionMode,
+  contextPercent,
   workspace,
   branchName,
   turnStartTime,
@@ -237,6 +245,7 @@ export default function StatusBar({
     effort: `effort: ${effort}`,
     messages: `${messageCount} msgs`,
     usage: parts.join(" "),
+    context: formatContextSegment(contextPercent),
     duration: durationText,
     speed: formatOutputSpeed(outputSpeed),
     permission: formatPermissionSegment(permissionMode),
@@ -244,13 +253,18 @@ export default function StatusBar({
     session: branchName ? `session: ${branchName}` : "",
   }, layout);
 
+  const contextColor = contextPercent === undefined ? undefined
+    : contextPercent > 90 ? "red" : contextPercent > 75 ? "yellow" : undefined;
+  const segmentColor = (id: StatusBarItemId) =>
+    id === "permission" && permissionMode === "auto-accept" ? "yellow" : id === "context" ? contextColor : undefined;
+
   return (
     <Box flexDirection="column" marginTop={1}>
       <Text dimColor>
         {statusPieces.map(({ id, text }, index) => (
           <React.Fragment key={id}>
             {index > 0 ? " · " : ""}
-            {id === "permission" && permissionMode === "auto-accept" ? <Text color="yellow">{text}</Text> : text}
+            {segmentColor(id) ? <Text color={segmentColor(id)}>{text}</Text> : text}
           </React.Fragment>
         ))}
       </Text>

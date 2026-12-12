@@ -63,6 +63,7 @@ export class ConversationState {
   private markContextRewrite(): void {
     this.diverged = true;
     if (!this.transcript) this.complete = false;
+    this.reportedInputTokens = undefined;
   }
 
   getTranscriptState(): TranscriptState {
@@ -117,6 +118,7 @@ export class ConversationState {
   private _compacted = false;
   private _lastCompactionSummary = "";
   private _cachedTokenCount: number | undefined;
+  private reportedInputTokens?: number;
   /**
    * User-supplied context windows for models no catalog can report — OpenRouter
    * stealth models are the motivating case, deliberately excluded from the
@@ -156,6 +158,15 @@ export class ConversationState {
 
   getContextWindow(): number | undefined {
     return this.contextWindow;
+  }
+
+  /** Input size the provider reported for the latest request; dropped when the messages are rewritten. */
+  setReportedInputTokens(tokens: number | undefined): void {
+    this.reportedInputTokens = tokens !== undefined && tokens > 0 ? tokens : undefined;
+  }
+
+  getReportedInputTokens(): number | undefined {
+    return this.reportedInputTokens;
   }
 
   /** A previously recorded manual context window for `model`, if the user supplied one. */
@@ -302,6 +313,7 @@ export class ConversationState {
     this._lastCompactionSummary = "";
     this.complete = true;
     this.diverged = false;
+    this.reportedInputTokens = undefined;
     this.invalidateTokenCache();
   }
 
@@ -354,6 +366,7 @@ export class ConversationState {
         for (const message of recorded ? messages : this.messages) this.recordMessage(message);
       }
     } else if (this.diverged) this.complete = false;
+    this.reportedInputTokens = undefined;
     this.invalidateTokenCache();
   }
 
