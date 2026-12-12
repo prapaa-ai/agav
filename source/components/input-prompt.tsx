@@ -33,6 +33,8 @@ interface Props {
   canExpandPaste?: boolean;
   onRemoveAttachment?: (id?: number) => void;
   onClearAttachments?: () => void;
+  /** Resyncs pending attachments from the tile IDs present after undo/redo. */
+  onSyncAttachments?: (ids: number[]) => void;
   /** Replace externally owned text without reporting it as a user edit. */
   onRegisterReplace?: (replace: (text: string, preserveCursor?: boolean) => void) => void;
   /** Keep the composer visible while another controller owns keyboard input. */
@@ -317,7 +319,7 @@ interface EditSnapshot {
 const MAX_UNDO_HISTORY = 200;
 
 /** Renders the interactive prompt with history, completion, and paste handling. */
-export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPaste, canExpandPaste = false, onRemoveAttachment, onClearAttachments, onRegisterInsert, onRegisterReplace, onRegisterRead, onRegisterExpand, onOpenAttachment, onNotice, disabled, readOnly = false, ownsVoiceControls, suppressHistory = false, commands = [], keybindings, enhancedKeyboard = false, resumeUserMessages, agentLock, agentNames = [] }: Props) {
+export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPaste, canExpandPaste = false, onRemoveAttachment, onClearAttachments, onSyncAttachments, onRegisterInsert, onRegisterReplace, onRegisterRead, onRegisterExpand, onOpenAttachment, onNotice, disabled, readOnly = false, ownsVoiceControls, suppressHistory = false, commands = [], keybindings, enhancedKeyboard = false, resumeUserMessages, agentLock, agentNames = [] }: Props) {
   const { isRawModeSupported } = useStdin();
   const { stdout } = useStdout();
   const { suspendTerminal } = useApp();
@@ -484,6 +486,7 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
     draftRef.current = null;
     clearSelection();
     setSelectedSuggestion(0);
+    onSyncAttachments?.([...snapshot.value.matchAll(attachmentTileScanner())].map((tile) => Number(tile[1])));
     emitValue(snapshot.value);
     bumpCursor((n) => n + 1);
   };

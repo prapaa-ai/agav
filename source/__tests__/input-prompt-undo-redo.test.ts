@@ -19,10 +19,14 @@ vi.mock("../config/prompt-history.js", () => ({
 beforeAll(() => setKeyLabelStyle({ platform: "mac", glyphs: true }));
 afterAll(() => setKeyLabelStyle());
 
-const UNDO = "\x1b[95;5u"; // ctrl+_
-const REDO = "\x1b[95;6u"; // ctrl+shift+_
+const UNDO = "\x1b[45;6u"; // Kitty protocol ctrl+shift+- (ctrl+_)
+const LEGACY_UNDO = "\x1f"; // legacy terminal ctrl+_
+const CTRL_MINUS = "\x1b[45;5u"; // Kitty protocol ctrl+-
+const REDO = "\x1b[121;5u"; // Kitty protocol ctrl+y
+const LEGACY_REDO = "\x19"; // legacy terminal ctrl+y
 const CTRL_U = "\x15";
 const CTRL_W = "\x17";
+const BACKSPACE = "\x7f";
 const LEFT = "\x1b[D";
 const UP = "\x1b[A";
 const TAB = "\t";
@@ -32,6 +36,9 @@ interface MountOptions {
   keybindings?: Keybindings;
   commands?: CommandInfo[];
   resumeUserMessages?: string[];
+  onRemoveAttachment?: (id?: number) => void;
+  onClearAttachments?: () => void;
+  onSyncAttachments?: (ids: number[]) => void;
 }
 
 async function settle(instance: { waitUntilRenderFlush: () => Promise<void> }) {
@@ -78,6 +85,9 @@ async function mount(options: MountOptions = {}) {
       onRegisterInsert: (fn: (label: string) => void) => {
         insertFn = fn;
       },
+      onRemoveAttachment: options.onRemoveAttachment,
+      onClearAttachments: options.onClearAttachments,
+      onSyncAttachments: options.onSyncAttachments,
       commands: options.commands,
       resumeUserMessages: options.resumeUserMessages,
       keybindings: options.keybindings ?? DEFAULT_KEYBINDINGS,
@@ -119,14 +129,37 @@ async function mount(options: MountOptions = {}) {
 describe("InputPrompt undo and redo", () => {
   it("registers undo and redo defaults in keybindings, PROMPT_ACTIONS, and keybindings overview", () => {
     const bindings = DEFAULT_KEYBINDINGS as Record<string, string[]>;
-    expect(bindings.undo).toEqual(["ctrl+_"]);
-    expect(bindings.redo).toEqual(["ctrl+shift+_"]);
+    expect(bindings.undo).toEqual(["ctrl+_", "ctrl+shift+-"]);
+    expect(bindings.redo).toEqual(["ctrl+shift+_", "ctrl+y"]);
     expect(PROMPT_ACTIONS).toContain("undo");
     expect(PROMPT_ACTIONS).toContain("redo");
 
     const overview = formatKeybindings(DEFAULT_KEYBINDINGS).split("\n");
-    expect(overview).toContain("undo: ⌃_");
-    expect(overview).toContain("redo: ⌃⇧_");
+    expect(overview).toContain("undo: ⌃_, ⌃⇧-");
+    expect(overview).toContain("redo: ⌃⇧_, ⌃Y");
+  });
+
+  it("handles real legacy and Kitty terminal sequences for undo and redo", async () => {
+    const { state, instance, type, press } = await mount();
+    try {
+      await type("hello");
+      await press(CTRL_MINUS);
+      expect(state.text).toBe("hello");
+
+      await press(LEGACY_UNDO);
+      expect(state.text).toBe("");
+
+      await press(LEGACY_REDO);
+      expect(state.text).toBe("hello");
+
+      await press(UNDO);
+      expect(state.text).toBe("");
+
+      await press(REDO);
+      expect(state.text).toBe("hello");
+    } finally {
+      instance.unmount();
+    }
   });
 
   it("groups consecutive typing into a single undo step and supports redo", async () => {
@@ -291,7 +324,7 @@ describe("InputPrompt undo and redo", () => {
     const customBindings = {
       ...DEFAULT_KEYBINDINGS,
       undo: ["ctrl+o"],
-      redo: ["ctrl+y"],
+      redo: ["ctrl+e"],
     } as Keybindings;
 
     const { state, instance, type, press } = await mount({
@@ -304,12 +337,74 @@ describe("InputPrompt undo and redo", () => {
 
       await press(UNDO);
       expect(state.text).toBe("");
+      await press(LEGACY_UNDO);
+      expect(state.text).toBe("");
 
       await press("\x0f");
       expect(state.text).toBe("abc");
 
-      await press("\x19");
+      await press(REDO);
+      expect(state.text).toBe("abc");
+
+      await press("\x05");
       expect(state.text).toBe("");
+    } finally {
+      instance.unmount();
+    }
+  });
+
+  it("resyncs pending attachments across undo and redo of paste tiles", async () => {
+    let pendingIds: number[] = [];
+    const syncCalls: number[][] = [];
+    const { state, instance, press, paste } = await mount({
+      onRemoveAttachment: (id?: number) => {
+        pendingIds = id !== undefined ? pendingIds.filter((item) => item !== id) : pendingIds.slice(0, -1);
+      },
+      onClearAttachments: () => {
+        pendingIds = [];
+      },
+      onSyncAttachments: (ids: number[]) => {
+        syncCalls.push(ids);
+        pendingIds = ids;
+      },
+    });
+    const pasteTile = async (id: number) => {
+      pendingIds = [...pendingIds, id];
+      await paste(`<<Pasted #${id} · 3k chars, 201 lines>>`);
+    };
+
+    try {
+      // 1. Paste a block, then undo -> tile and attachment are both removed; redo restores both.
+      await pasteTile(1);
+      expect(state.text).toBe("<<Pasted #1 · 3k chars, 201 lines>> ");
+      expect(pendingIds).toEqual([1]);
+
+      await press(UNDO);
+      expect(state.text).toBe("");
+      expect(pendingIds).toEqual([]);
+
+      await press(REDO);
+      expect(state.text).toBe("<<Pasted #1 · 3k chars, 201 lines>> ");
+      expect(pendingIds).toEqual([1]);
+
+      // 2. Paste, clear with Ctrl+U, then undo -> restores tile and attachment.
+      await press(CTRL_U);
+      expect(state.text).toBe("");
+      expect(pendingIds).toEqual([]);
+
+      await press(UNDO);
+      expect(state.text).toBe("<<Pasted #1 · 3k chars, 201 lines>> ");
+      expect(pendingIds).toEqual([1]);
+
+      // 3. Backspace over the tile, then undo -> restores tile and attachment.
+      await press(BACKSPACE);
+      expect(state.text).toBe("");
+      expect(pendingIds).toEqual([]);
+
+      await press(UNDO);
+      expect(state.text).toBe("<<Pasted #1 · 3k chars, 201 lines>> ");
+      expect(pendingIds).toEqual([1]);
+      expect(syncCalls).toEqual([[], [1], [1], [1]]);
     } finally {
       instance.unmount();
     }

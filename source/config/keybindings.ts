@@ -107,8 +107,8 @@ export const DEFAULT_KEYBINDINGS: Keybindings = {
   interrupt: ["ctrl+c"],
   clearInput: ["ctrl+u"],
   deleteWordBackward: ["ctrl+w"],
-  undo: ["ctrl+_"],
-  redo: ["ctrl+shift+_"],
+  undo: ["ctrl+_", "ctrl+shift+-"],
+  redo: ["ctrl+shift+_", "ctrl+y"],
   editLastPrompt:  ["ctrl+p"],
   // Readline's edit-and-execute chord, minus the execute: the draft comes back
   // to the composer for review instead of being sent.
@@ -366,7 +366,7 @@ export function setKeyHintCapabilities({ enhancedKeyboard }: { enhancedKeyboard:
  * Pressing Cmd+Q for Agav's Ctrl+Q would quit the terminal, so these are never
  * offered as Cmd.
  */
-const MAC_RESERVED_CMD_KEYS = new Set(["q", "w", "c", "v", "x", "z", "a", "h", "m", "tab", "space"]);
+const MAC_RESERVED_CMD_KEYS = new Set(["q", "w", "c", "v", "x", "z", "a", "h", "m", "tab", "space", "-", "_"]);
 
 /**
  * Format one configured stroke. A bare letter binding is still a key name here
