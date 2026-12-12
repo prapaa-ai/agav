@@ -40,7 +40,7 @@ describe("stale image previews", () => {
     } as unknown as LLMProvider;
     const conversation = new ConversationState(true);
     conversation.setModel("test");
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 7; i++) {
       conversation.addUserMessage(`look at screenshot ${i}`);
       conversation.addAssistantMessage([{ type: "tool_use", toolCallId: `shot-${i}`, toolName: "read_file", toolInput: {} }]);
       conversation.addToolResults([imageResult(i, i !== 0)]);
@@ -76,6 +76,24 @@ describe("stale image previews", () => {
 
     const recorded = conversation.getTranscript().flatMap(message => message.content.filter(block =>
       block.type === "tool_result" && block.toolCallId?.startsWith("shot-")));
-    expect(recorded.reduce((count, result) => count + (result.toolResultContent ?? []).filter(block => block.type === "image").length, 0)).toBe(5);
+    expect(recorded.reduce((count, result) => count + (result.toolResultContent ?? []).filter(block => block.type === "image").length, 0)).toBe(7);
+  });
+
+  it("rewrites history once per batch of extra images, not on every new image", async () => {
+    const conversation = new ConversationState(true);
+    conversation.setModel("test");
+    const retainedImageResults = () => conversation.getMessages().flatMap(message => message.content.filter(block =>
+      block.type === "tool_result" && block.toolResultContent?.some(b => b.type === "image"))).length;
+    const retained: number[] = [];
+    for (let i = 0; i < 11; i++) {
+      conversation.addUserMessage(`look at screenshot ${i}`);
+      conversation.addAssistantMessage([{ type: "tool_use", toolCallId: `shot-${i}`, toolName: "read_file", toolInput: {} }]);
+      conversation.addToolResults([imageResult(i)]);
+      conversation.addAssistantMessage([{ type: "text", text: `inspected screenshot ${i}` }]);
+      await conversation.compactIfNeeded();
+      retained.push(retainedImageResults());
+    }
+    // Retains up to KEEP + SLACK (6) image results; cuts back to KEEP (3) only when the 7th arrives.
+    expect(retained).toEqual([1, 2, 3, 4, 5, 6, 3, 4, 5, 6, 3]);
   });
 });

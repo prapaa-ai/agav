@@ -10,6 +10,9 @@ import {
 } from "../utils/tokens.js";
 
 const KEEP_RECENT_TOOL_IMAGE_RESULTS = 3;
+// Stale images are only cut back once this many extra image results accumulate, so a
+// rewrite (and the prompt-cache invalidation it causes) happens once per batch, not per image.
+const STALE_TOOL_IMAGE_SLACK = 3;
 
 /** Only the prefix that can no longer be reconstructed from retained messages.
  * The common suffix (usually all messages) is stored just once, in `messages`. */
@@ -466,6 +469,17 @@ export class ConversationState {
     this.thinkingPrefix = prefix;
   }
 
+  private countToolImageResults(): number {
+    let count = 0;
+    for (const msg of this.messages) {
+      if (msg.role !== "user") continue;
+      for (const block of msg.content) {
+        if (block.type === "tool_result" && block.toolResultContent?.some(b => b.type === "image")) count++;
+      }
+    }
+    return count;
+  }
+
   /**
    * Replace image previews in all but the most recent image-containing tool results with a text
    * note (path and dimensions) so they stop being resent on every request.
@@ -499,6 +513,9 @@ export class ConversationState {
   }
 
   private trimStaleToolImages(): boolean {
+    // Hysteresis: while the count is within the slack, leave history untouched so the
+    // prompt prefix stays stable. Once exceeded, cut back to the newest KEEP in one step.
+    if (this.countToolImageResults() <= KEEP_RECENT_TOOL_IMAGE_RESULTS + STALE_TOOL_IMAGE_SLACK) return false;
     const changed = this.dropStaleImages(KEEP_RECENT_TOOL_IMAGE_RESULTS);
     if (!changed) return false;
     this.markContextRewrite();
