@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { stripVTControlCharacters } from "node:util";
 import sliceAnsi from "slice-ansi";
 import { visualLen } from "../utils/wrap-text.js";
@@ -34,7 +35,12 @@ export interface FetchedModel {
   sizeBytes?: number;
 }
 
-async function fetchAnthropicModels(apiKey: string): Promise<FetchedModel[]> {
+/** Set by a listing that stopped before its last page, so the partial result is not reused. */
+interface ListingState {
+  incomplete?: boolean;
+}
+
+async function fetchAnthropicModels(apiKey: string, state: ListingState): Promise<FetchedModel[]> {
   const models = new Map<string, FetchedModel>();
   try {
     // One deadline for the whole listing, not one per page.
@@ -49,7 +55,10 @@ async function fetchAnthropicModels(apiKey: string): Promise<FetchedModel[]> {
         },
         signal,
       });
-      if (!res.ok) break;
+      if (!res.ok) {
+        state.incomplete = true;
+        break;
+      }
       const data = (await res.json()) as {
         data?: { id: string; max_input_tokens?: number }[];
         has_more?: boolean;
@@ -65,6 +74,7 @@ async function fetchAnthropicModels(apiKey: string): Promise<FetchedModel[]> {
     }
   } catch {
     // Keep whatever earlier pages returned.
+    state.incomplete = true;
   }
   return [...models.values()].sort((a, b) => a.id.localeCompare(b.id));
 }
@@ -194,7 +204,7 @@ async function fetchOllamaModels(baseUrl: string): Promise<FetchedModel[]> {
   }
 }
 
-async function fetchGeminiModels(apiKey: string): Promise<FetchedModel[]> {
+async function fetchGeminiModels(apiKey: string, state: ListingState): Promise<FetchedModel[]> {
   const models = new Map<string, FetchedModel>();
   try {
     // One deadline for the whole listing, not one per page.
@@ -206,7 +216,10 @@ async function fetchGeminiModels(apiKey: string): Promise<FetchedModel[]> {
       url.searchParams.set("key", apiKey);
       if (pageToken) url.searchParams.set("pageToken", pageToken);
       const res = await fetch(url.toString(), { signal });
-      if (!res.ok) break;
+      if (!res.ok) {
+        state.incomplete = true;
+        break;
+      }
       const data = (await res.json()) as {
         models?: { name: string; supportedGenerationMethods?: string[]; inputTokenLimit?: number }[];
         nextPageToken?: string;
@@ -223,6 +236,7 @@ async function fetchGeminiModels(apiKey: string): Promise<FetchedModel[]> {
     }
   } catch {
     // Keep whatever earlier pages returned.
+    state.incomplete = true;
   }
   return [...models.values()].sort((a, b) => a.id.localeCompare(b.id));
 }
@@ -248,6 +262,17 @@ interface FetchAllResult {
   models: FetchedModel[];
   /** Actionable problems to append to whatever the command reports back. */
   warnings: string[];
+  /** True when at least one provider's catalog was reused instead of fetched. */
+  cached?: boolean;
+}
+
+const CATALOG_TTL_MS = 10 * 60 * 1000;
+
+/** One catalog per provider. `key` digests the settings it was fetched with, so new credentials never match. */
+const catalogCache = new Map<string, { key: string; fetchedAt: number; models: FetchedModel[] }>();
+
+export function clearModelCatalogCache(): void {
+  catalogCache.clear();
 }
 
 /** Match a requested model against catalog identifiers, including Vertex's prefix. */
@@ -259,31 +284,61 @@ export function findMatchingModels(models: FetchedModel[], model: string): Fetch
     || (candidate.provider === "openrouter" && candidate.id.endsWith(`/${model}`)));
 }
 
-/** Query every configured provider at once, in the order they appear in the picker. */
-export async function fetchAvailableModels(config: AgavConfig): Promise<FetchAllResult> {
+/**
+ * Query every configured provider at once, in the order they appear in the picker.
+ * A catalog fetched in the last ten minutes with the same settings is reused unless `refresh` is set.
+ */
+export async function fetchAvailableModels(
+  config: AgavConfig,
+  { refresh = false }: { refresh?: boolean } = {},
+): Promise<FetchAllResult> {
   const warnings: string[] = [];
   const fetches: Promise<FetchedModel[]>[] = [];
+  let cached = false;
 
-  if (config.anthropicApiKey) fetches.push(fetchAnthropicModels(config.anthropicApiKey));
+  // `settings`: everything the provider's listing depends on.
+  const list = (provider: string, settings: unknown[], fetchModels: (state: ListingState) => Promise<FetchedModel[]>) => {
+    const key = createHash("sha256").update(JSON.stringify(settings)).digest("hex");
+    const hit = catalogCache.get(provider);
+    if (!refresh && hit?.key === key && Date.now() - hit.fetchedAt < CATALOG_TTL_MS) {
+      cached = true;
+      fetches.push(Promise.resolve(hit.models));
+      return;
+    }
+    const state: ListingState = {};
+    fetches.push(fetchModels(state).then((models) => {
+      // A provider that failed or returned nothing is asked again next time.
+      if (models.length > 0 && !state.incomplete) catalogCache.set(provider, { key, fetchedAt: Date.now(), models });
+      else catalogCache.delete(provider);
+      return models;
+    }));
+  };
+
+  const {
+    anthropicApiKey, openaiApiKey, openaiBaseURL, openaiHeaders, openrouterApiKey, nvidiaApiKey,
+    deepseekApiKey, geminiApiKey, vertexAICredentialsPath, vertexAILocation,
+  } = config;
+  if (anthropicApiKey) list("anthropic", [anthropicApiKey], (state) => fetchAnthropicModels(anthropicApiKey, state));
   // OpenAI discovery runs when a personal key exists OR the org provides gateway
   // auth; the latter queries the configured gateway with its injected headers.
-  if (config.openaiApiKey || config.openaiGatewayAuth) {
-    fetches.push(fetchOpenAIModels(config.openaiApiKey, config.openaiBaseURL, config.openaiHeaders));
+  if (openaiApiKey || config.openaiGatewayAuth) {
+    list("openai", [openaiApiKey, openaiBaseURL, openaiHeaders], () => fetchOpenAIModels(openaiApiKey, openaiBaseURL, openaiHeaders));
   }
-  if (config.openrouterApiKey) fetches.push(fetchOpenRouterModels(config.openrouterApiKey));
-  if (config.nvidiaApiKey) fetches.push(fetchNvidiaModels(config.nvidiaApiKey));
-  if (config.deepseekApiKey) fetches.push(fetchDeepSeekModels(config.deepseekApiKey));
-  if (config.geminiApiKey) fetches.push(fetchGeminiModels(config.geminiApiKey));
-  if (config.vertexAICredentialsPath) {
-    fetches.push(fetchVertexModels(config.vertexAICredentialsPath, config.vertexAILocation, warnings));
+  if (openrouterApiKey) list("openrouter", [openrouterApiKey], () => fetchOpenRouterModels(openrouterApiKey));
+  if (nvidiaApiKey) list("nvidia", [nvidiaApiKey], () => fetchNvidiaModels(nvidiaApiKey));
+  if (deepseekApiKey) list("deepseek", [deepseekApiKey], () => fetchDeepSeekModels(deepseekApiKey));
+  if (geminiApiKey) list("gemini", [geminiApiKey], (state) => fetchGeminiModels(geminiApiKey, state));
+  if (vertexAICredentialsPath) {
+    list("vertex-ai", [vertexAICredentialsPath, vertexAILocation],
+      () => fetchVertexModels(vertexAICredentialsPath, vertexAILocation, warnings));
   }
 
   const ollamaBase = config.ollamaEndpoint ??
     `http://${config.ollamaHost ?? "localhost"}:${config.ollamaPort ?? 11434}`;
-  fetches.push(fetchOllamaModels(ollamaBase));
+  list("ollama", [ollamaBase], () => fetchOllamaModels(ollamaBase));
 
   const results = await Promise.all(fetches);
-  return { models: results.flat(), warnings };
+  return { models: results.flat(), warnings, cached };
 }
 
 /** Render warnings as a trailing block, or nothing at all when there are none. */
@@ -329,6 +384,8 @@ function pickModel(
   initial: { id: string; provider: string } = { id: currentModel, provider: currentProvider },
   // Catalog rows to list first, most recent first.
   recent: FetchedModel[] = [],
+  // Refetches the catalog for Ctrl+R; without it the key does nothing.
+  refresh?: () => Promise<{ models: FetchedModel[]; recent: FetchedModel[] }>,
 ): Promise<FetchedModel | null> {
   const stdin = process.stdin;
   const wasRaw = stdin.isRaw;
@@ -339,8 +396,8 @@ function pickModel(
   // provider and model together; without that exact pair, start on the first row.
   const isActive = (m: FetchedModel) => m.id === currentModel && m.provider === currentProvider;
   // Unfiltered order: the recent group, then every other model once.
-  const ordered = [...recent, ...models.filter((m) => !recent.includes(m))];
-  const groupLabels = recent.length === 0 ? 0 : recent.length < ordered.length ? 2 : 1;
+  let ordered = [...recent, ...models.filter((m) => !recent.includes(m))];
+  let groupLabels = recent.length === 0 ? 0 : recent.length < ordered.length ? 2 : 1;
   let selected = Math.max(0, ordered.findIndex((m) => m.id === initial.id && m.provider === initial.provider));
   let filter = "";
   let visibleLines: string[] = [];
@@ -352,7 +409,8 @@ function pickModel(
   let pressedModel: FetchedModel | undefined;
   let anchor: { x: number; y: number } | undefined;
   let selection: SelectionRange | undefined;
-  let copyNotice: ClipboardResult | "No model to copy" | undefined;
+  let copyNotice: ClipboardResult | "No model to copy" | "No providers reachable" | undefined;
+  let refreshing = false;
 
   function getFiltered(): FetchedModel[] {
     if (!filter) return ordered;
@@ -381,12 +439,13 @@ function pickModel(
     const selectedRow = Math.max(0, rows.indexOf(selected));
 
     const pageSize = Math.min(models.length + groupLabels, Math.max(1, (process.stdout.rows || 23) - 8));
-    const notice = copyNotice === "Copied to clipboard" ? "\x1b[32m  ✓ Copied to clipboard\x1b[0m"
+    const notice = refreshing ? "\x1b[2m  Refreshing models...\x1b[0m"
+      : copyNotice === "Copied to clipboard" ? "\x1b[32m  ✓ Copied to clipboard\x1b[0m"
       : copyNotice === "Copy sent to terminal" ? "\x1b[36m  Copy sent to terminal\x1b[0m"
       : copyNotice ? `\x1b[33m  ${copyNotice}\x1b[0m` : "";
     const lines = [
       `\x1b[1;36m  ${title}\x1b[0m\x1b[2m  (${filtered.length} of ${models.length})\x1b[0m${notice}`,
-      `\x1b[2m  ${joinHints([formatKeyChoices(["up", "down", "scroll"]), keyHint(["enter", "click"], "select"), keyHint("ctrl+y", "copy"), "Drag to copy", "Type filter", keyHint("escape", "cancel")])}\x1b[0m`,
+      `\x1b[2m  ${joinHints([formatKeyChoices(["up", "down", "scroll"]), keyHint(["enter", "click"], "select"), keyHint("ctrl+y", "copy"), "Drag to copy", ...(refresh ? [keyHint("ctrl+r", "refresh")] : []), "Type filter", keyHint("escape", "cancel")])}\x1b[0m`,
       filter ? `\x1b[33m  Filter: ${filter}\x1b[0m` : "",
     ];
 
@@ -472,6 +531,30 @@ function pickModel(
       const request = ++copyRequest;
       writeClipboard(process.stdout, text, result => {
         if (!closed && request === copyRequest) showCopyNotice(result);
+      });
+    }
+
+    function refreshCatalog() {
+      if (!refresh || refreshing) return;
+      refreshing = true;
+      render(true);
+      refresh().catch(() => ({ models: [], recent: [] })).then((next) => {
+        if (closed) return;
+        refreshing = false;
+        if (next.models.length === 0) {
+          showCopyNotice("No providers reachable");
+          return;
+        }
+        const highlighted = getFiltered()[selected];
+        models = next.models;
+        recent = next.recent;
+        ordered = [...recent, ...models.filter((m) => !recent.includes(m))];
+        groupLabels = recent.length === 0 ? 0 : recent.length < ordered.length ? 2 : 1;
+        selected = Math.max(0, getFiltered().findIndex((m) => m.id === highlighted?.id && m.provider === highlighted.provider));
+        pressedModel = undefined;
+        anchor = undefined;
+        selection = undefined;
+        render(true);
       });
     }
 
@@ -607,6 +690,11 @@ function pickModel(
         return;
       }
 
+      if (key === "\x12") {
+        refreshCatalog();
+        return;
+      }
+
       anchor = undefined;
       selection = undefined;
       if (key === "\x1b[A") {
@@ -647,13 +735,18 @@ export const modelCommand: SlashCommand = {
   name: "model",
   description: "View all available models or change current model",
   argumentHint: "[name]",
-  usage: `Usage: /model [name]\n\n  /model                Open interactive model picker\n  /model gpt-5.4-mini   Switch to a specific model\n  /model gemini-3.5-pro  Auto-switches provider if needed\n\nIn the picker, press ${formatKeys("ctrl+y")} to copy the highlighted model ID, or drag across text and release to copy the selection. Click a model or press ${formatKeys("enter")} to select it.`,
+  usage: `Usage: /model [name]\n\n  /model                Open interactive model picker\n  /model gpt-5.4-mini   Switch to a specific model\n  /model gemini-3.5-pro  Auto-switches provider if needed\n\nIn the picker, press ${formatKeys("ctrl+y")} to copy the highlighted model ID, or drag across text and release to copy the selection. Model lists are reused for 10 minutes; press ${formatKeys("ctrl+r")} to refetch them. Click a model or press ${formatKeys("enter")} to select it.`,
   async execute(args: string, context: CommandContext): Promise<CommandResult> {
     const model = args.trim();
 
     if (model) {
       context.showStatus(`Validating model: ${model}...`);
-      const { models: allModels, warnings } = await fetchAvailableModels(context.config);
+      let fetched = await fetchAvailableModels(context.config);
+      // A reused catalog cannot rule a model out: it may have been added since.
+      if (fetched.cached && findMatchingModels(fetched.models, model).length === 0) {
+        fetched = await fetchAvailableModels(context.config, { refresh: true });
+      }
+      const { models: allModels, warnings } = fetched;
       const matches = findMatchingModels(allModels, model);
       let match: FetchedModel | undefined = matches[0];
       let selectedFromAmbiguousMatches = false;
@@ -714,7 +807,8 @@ export const modelCommand: SlashCommand = {
     const currentModel = context.config.model;
     const currentProvider = context.config.provider;
 
-    const { models: allModels, warnings } = await fetchAvailableModels(context.config);
+    const { models: allModels, warnings: fetchWarnings } = await fetchAvailableModels(context.config);
+    let warnings = fetchWarnings;
 
     if (allModels.length === 0) {
       return {
@@ -724,9 +818,10 @@ export const modelCommand: SlashCommand = {
     }
 
     // Remembered models the catalog no longer offers are left out.
-    const recent = [...new Set((await loadRecentModels())
-      .map((r) => allModels.find((m) => m.id === r.id && m.provider === r.provider))
+    const recentIn = async (catalog: FetchedModel[]) => [...new Set((await loadRecentModels())
+      .map((r) => catalog.find((m) => m.id === r.id && m.provider === r.provider))
       .filter((m) => m !== undefined))];
+    const recent = await recentIn(allModels);
 
     context.setPickerActive(true);
     // Take the terminal before pickModel() writes its first line: it draws to
@@ -734,7 +829,11 @@ export const modelCommand: SlashCommand = {
     const resumeTerminal = context.suspendTerminal();
     let picked: FetchedModel | null;
     try {
-      picked = await pickModel(allModels, currentModel, currentProvider, undefined, undefined, recent);
+      picked = await pickModel(allModels, currentModel, currentProvider, undefined, undefined, recent, async () => {
+        const fresh = await fetchAvailableModels(context.config, { refresh: true });
+        if (fresh.models.length > 0) warnings = fresh.warnings;
+        return { models: fresh.models, recent: await recentIn(fresh.models) };
+      });
     } finally {
       resumeTerminal();
       context.setPickerActive(false);
