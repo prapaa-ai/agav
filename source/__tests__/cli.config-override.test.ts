@@ -185,6 +185,15 @@ describe("-c/--config flag parsing", () => {
     },
   );
 
+  it("suggests the JSON-encoded value for a command starting with a quoted path", () => {
+    const entry = 'hooks.afterEdit="/opt/my tools/lint" --fix';
+    expect(() => parseConfigOverride(entry)).toThrow(exitError);
+    expect(process.stderr.write).toHaveBeenCalledWith(expect.stringContaining("malformed quoted value"));
+    expect(process.stderr.write).toHaveBeenCalledWith(
+      expect.stringContaining(`-c 'hooks.afterEdit="\\"/opt/my tools/lint\\" --fix"'`),
+    );
+  });
+
   it.each(["maxTokens.foo=1", "effort.low=1", "provider.name=x"])(
     "rejects traversal beneath scalar key %s", (entry) => {
       expect(() => parseArgs(["-c", entry])).toThrow(exitError);

@@ -157,7 +157,7 @@ function coerceNestedValue(keyPath: string, raw: string): unknown {
     try {
       return JSON.parse(raw) as string;
     } catch {
-      fail(`-c ${keyPath} has a malformed quoted value ${JSON.stringify(raw)}; use a JSON string, e.g. -c '${keyPath}="false"'.`);
+      fail(`-c ${keyPath} has a malformed quoted value ${JSON.stringify(raw)}; a value starting with " must be one JSON string, e.g. -c '${keyPath}=${JSON.stringify(raw)}'.`);
     }
   }
   if (raw === "true") return true;
