@@ -532,6 +532,31 @@ describe("request queuing", () => {
       } finally { boundary.busy = false; ui.instance.unmount(); }
     });
 
+    it("runs prompts in the order shown after moving one with [ and shift+up", async () => {
+      boundary.busy = true;
+      boundary.submit.mockReset().mockImplementation(async () => { boundary.busy = true; return true; });
+      const ui = await mount();
+      try {
+        await openQueue(ui, "first queued", "second queued", "third urgent");
+        ui.stdin.emit("data", Buffer.from("\x1b[B"));
+        await vi.waitFor(() => expect(ui.output()).toContain("› 2. second queued"));
+        ui.stdin.emit("data", Buffer.from("\x1b[B"));
+        await vi.waitFor(() => expect(ui.output()).toContain("› 3. third urgent"));
+        ui.stdin.emit("data", Buffer.from("["));
+        await vi.waitFor(() => expect(ui.output()).toContain("› 2. third urgent"));
+        ui.stdin.emit("data", Buffer.from("\x1b[1;2A"));
+        await vi.waitFor(() => expect(ui.output()).toContain("› 1. third urgent"));
+        ui.stdin.emit("data", Buffer.from("\x1b"));
+        await vi.waitFor(() => expect(boundary.promptProps.disabled).toBe(false));
+        expect(boundary.submit).not.toHaveBeenCalled();
+        for (let run = 1; run <= 3; run++) {
+          boundary.busy = false; ui.rerender();
+          await vi.waitFor(() => expect(boundary.submit).toHaveBeenCalledTimes(run));
+        }
+        expect(boundary.submit.mock.calls.map(call => call[0])).toEqual(["third urgent", "first queued", "second queued"]);
+      } finally { boundary.busy = false; ui.instance.unmount(); }
+    });
+
     it("edits the highlighted prompt, not the first", async () => {
       boundary.busy = true;
       boundary.submit.mockReset().mockImplementation(async () => { boundary.busy = true; return true; });
