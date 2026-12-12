@@ -110,10 +110,19 @@ export async function runWorkflowsCli(argv: string[], options: WorkflowCliOption
       if (target !== undefined) throw new Error(`Unexpected argument for workflows ${command}: ${target}`);
     } else if (command !== "inbox" && !target) throw new Error(`Missing operand.\n${USAGE}`);
     if (command === "catalog") {
-      const workflows = await discoverWorkflows(process.cwd());
+      const workflows = await discoverWorkflows(process.cwd(), { warn });
       if (json) write(JSON.stringify(workflows, null, 2) + "\n");
       else if (!workflows.length) write("No workflow definitions found.\n");
-      else for (const { name, origin, path } of workflows) write(`${name}  ${origin}  ${path}\n`);
+      else {
+        let nameWidth = 0, originWidth = 0;
+        for (const { name, origin } of workflows) {
+          nameWidth = Math.max(nameWidth, name.length);
+          originWidth = Math.max(originWidth, origin.length);
+        }
+        for (const { name, origin, path } of workflows) {
+          write(`${name.padEnd(nameWidth)}  ${origin.padEnd(originWidth)}  ${path}\n`);
+        }
+      }
       return 0;
     }
     const isDecision = command === "approve" || command === "deny";

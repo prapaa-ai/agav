@@ -1,5 +1,6 @@
 import { describe, expect, it, beforeEach, afterEach, vi } from "vitest";
 import { PassThrough } from "node:stream";
+import { promises as fs } from "node:fs";
 import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -312,7 +313,7 @@ describe("agav workflows catalog", () => {
     await mkdir(user, { recursive: true });
     await writeFile(join(user, "deploy.json"), JSON.stringify(definition));
     await writeFile(join(project, "deploy.yaml"), "not a valid workflow");
-    await writeFile(join(user, "review.json"), JSON.stringify(definition));
+    await writeFile(join(user, "review-pr.json"), JSON.stringify(definition));
     const getCoordinator = vi.fn(async () => new FakeCoordinator());
     const reconcile = vi.spyOn(background, "reconcileQuietly");
     const load = vi.spyOn(definitions, "loadDefinition");
@@ -321,14 +322,14 @@ describe("agav workflows catalog", () => {
     const text = sink(false);
     expect(await runWorkflowsCli(["catalog"], { ...options, stdout: text })).toBe(0);
     expect(text.text().trim().split("\n")).toEqual([
-      `deploy  project  ${join(project, "deploy.yaml")}`,
-      `review  user  ${join(user, "review.json")}`,
+      `deploy     project  ${join(project, "deploy.yaml")}`,
+      `review-pr  user     ${join(user, "review-pr.json")}`,
     ]);
     const json = sink(false);
     expect(await runWorkflowsCli(["catalog", "--json"], { ...options, stdout: json })).toBe(0);
     expect(JSON.parse(json.text())).toEqual([
       { name: "deploy", origin: "project", path: join(project, "deploy.yaml") },
-      { name: "review", origin: "user", path: join(user, "review.json") },
+      { name: "review-pr", origin: "user", path: join(user, "review-pr.json") },
     ]);
     expect(getCoordinator).not.toHaveBeenCalled();
     expect(reconcile).not.toHaveBeenCalled();
@@ -336,12 +337,38 @@ describe("agav workflows catalog", () => {
     expect(await store.listIds()).toEqual([]);
   });
 
-  it("reports missing workflow directories as an empty catalog", async () => {
-    const text = sink(false), json = sink(false);
-    expect(await runWorkflowsCli(["catalog"], { config: testConfig(), stdout: text })).toBe(0);
+  it.each([
+    ["project", "EACCES", "user"],
+    ["user", "EIO", "project"],
+  ] as const)("warns about an unreadable %s directory without dropping readable definitions", async (blocked, code, origin) => {
+    const dirs = { project: join(root, ".agav", "workflows"), user: join(root, "home", ".agav", "workflows") };
+    const path = join(dirs[origin], "deploy.json");
+    await mkdir(dirs[origin], { recursive: true });
+    await writeFile(path, JSON.stringify(definition));
+    const readdir = fs.readdir;
+    const error = Object.assign(new Error("directory read failed"), { code });
+    vi.spyOn(fs, "readdir").mockImplementation((...args) =>
+      args[0] === dirs[blocked] ? Promise.reject(error) : readdir(...args));
+
+    const stdout = sink(false), stderr = sink(false);
+    expect(await runWorkflowsCli(["catalog", "--json"], { config: testConfig(), stdout, stderr })).toBe(0);
+    expect(JSON.parse(stdout.text())).toEqual([{ name: "deploy", origin, path }]);
+    expect(stderr.text()).toBe(`warning: cannot read ${dirs[blocked]}: ${code}\n`);
+
+    const validationError = sink(false);
+    expect(await runWorkflowsCli(["validate", "deploy"], { config: testConfig(), stderr: validationError })).toBe(1);
+    expect(validationError.text()).toContain(error.message);
+  });
+
+  it("quietly skips missing directories and non-directory paths", async () => {
+    await mkdir(join(root, ".agav"));
+    await writeFile(join(root, ".agav", "workflows"), "");
+    const text = sink(false), json = sink(false), stderr = sink(false);
+    expect(await runWorkflowsCli(["catalog"], { config: testConfig(), stdout: text, stderr })).toBe(0);
     expect(text.text()).toBe("No workflow definitions found.\n");
-    expect(await runWorkflowsCli(["catalog", "--json"], { config: testConfig(), stdout: json })).toBe(0);
+    expect(await runWorkflowsCli(["catalog", "--json"], { config: testConfig(), stdout: json, stderr })).toBe(0);
     expect(JSON.parse(json.text())).toEqual([]);
+    expect(stderr.text()).toBe("");
   });
 
   it.each(["deploy", "--status=failed"])("rejects unexpected argument %s", async arg => {

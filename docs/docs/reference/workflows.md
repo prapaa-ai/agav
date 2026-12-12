@@ -266,7 +266,7 @@ agav workflows approve|deny <run-id> <node-id|decision-id> [--note <text>]
 agav workflows resume|cancel <run-id>
 ```
 
-- `catalog` lists workflow names, origins (`project` or `user`) and paths without validating or running the definitions. Project files take precedence over user files with the same name. Use `list` for run history.
+- `catalog` lists workflow names, origins (`project` or `user`) and paths without validating or running the definitions. Project files take precedence over user files with the same name. If a directory is unreadable, `catalog` warns on stderr and lists definitions from the other directory. Use `list` for run history.
 - `<run-id>` is the full UUID or any unique prefix of at least 4 characters. Lists show 8. An ambiguous prefix lists the candidates.
 - `--input-json` is accepted as an alias of `--input`.
 - `--json` prints machine-readable output:
