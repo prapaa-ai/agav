@@ -1,5 +1,6 @@
 import type { CommandContext } from "./types.js";
-import { estimateTokens } from "../utils/tokens.js";
+import { estimateTokens, knownContextLimits } from "../utils/tokens.js";
+import { DEFAULT_UNKNOWN_CONTEXT_WINDOW } from "../agent/loop.js";
 import { buildSystemPrompt } from "../utils/system-prompt.js";
 import { getCachedSkills, buildSkillCatalog } from "../skills/loader.js";
 
@@ -42,7 +43,9 @@ export interface ContextOccupancy {
  * Compute the estimated context-window occupancy for the current session. Shared
  * by `/context` and `/status` so both report the same numbers.
  */
-export async function computeContextOccupancy(context: CommandContext): Promise<ContextOccupancy> {
+export async function computeContextOccupancy(
+  context: Pick<CommandContext, "conversation" | "config" | "toolRegistry">,
+): Promise<ContextOccupancy> {
   const effectivePrompt = context.conversation.getSystemPrompt();
   const systemPrompt = effectivePrompt ?? context.config.systemPrompt ?? await buildSystemPrompt();
   const systemTokens = estimateTokens(systemPrompt);
@@ -84,6 +87,19 @@ export async function computeContextOccupancy(context: CommandContext): Promise<
     skills,
     effectivePrompt,
   };
+}
+
+/** Footer fill as a whole percentage; undefined when no source knows the window for `model`. */
+export function contextFillPercent(
+  usedTokens: number | undefined,
+  model: string,
+  conversation: Pick<CommandContext["conversation"], "getContextWindow" | "hasAssumedContextWindow">,
+): number | undefined {
+  if (usedTokens === undefined) return undefined;
+  const window = conversation.getContextWindow();
+  if (window === DEFAULT_UNKNOWN_CONTEXT_WINDOW && conversation.hasAssumedContextWindow(model)) return undefined;
+  const limits = knownContextLimits(model, window);
+  return limits && Math.round((usedTokens / limits.maxTokens) * 100);
 }
 
 /**

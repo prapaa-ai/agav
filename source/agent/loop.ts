@@ -654,6 +654,7 @@ export async function* runAgentLoop(
       { name: string; argsJson: string; providerMetadata?: Record<string, unknown> }
     >();
     let stopReason = "";
+    let requestInputTokens = 0;
 
     const dispatchContext = seededCall ? conversation.getMessages() : undefined;
     if (seededCall) {
@@ -774,6 +775,9 @@ export async function* runAgentLoop(
             }
 
             case "usage":
+              requestInputTokens += event.inputTokens + (provider.reportsCachedInputSeparately?.(model)
+                ? (event.cacheReadTokens ?? 0) + (event.cacheWriteTokens ?? 0) : 0);
+              if (requestInputTokens > 0) conversation.setReportedInputTokens?.(requestInputTokens);
               yield { type: "usage", inputTokens: event.inputTokens, outputTokens: event.outputTokens, cacheReadTokens: event.cacheReadTokens, cacheWriteTokens: event.cacheWriteTokens };
               break;
 
@@ -787,6 +791,8 @@ export async function* runAgentLoop(
                 return match ? parseInt(match[1], 10) * 1000 : 0;
               })();
               watchdog.suspendForBackoff(backoffMs);
+              // The retried attempt reports its input again.
+              requestInputTokens = 0;
               yield event;
               break;
             }

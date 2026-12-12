@@ -102,4 +102,9 @@ export interface LLMProvider {
    * to fill in manually — prompting on every network blip would be noise.
    */
   isContextWindowConfirmedMissing?(model: string): boolean;
+  /**
+   * True when usage for `model` counts cached input apart from `inputTokens`
+   * (Anthropic-style), so a request's input size is the sum of the three.
+   */
+  reportsCachedInputSeparately?(model: string): boolean;
 }

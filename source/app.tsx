@@ -45,7 +45,7 @@ import { EffortPicker } from "./components/effort-picker.js";
 import { CustomizeTUI } from "./components/customize-tui.js";
 import { LoginTUI } from "./components/login-tui.js";
 import { openExternal } from "./utils/open-external.js";
-import { formatPermissionSegment, type StatusBarSegments } from "./components/status-bar.js";
+import { formatContextSegment, formatPermissionSegment, type StatusBarSegments } from "./components/status-bar.js";
 import { formatOutputSpeed } from "./utils/output-speed.js";
 
 import { normalizeStatusBarLayout, isDefaultStatusBarLayout, type StatusBarLayout } from "./config/status-bar-layout.js";
@@ -397,6 +397,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     turnStartTime,
     lastTurnDurationMs,
     outputTokensPerSecond,
+    contextPercent,
     isGenerationPaused,
     togglePause,
     interveneWhilePaused,
@@ -2376,6 +2377,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
               effort: `effort: ${config.effort}`,
               messages: `${messages.filter((m) => m.role === "user").length} msgs`,
               usage: tokenUsage.inputTokens + tokenUsage.outputTokens > 0 ? "… tokens" : "0 tokens",
+              context: formatContextSegment(contextPercent),
               duration: lastTurnDurationMs != null ? "⏱ …" : "",
               speed: formatOutputSpeed(outputTokensPerSecond),
               permission: formatPermissionSegment(effectivePermissionMode),
@@ -2536,6 +2538,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
             workflowStatus={workflowBadge}
             sandboxBackend={`sandbox: ${getSandboxName()}`}
             permissionMode={effectivePermissionMode}
+            contextPercent={contextPercent}
             workspace={workspaceLabel}
             branchName={sessionName ?? sessionId?.slice(0, 8)}
             turnStartTime={turnStartTime}

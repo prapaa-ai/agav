@@ -51,6 +51,11 @@ export interface ContextLimits {
  * conversation is left to grow past what the provider will actually accept.
  */
 export function getContextLimits(model: string, explicitMax?: number): ContextLimits {
+  return knownContextLimits(model, explicitMax) ?? { maxTokens: 128_000, warningThreshold: 100_000 };
+}
+
+/** `getContextLimits` without the generic fallback: undefined for a model the name table does not cover. */
+export function knownContextLimits(model: string, explicitMax?: number): ContextLimits | undefined {
   if (explicitMax !== undefined && explicitMax > 0) {
     return { maxTokens: explicitMax, warningThreshold: Math.floor(explicitMax * 0.8) };
   }
@@ -106,5 +111,5 @@ export function getContextLimits(model: string, explicitMax?: number): ContextLi
   if (m.includes("gemini")) {
     return { maxTokens: 1_000_000, warningThreshold: 800_000 };
   }
-  return { maxTokens: 128_000, warningThreshold: 100_000 };
+  return undefined;
 }
