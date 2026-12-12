@@ -1,6 +1,6 @@
 import React from "react";
 import { Text } from "../ink/index.js";
-import { Marked, type Token } from "marked";
+import { Marked, type Token, type Tokens } from "marked";
 import { markedTerminal } from "marked-terminal";
 import chalk from "chalk";
 import stringWidth from "string-width";
@@ -510,6 +510,11 @@ function getMarked(): Marked {
       },
     },
   });
+  // marked-terminal numbers an ordered list itself: always from 1, and counting
+  // every item line in its body, nested lists included. So `3. a` showed as
+  // `1. a`, and the item after a nested list was off by that list's length.
+  // Render the list as bullets and number only its own items, from `start`.
+  const terminalList = (instance.defaults.renderer as any).list as (token: Tokens.List) => string;
   // marked emits a `checkbox` token at the start of every task item, and
   // marked-terminal's `listitem` prepends a checkbox of its own for items
   // flagged `task`, so each item showed its marker twice. Clear the flag so
@@ -520,7 +525,24 @@ function getMarked(): Marked {
       // never runs; clear the flag here, then fall through to marked-terminal.
       list(token) {
         for (const item of token.items) item.task = false;
-        return false;
+        if (!token.ordered) return false;
+        const body = terminalList.call(this, { ...token, ordered: false });
+        // The first line is this list's first item, so its indent is the list's.
+        const tab = /^( *)\* /.exec(body)?.[1] ?? "";
+        let n = typeof token.start === "number" ? token.start - 1 : 0;
+        let pad = "";
+        return body
+          .split("\n")
+          .map((line) => {
+            if (line.startsWith(tab + "* ")) {
+              const marker = `${++n}. `;
+              pad = " ".repeat(marker.length - 2);
+              return tab + marker + line.slice(tab.length + 2);
+            }
+            // Keep an item's continuation lines and nested lists under its text.
+            return pad && line.startsWith(tab) ? tab + pad + line.slice(tab.length) : line;
+          })
+          .join("\n");
       },
       checkbox({ checked }: { checked: boolean }) {
         return checked ? "[✓] " : "[ ] ";

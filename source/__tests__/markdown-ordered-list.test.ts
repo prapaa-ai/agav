@@ -1,0 +1,40 @@
+import { describe, it, expect } from "vitest";
+
+const { renderMarkdown } = await import("../components/markdown-text.js");
+
+const ESC = String.fromCharCode(27);
+const plain = (s: string) => s.replace(new RegExp(`${ESC}\\[[0-9;]*m`, "g"), "");
+const lines = (md: string) => plain(renderMarkdown(md)).split("\n").map((l) => l.trim()).filter(Boolean);
+
+describe("renderMarkdown ordered lists", () => {
+  it("numbers from the list's start number", () => {
+    expect(lines("3. three\n4. four")).toEqual(["3. three", "4. four"]);
+    expect(lines("0. zero\n1. one")).toEqual(["0. zero", "1. one"]);
+    expect(lines("9. nine\n10. ten")).toEqual(["9. nine", "10. ten"]);
+  });
+
+  it("does not count a nested list's items in the parent's numbering", () => {
+    expect(lines("1. one\n   1. nested\n   2. nested2\n2. two")).toEqual([
+      "1. one",
+      "1. nested",
+      "2. nested2",
+      "2. two",
+    ]);
+    expect(lines("1. a\n   - sub\n   - sub2\n2. b")).toEqual(["1. a", "• sub", "• sub2", "2. b"]);
+  });
+
+  it("keeps numbering lists that start at 1", () => {
+    expect(lines("1. a\n2. b\n3. c")).toEqual(["1. a", "2. b", "3. c"]);
+  });
+
+  it("indents an item's continuation under its text", () => {
+    const out = plain(renderMarkdown("1. item\n\n   continued para\n2. next")).split("\n");
+    const item = out.find((l) => l.includes("1. item"))!;
+    const cont = out.find((l) => l.includes("continued para"))!;
+    expect(cont.indexOf("continued")).toBe(item.indexOf("item"));
+  });
+
+  it("leaves bulleted lists with nested ordered lists numbered from 1", () => {
+    expect(lines("- bullet\n  1. inner\n  2. inner2\n- b2")).toEqual(["• bullet", "1. inner", "2. inner2", "• b2"]);
+  });
+});
