@@ -4,6 +4,8 @@ import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runWorkflowsCli } from "../cli/workflows-cli.js";
+import * as config from "../config/config.js";
+import * as definitions from "../workflows/definition.js";
 import { consentEnvNames, parseEnvSelection, promptWorkflowConsent, type ConsentRequest } from "../workflows/consent-prompt.js";
 import { buildConsent } from "../workflows/grant.js";
 import { createRun } from "../workflows/runtime.js";
@@ -12,8 +14,8 @@ import * as background from "../workflows/background.js";
 import { jobRequestId, WorkflowStore } from "../workflows/store.js";
 import { def, FakeCoordinator, registry, tempStore, testConfig } from "./helpers/workflow-fixtures.js";
 
-let store: WorkflowStore, cleanup: () => Promise<void>;
-beforeEach(async () => { ({ store, cleanup } = await tempStore()); });
+let root: string, store: WorkflowStore, cleanup: () => Promise<void>;
+beforeEach(async () => { ({ root, store, cleanup } = await tempStore()); });
 afterEach(async () => { vi.restoreAllMocks(); await cleanup(); });
 
 const definition = def([{ id: "a", type: "job", command: "echo hi" }]);
@@ -35,7 +37,7 @@ function captureStderr(): () => string {
 }
 
 describe("workflow subcommand help", () => {
-  const commands = ["validate", "run", "list", "status", "inbox", "approve", "deny", "resume", "cancel"];
+  const commands = ["catalog", "validate", "run", "list", "status", "inbox", "approve", "deny", "resume", "cancel"];
   it.each(commands.flatMap(command => ["--help", "-h"].map(flag => [command, flag])))
     ("shows usage for %s %s before reading config", async (command, flag) => {
       const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
@@ -288,6 +290,64 @@ describe("parseEnvSelection", () => {
   });
   it("consentEnvNames keeps only valid names, sorted", () => {
     expect(consentEnvNames({ Z: "1", A: "2", "x-y": "3" })).toEqual(["A", "Z"]);
+  });
+});
+
+describe("agav workflows catalog", () => {
+  beforeEach(() => {
+    vi.spyOn(process, "cwd").mockReturnValue(root);
+    vi.spyOn(config, "getAgavDir").mockReturnValue(join(root, "home", ".agav"));
+  });
+
+  it.each([{ workflowsEnabled: false }, { backgroundJobsEnabled: false }])("requires both flags: %j", async overrides => {
+    const stdout = sink(false), stderr = sink(false);
+    expect(await runWorkflowsCli(["catalog", "--json"], { config: testConfig(overrides), stdout, stderr })).toBe(1);
+    expect(stdout.text()).toBe("");
+    expect(stderr.text()).toContain("Workflows require");
+  });
+
+  it("lists effective definitions without loading them or reconciling runs", async () => {
+    const project = join(root, ".agav", "workflows"), user = join(root, "home", ".agav", "workflows");
+    await mkdir(project, { recursive: true });
+    await mkdir(user, { recursive: true });
+    await writeFile(join(user, "deploy.json"), JSON.stringify(definition));
+    await writeFile(join(project, "deploy.yaml"), "not a valid workflow");
+    await writeFile(join(user, "review.json"), JSON.stringify(definition));
+    const getCoordinator = vi.fn(async () => new FakeCoordinator());
+    const reconcile = vi.spyOn(background, "reconcileQuietly");
+    const load = vi.spyOn(definitions, "loadDefinition");
+    const options = { config: testConfig(), store, getCoordinator };
+
+    const text = sink(false);
+    expect(await runWorkflowsCli(["catalog"], { ...options, stdout: text })).toBe(0);
+    expect(text.text().trim().split("\n")).toEqual([
+      `deploy  project  ${join(project, "deploy.yaml")}`,
+      `review  user  ${join(user, "review.json")}`,
+    ]);
+    const json = sink(false);
+    expect(await runWorkflowsCli(["catalog", "--json"], { ...options, stdout: json })).toBe(0);
+    expect(JSON.parse(json.text())).toEqual([
+      { name: "deploy", origin: "project", path: join(project, "deploy.yaml") },
+      { name: "review", origin: "user", path: join(user, "review.json") },
+    ]);
+    expect(getCoordinator).not.toHaveBeenCalled();
+    expect(reconcile).not.toHaveBeenCalled();
+    expect(load).not.toHaveBeenCalled();
+    expect(await store.listIds()).toEqual([]);
+  });
+
+  it("reports missing workflow directories as an empty catalog", async () => {
+    const text = sink(false), json = sink(false);
+    expect(await runWorkflowsCli(["catalog"], { config: testConfig(), stdout: text })).toBe(0);
+    expect(text.text()).toBe("No workflow definitions found.\n");
+    expect(await runWorkflowsCli(["catalog", "--json"], { config: testConfig(), stdout: json })).toBe(0);
+    expect(JSON.parse(json.text())).toEqual([]);
+  });
+
+  it.each(["deploy", "--status=failed"])("rejects unexpected argument %s", async arg => {
+    const stderr = sink(false);
+    expect(await runWorkflowsCli(["catalog", arg], { config: testConfig(), stderr })).toBe(1);
+    expect(stderr.text()).toContain(`Unexpected argument for workflows catalog: ${arg}`);
   });
 });
 

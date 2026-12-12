@@ -256,6 +256,7 @@ Agent sub-tool calls are confirmed as follows:
 ### CLI
 
 ```text
+agav workflows catalog [--json]
 agav workflows validate <name|file>
 agav workflows run <name|file> [--input '{"key":"value"}'] [--wait] [--json]
 agav workflows list [--status <state>] [--json]
@@ -265,10 +266,12 @@ agav workflows approve|deny <run-id> <node-id|decision-id> [--note <text>]
 agav workflows resume|cancel <run-id>
 ```
 
+- `catalog` lists workflow names, origins (`project` or `user`) and paths without validating or running the definitions. Project files take precedence over user files with the same name. Use `list` for run history.
 - `<run-id>` is the full UUID or any unique prefix of at least 4 characters. Lists show 8. An ambiguous prefix lists the candidates.
 - `--input-json` is accepted as an alias of `--input`.
 - `--json` prints machine-readable output:
   - `status`: the full checkpoint.
+  - `catalog`: `[{name, origin, path}]`, or `[]` when no definitions are found.
   - `list`: `[{id, status, workflow, createdAt, updatedAt}]`.
   - `inbox`: pending decisions.
   - `run`: `{status, run}`.
