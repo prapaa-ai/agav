@@ -9,6 +9,8 @@ import {
   getContextLimits,
 } from "../utils/tokens.js";
 
+const KEEP_RECENT_TOOL_IMAGE_RESULTS = 3;
+
 /** Only the prefix that can no longer be reconstructed from retained messages.
  * The common suffix (usually all messages) is stored just once, in `messages`. */
 export interface TranscriptState {
@@ -465,26 +467,28 @@ export class ConversationState {
   }
 
   /**
-   * Replace image previews in all but the most recent tool results with a text
+   * Replace image previews in all but the most recent image-containing tool results with a text
    * note (path and dimensions) so they stop being resent on every request.
    * User-attached images live outside tool results and are never touched.
    */
   private dropStaleImages(keepRecent: number): boolean {
-    let kept = 0;
+    let keptResults = 0;
     let changed = false;
     for (let i = this.messages.length - 1; i >= 0; i--) {
       const msg = this.messages[i]!;
       if (msg.role !== "user") continue;
       for (const block of msg.content) {
         if (block.type !== "tool_result" || !block.toolResultContent?.some(b => b.type === "image")) continue;
-        if (kept < keepRecent) { kept++; continue; }
+        if (keptResults < keepRecent) { keptResults++; continue; }
         const sourcePath = block.toolResultContent
           .map(b => b.type === "text" ? b.text?.match(/^(?:Path|Document): (.+)$/m)?.[1] : undefined)
           .find(Boolean);
         block.toolResultContent = block.toolResultContent.map((b): ContentBlock => {
           if (b.type !== "image") return b;
           const dimensions = b.imageWidth && b.imageHeight ? ` (${b.imageWidth}x${b.imageHeight})` : "";
-          return { type: "text", text: `[Image omitted from context: ${sourcePath ?? "unknown path"}${dimensions}. Read the file again if needed.]` };
+          return { type: "text", text: sourcePath
+            ? `[Image omitted from context: ${sourcePath}${dimensions}. Read the file again if needed.]`
+            : `[Image omitted from context: source unavailable${dimensions}. Re-run the tool that produced this image if needed.]` };
         });
         changed = true;
       }
@@ -494,8 +498,18 @@ export class ConversationState {
     return changed;
   }
 
+  private trimStaleToolImages(): boolean {
+    const changed = this.dropStaleImages(KEEP_RECENT_TOOL_IMAGE_RESULTS);
+    if (!changed) return false;
+    this.markContextRewrite();
+    this.messages = this.withoutThinking(this.messages);
+    this.linkRetainedCopies();
+    this.invalidateTokenCache();
+    return true;
+  }
+
   private trimToolResults(targetTokens: number, preserveRecent: number): void {
-    let trimmed = this.dropStaleImages(3);
+    let trimmed = this.trimStaleToolImages();
     const trimBoundary = Math.max(0, this.messages.length - preserveRecent);
     let currentTokens = this.tokenCount; // read once, cached
 
@@ -536,6 +550,10 @@ export class ConversationState {
       // prefix invalidates the thinking still required by the continuation.
       return { compacted: false, droppedCount: 0 };
     }
+    // Run on every request boundary, even while comfortably below the context
+    // warning threshold. This mutation is idempotent, so a stable transcript
+    // does not keep rewriting or invalidating the provider's prompt cache.
+    this.trimStaleToolImages();
     const limits = getContextLimits(this.model, this.contextWindow);
     const currentTokens = this.tokenCount;
 
