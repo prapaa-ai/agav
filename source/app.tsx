@@ -347,6 +347,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     mcpAuthWarning,
     mcpStartupWarnings,
     pendingConfirmation,
+    confirmationPosition,
     pendingContextWindowRequest,
     resolveContextWindowRequest,
     requestConfirmation,
@@ -2309,6 +2310,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
             diffLines={pendingConfirmation.diffLines}
             mcpServerName={pendingConfirmation.mcpServerName}
             warning={pendingConfirmation.warning}
+            queuePosition={confirmationPosition}
             onConfirm={(choice) => {
               const answer = confirmTool(choice, keyStartConfirmationRef.current ?? pendingConfirmation ?? undefined);
               // A worker session applies these two limits itself, after the answer is sent.

@@ -4,6 +4,7 @@ import type { ScrollBoxControls } from "../ink/index.js";
 import wrapText from "../ink/wrap-text.js";
 import { getToolLabel, getToolSummary, getMcpServerName } from "../utils/tool-labels.js";
 import type { DiffLine } from "../utils/diff.js";
+import type { QueuePosition } from "../agent/confirmation-queue.js";
 import { getTheme } from "../config/theme.js";
 import { KeybindingResolver, normalizeKeyEvent, type Keybindings } from "../config/keybindings.js";
 import { terminalToolValue } from "../utils/display-path.js";
@@ -44,6 +45,8 @@ interface Props {
   detachAvailable?: boolean;
   /** Terminal rows the prompt may fill, after what the app shows under it. */
   availableRows?: number;
+  /** This prompt's place among the queued ones, shown only when others are waiting. */
+  queuePosition?: QueuePosition | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -91,7 +94,7 @@ function wordBoundsAt(text: string, offset: number): [number, number] {
 }
 
 /** Prompts the user to approve or reject a pending tool action. */
-export default function ToolConfirm({ toolName, input, diffLines, mcpServerName, onConfirm, subagentTask, explicitApprovalOnly, alwaysApprovesOnce, keybindings, warning, detachAvailable, availableRows }: Props) {
+export default function ToolConfirm({ toolName, input, diffLines, mcpServerName, onConfirm, subagentTask, explicitApprovalOnly, alwaysApprovesOnce, keybindings, warning, detachAvailable, availableRows, queuePosition }: Props) {
   const detachResolver = React.useRef(new KeybindingResolver(keybindings, ["detachSession"]));
   const keyResolver = React.useRef(new KeybindingResolver(keybindings, ["cancel", "submit", "clearInput", "deleteWordBackward"]));
   usePointerMotion();
@@ -640,6 +643,7 @@ export default function ToolConfirm({ toolName, input, diffLines, mcpServerName,
       )}
       <Text bold color="yellow">
         Allow {label}?{mcpServer ? <Text dimColor bold={false}>{` (MCP: ${mcpServer})`}</Text> : null}
+        {queuePosition && queuePosition.total > 1 ? <Text dimColor bold={false}>{` (${queuePosition.position} of ${queuePosition.total})`}</Text> : null}
       </Text>
       {summary && <Text dimColor>  {summary}</Text>}
       {shellCommand === undefined ? (

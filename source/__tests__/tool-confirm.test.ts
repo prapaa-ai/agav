@@ -1454,3 +1454,28 @@ describe("ToolConfirm reused across prompts", () => {
     }
   });
 });
+
+describe("ToolConfirm queue position", () => {
+  const headerLine = (frame: string) => frame.split("\n").find((line) => line.includes("Allow ")) ?? "";
+
+  it("shows the prompt's place in the header when more are waiting", async () => {
+    const { instance, getFrame } = await mount({ queuePosition: { position: 2, total: 4 } });
+    try {
+      expect(headerLine(getFrame())).toMatch(/Allow .*\? \(2 of 4\)/);
+    } finally {
+      instance.unmount();
+    }
+  });
+
+  it("shows no position for a single prompt and keeps the prompt's height", async () => {
+    const single = await mount({ queuePosition: { position: 1, total: 1 } });
+    const queued = await mount({ queuePosition: { position: 1, total: 3 } });
+    try {
+      expect(headerLine(single.getFrame())).not.toContain(" of ");
+      expect(queued.getFrame().split("\n")).toHaveLength(single.getFrame().split("\n").length);
+    } finally {
+      single.instance.unmount();
+      queued.instance.unmount();
+    }
+  });
+});

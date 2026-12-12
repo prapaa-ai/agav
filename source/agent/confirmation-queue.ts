@@ -17,6 +17,14 @@ export interface QueuedConfirmation {
 
 type SetPendingFn = (confirmation: QueuedConfirmation | null) => void;
 
+/** Where the shown prompt stands among those asked since the queue was last empty. */
+export interface QueuePosition {
+  position: number;
+  total: number;
+}
+
+type SetPositionFn = (position: QueuePosition | null) => void;
+
 /** True when the org floor forbids a blanket session-wide auto-accept. */
 export function blanketApprovalForbidden(floor: PermissionMode | undefined): boolean {
   return floor !== undefined && floor !== "auto-accept";
@@ -26,11 +34,15 @@ export class ConfirmationQueue {
   private queue: QueuedConfirmation[] = [];
   private activeItem: QueuedConfirmation | null = null;
   private setPending: SetPendingFn | null = null;
+  private setPosition: SetPositionFn | null = null;
+  /** Prompts that left the screen since the queue was last empty. */
+  private settled = 0;
   private autoAccept = false;
   private permissionFloor: PermissionMode | undefined;
 
-  bind(setPending: SetPendingFn): void {
+  bind(setPending: SetPendingFn, setPosition?: SetPositionFn): void {
     this.setPending = setPending;
+    this.setPosition = setPosition ?? null;
   }
 
   /**
@@ -75,6 +87,7 @@ export class ConfirmationQueue {
         this.show(entry);
       } else {
         this.queue.push(entry);
+        this.reportPosition();
       }
     });
   }
@@ -95,6 +108,7 @@ export class ConfirmationQueue {
       const activeItem = this.activeItem;
       activeItem.resolve(choice);
       this.activeItem = null;
+      this.settled++;
 
       if (choice === "always" && !activeItem.explicitApprovalOnly) {
         this.autoAccept = true;
@@ -114,6 +128,7 @@ export class ConfirmationQueue {
   private withdraw(entry: QueuedConfirmation): void {
     if (this.activeItem === entry) {
       this.activeItem = null;
+      this.settled++;
       entry.resolve("no");
       this.dequeue();
       return;
@@ -122,6 +137,7 @@ export class ConfirmationQueue {
     if (index !== -1) {
       this.queue.splice(index, 1);
       entry.resolve("no");
+      this.reportPosition();
     }
   }
 
@@ -140,7 +156,10 @@ export class ConfirmationQueue {
     if (this.activeItem?.subagentId === subagentId) {
       this.activeItem.resolve("no");
       this.activeItem = null;
+      this.settled++;
       this.dequeue();
+    } else {
+      this.reportPosition();
     }
   }
 
@@ -151,12 +170,15 @@ export class ConfirmationQueue {
     this.queue = [];
     this.activeItem = null;
     this.autoAccept = false;
+    this.settled = 0;
     this.setPending?.(null);
+    this.reportPosition();
   }
 
   private show(entry: QueuedConfirmation): void {
     this.activeItem = entry;
     this.setPending?.(entry);
+    this.reportPosition();
   }
 
   private dequeue(): void {
@@ -164,7 +186,18 @@ export class ConfirmationQueue {
     if (next) {
       this.show(next);
     } else {
+      this.settled = 0;
       this.setPending?.(null);
+      this.reportPosition();
     }
+  }
+
+  private reportPosition(): void {
+    if (!this.activeItem) {
+      this.setPosition?.(null);
+      return;
+    }
+    const position = this.settled + 1;
+    this.setPosition?.({ position, total: position + this.queue.length });
   }
 }

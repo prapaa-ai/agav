@@ -38,7 +38,7 @@ import { createPromptCommand } from "../mcp/prompt-command.js";
 import type { SlashCommand } from "../commands/types.js";
 import { loadPlugins } from "../plugins/loader.js";
 import { createSubagentTool } from "../tools/subagent.js";
-import { ConfirmationQueue } from "../agent/confirmation-queue.js";
+import { ConfirmationQueue, type QueuePosition } from "../agent/confirmation-queue.js";
 import type { SubagentProgress } from "../agent/subagent-types.js";
 import { expandFileMentions } from "../utils/file-mentions.js";
 import { outputTokensPerSecond } from "../utils/output-speed.js";
@@ -196,6 +196,8 @@ interface UseAgentReturn {
   mcpAuthWarning: string | null;
   mcpStartupWarnings: string[];
   pendingConfirmation: PendingConfirmation | null;
+  /** The shown prompt's place among the queued ones; null for a worker session's prompt. */
+  confirmationPosition: QueuePosition | null;
   pendingContextWindowRequest: PendingContextWindowRequest | null;
   resolveContextWindowRequest: (tokens: number | undefined) => void;
   tokenUsage: TokenUsage;
@@ -309,6 +311,7 @@ export function useAgent(
   const [toolCalls, setToolCalls] = useState<ToolCallInfo[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [pendingConfirmation, setPendingConfirmation] = useState<PendingConfirmation | null>(null);
+  const [confirmationPosition, setConfirmationPosition] = useState<QueuePosition | null>(null);
   const [pendingContextWindowRequest, setPendingContextWindowRequest] = useState<PendingContextWindowRequest | null>(null);
   const pendingContextWindowRequestRef = useRef<PendingContextWindowRequest | null>(null);
   const [tokenUsage, setTokenUsageState] = useState<TokenUsage>(resumeTokenUsage ?? { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
@@ -515,7 +518,7 @@ export function useAgent(
 
   // Wire confirmation state to the UI and inject the subagent tool only when a provider exists.
   useEffect(() => {
-    confirmationQueueRef.current.bind(setPendingConfirmation);
+    confirmationQueueRef.current.bind(setPendingConfirmation, setConfirmationPosition);
 
     if (provider) {
       const subagentTool = createSubagentTool({
@@ -2088,6 +2091,7 @@ export function useAgent(
     mcpAuthWarning,
     mcpStartupWarnings,
     pendingConfirmation: attachedConfirmationRef.current ?? pendingConfirmation,
+    confirmationPosition: attachedConfirmationRef.current ? null : confirmationPosition,
     pendingContextWindowRequest,
     resolveContextWindowRequest,
     requestConfirmation,
