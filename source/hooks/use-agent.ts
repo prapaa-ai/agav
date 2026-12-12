@@ -1,5 +1,5 @@
 import { useState, useCallback, useRef, useEffect } from "react";
-import { useApp } from "../ink/index.js";
+import { useApp, subscribeToAnimationClock } from "../ink/index.js";
 import type { DisplayMessage } from "../components/message-list.js";
 import { formatKeyStroke } from "../config/keybindings.js";
 import type { ToolCallInfo } from "../components/tool-call-display.js";
@@ -267,6 +267,29 @@ interface UseAgentReturn {
   iterationsBudget?: { remaining: number; total: number };
 }
 
+/**
+ * Wrap a setter so `queue` delivers only the latest value, once per animation
+ * frame. Calling the setter itself applies at once and drops a queued value.
+ */
+function framePaced<T>(apply: (value: T) => void) {
+  let queued: { value: T } | undefined;
+  let unsubscribe: (() => void) | undefined;
+  const cancel = () => {
+    unsubscribe?.();
+    unsubscribe = undefined;
+    queued = undefined;
+  };
+  const set = (value: T) => {
+    cancel();
+    apply(value);
+  };
+  const queue = (value: T) => {
+    queued = { value };
+    unsubscribe ??= subscribeToAnimationClock(() => set(queued!.value));
+  };
+  return Object.assign(set, { queue, cancel });
+}
+
 /** Own the agent lifecycle, conversation state, tool events, persistence, and confirmations. */
 export function useAgent(
   provider: LLMProvider | null,
@@ -283,7 +306,9 @@ export function useAgent(
 ): UseAgentReturn {
   const { resetDisplay } = useApp();
   const [messages, setMessages] = useState<DisplayMessage[]>([]);
-  const [streamingText, setStreamingText] = useState("");
+  const [streamingText, applyStreamingText] = useState("");
+  const [setStreamingText] = useState(() => framePaced(applyStreamingText));
+  useEffect(() => setStreamingText.cancel, [setStreamingText]);
   const [thinkingText, setThinkingText] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [turnStartTime, setTurnStartTime] = useState<number | null>(null);
@@ -1535,7 +1560,7 @@ export function useAgent(
               case "streaming_text":
                 responseFirstTokenAt ??= Date.now();
                 currentText += event.text;
-                setStreamingText(currentText);
+                setStreamingText.queue(currentText);
                 break;
 
               case "compacted":
