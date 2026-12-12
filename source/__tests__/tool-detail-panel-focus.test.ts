@@ -66,10 +66,15 @@ describe("tool detail panel focused on one tool result", () => {
     expect(frame).not.toContain("recent-0");
   });
 
-  it("caps a focused result's output so one huge tool result cannot flood the panel", async () => {
-    const frame = await renderPanel([toolMessage("huge", 2000)], "huge");
-    expect(frame).toContain("huge line 500");
-    expect(frame).not.toContain("huge line 501");
-    expect(frame).toContain("more lines");
+  it("shows the full output beyond the former 500-line limit", async () => {
+    const frame = await renderPanel([toolMessage("huge", 501)], "huge");
+    expect(frame).toContain("huge line 501");
+    expect(frame).not.toContain("more lines");
+  });
+
+  it("shows the full diff beyond the former 500-line limit", async () => {
+    const frame = await renderPanel([diffMessage(501)], "edit-1");
+    expect(frame).toContain("line 501");
+    expect(frame).not.toContain("more lines");
   });
 });
