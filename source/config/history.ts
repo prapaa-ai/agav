@@ -230,7 +230,9 @@ async function removeUnreferencedAssets(candidates: Set<string>): Promise<void> 
   // still be collected on a later save, even after its original ref was removed.
   const assetDir = join(dir, "assets");
   const sidecars = await readdir(assetDir).catch(() => [] as string[]);
-  const unreferenced = new Set([...candidates, ...sidecars.filter(file => file.endsWith(".b64")).map(file => file.slice(0, -4))]);
+  const unreferenced = new Set([...candidates, ...sidecars
+    .filter(file => file.endsWith(".b64") && ASSET_REF.test(file.slice(0, -4)))
+    .map(file => file.slice(0, -4))]);
   for (const hash of unreferenced) {
     if (referenced.has(hash)) continue;
     try {
