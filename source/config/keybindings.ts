@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { formatKeys } from "../utils/key-labels.js";
+import { agavHomePath } from "../utils/shell-hints.js";
 
 export type KeybindingAction =
   | "detachSession"
@@ -117,6 +118,39 @@ export const DEFAULT_KEYBINDINGS: Keybindings = {
   scrollTop: ["shift+meta+up"],
   scrollBottom: ["shift+meta+down"],
   exit: ["ctrl+q"],
+};
+
+export const KEYBINDING_GROUPS = ["Composer", "Transcript and scrolling", "Turn control", "Panels"] as const;
+
+export type KeybindingGroup = (typeof KEYBINDING_GROUPS)[number];
+
+/** What `/keys` shows for each action. A test keeps it exhaustive over `ACTIONS`. */
+export const KEYBINDING_INFO: Record<KeybindingAction, { group: KeybindingGroup; description: string }> = {
+  submit: { group: "Composer", description: "Send the prompt" },
+  newline: { group: "Composer", description: "Insert a line break" },
+  historyUp: { group: "Composer", description: "Recall the previous prompt" },
+  historyDown: { group: "Composer", description: "Recall the next prompt" },
+  clearInput: { group: "Composer", description: "Clear the prompt" },
+  deleteWordBackward: { group: "Composer", description: "Delete the previous word" },
+  editLastPrompt: { group: "Composer", description: "Edit the last prompt" },
+  editExternal: { group: "Composer", description: "Edit the prompt in $VISUAL or $EDITOR" },
+  openCommandPalette: { group: "Composer", description: "Open the command palette" },
+  scrollUp: { group: "Transcript and scrolling", description: "Scroll the transcript up" },
+  scrollDown: { group: "Transcript and scrolling", description: "Scroll the transcript down" },
+  scrollTop: { group: "Transcript and scrolling", description: "Jump to the top of the transcript" },
+  scrollBottom: { group: "Transcript and scrolling", description: "Jump to the bottom of the transcript" },
+  clearScreen: { group: "Transcript and scrolling", description: "Clear the screen" },
+  cancel: { group: "Turn control", description: "Cancel the turn or dismiss the active UI" },
+  interrupt: { group: "Turn control", description: "Exit, or copy an active selection" },
+  togglePause: { group: "Turn control", description: "Pause or resume generation" },
+  retryLastTurn: { group: "Turn control", description: "Retry the last turn" },
+  detachSession: { group: "Turn control", description: "Detach a worker-owned session" },
+  suspend: { group: "Turn control", description: "Suspend Agav to the shell" },
+  exit: { group: "Turn control", description: "Open the request queue, or exit while idle" },
+  toggleToolDetail: { group: "Panels", description: "Expand tool output details" },
+  togglePlanDetail: { group: "Panels", description: "Show the full plan" },
+  toggleThinking: { group: "Panels", description: "Show or hide thinking text" },
+  showKeybindings: { group: "Panels", description: "Show this list" },
 };
 
 const KEYBINDINGS_PATH = join(homedir(), ".agav", "keybindings.json");
@@ -414,11 +448,36 @@ export function formatUsableKeybinding(
   return formatKeybinding({ ...bindings, [action]: usable }, action);
 }
 
-export function formatKeybindings(bindings: Keybindings): string {
-  return ACTIONS
-    .map((action) => `${action}: ${bindings[action].map((binding) => {
-      const single = { ...bindings, [action]: [binding] };
-      return formatKeybinding(single, action);
-    }).join(", ") || "unbound"}`)
-    .join("\n");
+/**
+ * The `/keys` view: every action by group, with its keys and what it does.
+ * `filter` keeps the actions whose name, description or keys contain it.
+ */
+export function formatKeybindings(bindings: Keybindings, filter = ""): string {
+  const needle = filter.trim().toLowerCase();
+  const rows = (Object.keys(KEYBINDING_INFO) as KeybindingAction[]).map((action) => {
+    const keys = bindings[action].map((binding) => formatBinding(binding).join(" / ")).join(", ") || "unbound";
+    return {
+      action,
+      keys,
+      ...KEYBINDING_INFO[action],
+      overridden: bindings[action].join("\n") !== DEFAULT_KEYBINDINGS[action].join("\n"),
+      // The config spelling too, so "ctrl" still matches where keys are drawn as symbols.
+      haystack: [action, KEYBINDING_INFO[action].description, keys, ...bindings[action]].join("\n").toLowerCase(),
+    };
+  }).filter((row) => row.haystack.includes(needle));
+  if (rows.length === 0) return `No keyboard shortcuts match "${filter.trim()}".`;
+
+  const actionWidth = Math.max(...rows.map((row) => row.action.length));
+  const keysWidth = Math.max(...rows.map((row) => row.keys.length));
+  const sections = KEYBINDING_GROUPS.flatMap((group) => {
+    const lines = rows
+      .filter((row) => row.group === group)
+      .map((row) => `    ${row.action.padEnd(actionWidth)}  ${row.keys.padEnd(keysWidth)}  ${row.description}${row.overridden ? " (customized)" : ""}`);
+    return lines.length > 0 ? [`  ${group}\n${lines.join("\n")}`] : [];
+  });
+  return [
+    needle ? `Keyboard shortcuts matching "${filter.trim()}"` : "Keyboard shortcuts",
+    ...sections,
+    `  Change them in ${agavHomePath("keybindings.json")}, or ./.agav/keybindings.json for one project.`,
+  ].join("\n\n");
 }

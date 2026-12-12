@@ -51,7 +51,7 @@ describe("editExternal", () => {
 
   it("is bound to Ctrl+X Ctrl+E and listed in the keybindings overview", () => {
     expect(DEFAULT_KEYBINDINGS.editExternal).toEqual(["ctrl+x ctrl+e"]);
-    expect(formatKeybindings(DEFAULT_KEYBINDINGS).split("\n")).toContain("editExternal: ⌃X ⌃E");
+    expect(formatKeybindings(DEFAULT_KEYBINDINGS)).toMatch(/^ +editExternal +⌃X ⌃E +Edit the prompt in \$VISUAL or \$EDITOR$/m);
   });
 
   it("loads the edited draft back into the composer without submitting, keeping attachment tiles", async () => {

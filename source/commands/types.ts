@@ -70,6 +70,8 @@ export interface CommandContext {
    * Absent in headless mode, where `config.permissionMode` is authoritative.
    */
   setPermissionMode?: (mode: AgavConfig["permissionMode"]) => AgavConfig["permissionMode"]
+  /** The bindings this session runs with; absent outside the interactive app. */
+  keybindings?: import("../config/keybindings.js").Keybindings
   /** Whether an agent turn is currently in flight. */
   isLoading?: boolean
   /** Read live worker ownership; process-local steering cannot reach an attached worker. */
