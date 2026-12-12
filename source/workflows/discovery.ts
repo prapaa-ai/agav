@@ -20,10 +20,18 @@ const NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 export function projectWorkflowsDir(cwd: string): string { return join(cwd, ".agav", "workflows"); }
 export function userWorkflowsDir(): string { return join(getAgavDir(), "workflows"); }
 
-async function scan(dir: string, origin: WorkflowOrigin): Promise<DiscoveredWorkflow[]> {
+type Warn = (message: string) => void;
+
+async function scan(dir: string, origin: WorkflowOrigin, warn?: Warn): Promise<DiscoveredWorkflow[]> {
   let entries: import("node:fs").Dirent[];
   try { entries = await fs.readdir(dir, { withFileTypes: true }); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT" || (error as NodeJS.ErrnoException).code === "ENOTDIR") return []; throw error; }
+  catch (error) {
+    const { code, message } = error as NodeJS.ErrnoException;
+    if (code === "ENOENT" || code === "ENOTDIR") return [];
+    if (!warn) throw error;
+    warn(`cannot read ${dir}: ${code ?? message}`);
+    return [];
+  }
   const found = new Map<string, DiscoveredWorkflow>();
   // Sorted so that, within one directory, `.json` wins over `.yaml` over `.yml` for the same name deterministically.
   const rank = (path: string): number => WORKFLOW_EXTENSIONS.indexOf(extname(path).toLowerCase() as typeof WORKFLOW_EXTENSIONS[number]);
@@ -41,8 +49,11 @@ async function scan(dir: string, origin: WorkflowOrigin): Promise<DiscoveredWork
 }
 
 /** Project (`<cwd>/.agav/workflows`) and user (`~/.agav/workflows`) workflows; a project workflow shadows a user one of the same name. */
-export async function discoverWorkflows(cwd: string, options: DiscoveryOptions = {}): Promise<DiscoveredWorkflow[]> {
-  const [project, user] = await Promise.all([scan(projectWorkflowsDir(cwd), "project"), scan(options.userDir ?? userWorkflowsDir(), "user")]);
+export async function discoverWorkflows(cwd: string, options: DiscoveryOptions & { warn?: Warn } = {}): Promise<DiscoveredWorkflow[]> {
+  const [project, user] = await Promise.all([
+    scan(projectWorkflowsDir(cwd), "project", options.warn),
+    scan(options.userDir ?? userWorkflowsDir(), "user", options.warn),
+  ]);
   const byName = new Map<string, DiscoveredWorkflow>();
   for (const workflow of [...user, ...project]) byName.set(workflow.name, workflow);
   return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));

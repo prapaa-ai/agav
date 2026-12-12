@@ -3,7 +3,7 @@ import { createBuiltinToolRegistry } from "../tools/registry-factory.js";
 import { cancelRun, decideRunDecision, decisionSummary, resolveDecisionTarget } from "../workflows/control.js";
 import { listPendingDecisions } from "../workflows/decisions.js";
 import { loadDefinition, WORKFLOW_TOOLS } from "../workflows/definition.js";
-import { resolveWorkflow } from "../workflows/discovery.js";
+import { discoverWorkflows, resolveWorkflow } from "../workflows/discovery.js";
 import { RUN_STATUS_VALUES, WorkflowStore, type RunStatus, type WorkflowRun } from "../workflows/store.js";
 import type { JobCoordinatorLike } from "../workflows/job-node.js";
 import { launchRun, type RunnerCoordinator } from "../workflows/launch.js";
@@ -20,13 +20,15 @@ import { getSharedCoordinator } from "../background-jobs-integration.js";
 import { formatKeys } from "../utils/key-labels.js";
 
 const USAGE = `Usage
+  agav workflows catalog [--json]
   agav workflows validate <name|file>
   agav workflows run <name|file> [--input '{"key":"value"}'] [--wait] [--json]
   agav workflows list [--status <state>] [--json]
   agav workflows status <run-id> [--json]
 
 <run-id> is the full UUID or any unique prefix of at least 4 characters (list shows 8).
---json prints the machine-readable form (status: full checkpoint; list/inbox: arrays).
+catalog shows available definitions (name, origin, path); list shows run history.
+--json prints the machine-readable form (status: full checkpoint; catalog/list/inbox: arrays).
 list --status shows only runs in one state: ${RUN_STATUS_VALUES.join(", ")}.
 For run --json, stdout contains one launch result; consent and --wait progress use stderr.
 Consent still requires interactive stdin and stderr and explicit approval.
@@ -43,7 +45,7 @@ A bare name is looked up in ./.agav/workflows then ~/.agav/workflows (*.json, *.
 Enable both backgroundJobsEnabled and workflowsEnabled in ~/.agav/config.json. Approval nodes
 do not grant tool permissions.
 `;
-const COMMANDS = ["validate", "run", "list", "status", "inbox", "approve", "deny", "resume", "cancel"];
+const COMMANDS = ["catalog", "validate", "run", "list", "status", "inbox", "approve", "deny", "resume", "cancel"];
 export function isWorkflowHelp(argv: string[]): boolean {
   const [command, next] = argv;
   return !command || ["help", "--help", "-h"].includes(command)
@@ -101,10 +103,28 @@ export async function runWorkflowsCli(argv: string[], options: WorkflowCliOption
       }
       statusFilter = value as RunStatus;
     }
-    const json = args.includes("--json") && ["list", "status", "run", "inbox"].includes(command);
+    const json = args.includes("--json") && ["catalog", "list", "status", "run", "inbox"].includes(command);
     const [operand, ...rest] = command === "run" ? args : args.filter(arg => !(json && arg === "--json"));
     let target = operand;
-    if (command === "list" ? target !== undefined : command !== "inbox" && !target) throw new Error(command === "list" ? `Unexpected argument for workflows list: ${target}` : `Missing operand.\n${USAGE}`);
+    if (command === "catalog" || command === "list") {
+      if (target !== undefined) throw new Error(`Unexpected argument for workflows ${command}: ${target}`);
+    } else if (command !== "inbox" && !target) throw new Error(`Missing operand.\n${USAGE}`);
+    if (command === "catalog") {
+      const workflows = await discoverWorkflows(process.cwd(), { warn });
+      if (json) write(JSON.stringify(workflows, null, 2) + "\n");
+      else if (!workflows.length) write("No workflow definitions found.\n");
+      else {
+        let nameWidth = 0, originWidth = 0;
+        for (const { name, origin } of workflows) {
+          nameWidth = Math.max(nameWidth, name.length);
+          originWidth = Math.max(originWidth, origin.length);
+        }
+        for (const { name, origin, path } of workflows) {
+          write(`${name.padEnd(nameWidth)}  ${origin.padEnd(originWidth)}  ${path}\n`);
+        }
+      }
+      return 0;
+    }
     const isDecision = command === "approve" || command === "deny";
     if (command !== "run" && !isDecision && rest.length !== 0) throw new Error(`Unexpected or missing argument for workflows ${command}.`);
     if (isDecision && rest.length === 0) throw new Error(`Missing node or decision id for workflows ${command}.`);
