@@ -133,7 +133,7 @@ export function ResourceManager({ adapter, onExit, actions = [], onBusyChange, h
   });
   const canToggle = Boolean(adapter.setEnabled && item?.enabled !== undefined);
   const hints = form ? [keyHint(["tab", "up", "down"], "Field"), keyHint("enter", "Save"), keyHint("escape", "Cancel")] : view === "detail" ? [
-    keyHint(["up", "down"], "Scroll"), backHint, detailCanRemove && keyHint("d", removeLabel),
+    keyHint(["up", "down"], "Scroll"), keyHint(["pageup", "pagedown"], "Page"), backHint, detailCanRemove && keyHint("d", removeLabel),
     ...detailActions.map(actionHint),
   ].filter((label): label is string => typeof label === "string" && label !== "") : view === "delete" ? [keyHint("y", pendingConfirm?.label ?? removeLabel), keyHint(["n", "escape"], "Cancel")] : listHints(item, false);
   const hintExtraRows = wrappedRows(hints.join(HINT_SEPARATOR)) - 1;
@@ -144,6 +144,8 @@ export function ResourceManager({ adapter, onExit, actions = [], onBusyChange, h
     : 0;
   // Split remaining height between detail scroll (above) and controls line (below).
   const promptRows = detailLines ? Math.min(promptContentRows, Math.max(3, Math.floor((availableRows - 7) / 2))) : 0;
+  const promptViewportRows = Math.max(0, Math.min(promptRows, scrollHeight - 2));
+  const promptPageScroll = Math.max(1, promptViewportRows - 1);
   const promptOverflows = promptContentRows > promptRows;
   const promptExtraRows = promptRows + (promptOverflows ? 1 : 0);
   const detailContentRows = view === "detail" && detail?.detail
@@ -277,6 +279,8 @@ export function ResourceManager({ adapter, onExit, actions = [], onBusyChange, h
     if (detailLines && busyRef.current) {
       if (key.upArrow) promptScroll.current?.scrollBy(1);
       else if (key.downArrow) promptScroll.current?.scrollBy(-1);
+      else if (key.pageUp) promptScroll.current?.scrollBy(promptPageScroll);
+      else if (key.pageDown) promptScroll.current?.scrollBy(-promptPageScroll);
       return;
     }
     if (busyRef.current) return;
@@ -313,6 +317,8 @@ export function ResourceManager({ adapter, onExit, actions = [], onBusyChange, h
       if (key.escape || input === "b") back();
       else if (key.upArrow) scroll.current?.scrollBy(1);
       else if (key.downArrow) scroll.current?.scrollBy(-1);
+      else if (key.pageUp) scroll.current?.scrollBy(Math.max(1, scrollHeight - 1));
+      else if (key.pageDown) scroll.current?.scrollBy(-Math.max(1, scrollHeight - 1));
       else if (input === "d" && detailCanRemove && detailTarget) { confirmOrigin.current = { view: "detail", scrollOffset }; setPendingConfirm(removeConfirmation(detailTarget)); setView("delete"); }
       else {
         const action = detailActions.find((a) => a.key === input);
@@ -392,12 +398,12 @@ export function ResourceManager({ adapter, onExit, actions = [], onBusyChange, h
         </Box>)}
       </ScrollBox>
     </Box>
-    {detailLines && <ScrollBox height={Math.max(0, Math.min(promptRows, scrollHeight - 2))} controls={promptScroll} scrollOffset={promptOffset} onScrollChange={(offset) => {
+    {detailLines && <ScrollBox height={promptViewportRows} controls={promptScroll} scrollOffset={promptOffset} onScrollChange={(offset) => {
       if (Number.isFinite(promptOffset) || offset > 0) setPromptOffset(offset);
     }}>
       {detailLines.map((line, i) => <Text key={i} color="yellow">{line}</Text>)}
     </ScrollBox>}
-    {detailLines && promptOverflows && <Text dimColor>{keyHint(["up", "down"], "Scroll details")}</Text>}
+    {detailLines && promptOverflows && <Text dimColor>{keyHint(["up", "down", "pageup", "pagedown"], "Scroll details")}</Text>}
     {prompt ? <Text color="yellow" wrap={detailLines ? "wrap" : "truncate-end"}>{detailLines ? promptDetails!.controls : prompt}</Text> : busy && <Text color="yellow">Working…</Text>}
     {status && <Text color="yellow">{status}</Text>}
     {view === "list" && <Text dimColor>Page {page + 1}/{pages}{adapter.notice ? ` · ${adapter.notice}` : ""}</Text>}
