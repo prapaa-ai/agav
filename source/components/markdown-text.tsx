@@ -537,6 +537,116 @@ const BOX_DRAWING_RE = /[┌┐└┘├┤┬┴┼─│╔╗╚╝╠╣╦�
 
 const _markdownCache = new Map<string, string>();
 const MARKDOWN_CACHE_MAX = 300;
+// Longer text is not cached: streaming text changes every token, so caching
+// long strings wastes memory on entries that will never be re-read.
+const MARKDOWN_CACHE_TEXT_MAX = 2000;
+
+// Math delimiters pair up across blocks, and placeholders must avoid every
+// private-use character of the whole text, so neither can be rendered in parts.
+const WHOLE_TEXT_ONLY_RE = /[$\uE000-\uF8FF]|\\[([]/;
+
+/**
+ * Start of the last top-level block that follows a blank line and has a complete
+ * first line: later text can no longer change what precedes it. 0 when none.
+ */
+function settledLength(text: string, lexed: string, tokens: Token[]): number {
+  let offset = 0;
+  let line = 0;
+  let settledLine = 0;
+  let afterBlank = false;
+  for (const token of tokens) {
+    if (!lexed.startsWith(token.raw, offset)) return 0;
+    if (token.type !== "space" && afterBlank && lexed.includes("\n", offset)) settledLine = line;
+    offset += token.raw.length;
+    line += token.raw.split("\n").length - 1;
+    afterBlank = token.type === "space" || /\n[ \t]*\n$/.test(token.raw);
+  }
+  // Only fence info strings differ between `lexed` and `text`, so lines match.
+  let settled = 0;
+  for (; settledLine > 0; settledLine--) settled = text.indexOf("\n", settled) + 1;
+  return settled;
+}
+
+interface RenderedPart {
+  output: string;
+  /** How much of the text is settled, when it was rendered as a part. */
+  settled: number;
+}
+
+/** As a `part` the output keeps its trailing newlines; `null` when the text must be rendered whole. */
+function renderText(text: string, part: boolean): RenderedPart | null {
+  if (part && WHOLE_TEXT_ONLY_RE.test(text)) return null;
+  // Hide ASCII punctuation in converted math and inline code until *all* Markdown passes
+  // finish, including the legacy emphasis cleanup below. Each placeholder
+  // has the same terminal width as its character, so table sizing stays exact.
+  // Choose characters absent from the input to avoid corrupting literal PUA.
+  const literalCharacters = new Map<string, string>();
+  const placeholders = new Map<string, string>();
+  let nextPlaceholder = 0xe000;
+  const protectLiteral = (rendered: string) => rendered.replace(/[!-/:-@\[-`{-~]/g, (character) => {
+    let placeholder = placeholders.get(character);
+    if (placeholder === undefined) {
+      while (text.includes(String.fromCodePoint(nextPlaceholder))) nextPlaceholder++;
+      // The private-use area is finite; fall back to the original Markdown
+      // through renderMarkdown's catch rather than choose an unsafe marker.
+      if (nextPlaceholder > 0xf8ff) throw new Error("Literal placeholder space exhausted");
+      placeholder = String.fromCodePoint(nextPlaceholder++);
+      placeholders.set(character, placeholder);
+      literalCharacters.set(placeholder, character);
+    }
+    return placeholder;
+  });
+  const marked = getMarked();
+  const lexed = renderMathInMarkdown(stripUnsupportedFenceLanguages(text), protectLiteral);
+  const tokens = marked.lexer(lexed);
+  // A link reference definition changes links in every other block.
+  if (part && Object.keys(tokens.links).length > 0) return null;
+  const settled = part ? settledLength(text, lexed, tokens) : 0;
+  marked.walkTokens(tokens, (token) => {
+    if (token.type === "codespan") token.text = protectLiteral(token.text);
+    // A backslash escape (`\*`, `\_`, `` \` ``) is literal text: keep the
+    // emphasis cleanup below from reading it as a marker.
+    if (token.type === "escape") token.text = protectLiteral(token.text);
+    if (token.type === "code") {
+      // Render first so highlighting sees the real source, then hide the
+      // punctuation outside the SGR escapes from the prose cleanup below.
+      const rendered = marked.parser([token as Token]);
+      if (typeof rendered === "string") {
+        (token as { protectedOutput?: string }).protectedOutput = rendered
+          .split(new RegExp(`(${SGR_PATTERN})`))
+          .map((part, i) => (i % 2 === 1 ? part : protectLiteral(part)))
+          .join("");
+      }
+    }
+  });
+  const result = marked.parser(tokens);
+  if (typeof result !== "string") throw new Error("Markdown parser returned no text");
+  let cleaned = part ? result : result.replace(/\n+$/, "");
+  cleaned = cleaned.replace(/^(\s*)\* /gm, "$1• ");
+  const lines = cleaned.split("\n").map((line) => {
+    // Skip lines containing box-drawing characters (table borders/rows) —
+    // the bold/italic/code regexes would corrupt column alignment.
+    const stripped = stripAnsi(line);
+    // A rule nested in a blockquote or list item is indented by marked-terminal;
+    // shorten it so indent plus rule still fits the usable width and never wraps.
+    const rule = /^(\s*)(─+)$/.exec(stripped);
+    if (rule && rule[1]!.length + rule[2]!.length > currentWidth()) {
+      return rule[1] + chalk.dim("─".repeat(Math.max(1, currentWidth() - rule[1]!.length)));
+    }
+    if (BOX_DRAWING_RE.test(stripped)) return line;
+
+    const headingMatch = stripped.match(/^(#{1,3})\s+(.+)$/);
+    if (headingMatch) {
+      return "\n" + chalk.bold.cyan(headingMatch[2]!);
+    }
+    return line
+      .replace(/\*\*([^*]+)\*\*/g, (_match, bold) => chalk.bold(bold))
+      .replace(/\*([^*]+)\*/g, (_match, em) => chalk.italic(em))
+      .replace(/`([^`]+)`/g, (_match, code) => chalk.bold.yellow(code));
+  });
+  const output = lines.join("\n").replace(/[\uE000-\uF8FF]/g, (character) => literalCharacters.get(character) ?? character);
+  return { output, settled };
+}
 
 /** Renders markdown into terminal-friendly styled text. */
 export function renderMarkdown(text: string): string {
@@ -546,75 +656,8 @@ export function renderMarkdown(text: string): string {
   if (cached !== undefined) return cached;
 
   try {
-    // Hide ASCII punctuation in converted math and inline code until *all* Markdown passes
-    // finish, including the legacy emphasis cleanup below. Each placeholder
-    // has the same terminal width as its character, so table sizing stays exact.
-    // Choose characters absent from the input to avoid corrupting literal PUA.
-    const literalCharacters = new Map<string, string>();
-    const placeholders = new Map<string, string>();
-    let nextPlaceholder = 0xe000;
-    const protectLiteral = (rendered: string) => rendered.replace(/[!-/:-@\[-`{-~]/g, (character) => {
-      let placeholder = placeholders.get(character);
-      if (placeholder === undefined) {
-        while (text.includes(String.fromCodePoint(nextPlaceholder))) nextPlaceholder++;
-        // The private-use area is finite; fall back to the original Markdown
-        // through renderMarkdown's catch rather than choose an unsafe marker.
-        if (nextPlaceholder > 0xf8ff) throw new Error("Literal placeholder space exhausted");
-        placeholder = String.fromCodePoint(nextPlaceholder++);
-        placeholders.set(character, placeholder);
-        literalCharacters.set(placeholder, character);
-      }
-      return placeholder;
-    });
-    const marked = getMarked();
-    const tokens = marked.lexer(renderMathInMarkdown(stripUnsupportedFenceLanguages(text), protectLiteral));
-    marked.walkTokens(tokens, (token) => {
-      if (token.type === "codespan") token.text = protectLiteral(token.text);
-      // A backslash escape (`\*`, `\_`, `` \` ``) is literal text: keep the
-      // emphasis cleanup below from reading it as a marker.
-      if (token.type === "escape") token.text = protectLiteral(token.text);
-      if (token.type === "code") {
-        // Render first so highlighting sees the real source, then hide the
-        // punctuation outside the SGR escapes from the prose cleanup below.
-        const rendered = marked.parser([token as Token]);
-        if (typeof rendered === "string") {
-          (token as { protectedOutput?: string }).protectedOutput = rendered
-            .split(new RegExp(`(${SGR_PATTERN})`))
-            .map((part, i) => (i % 2 === 1 ? part : protectLiteral(part)))
-            .join("");
-        }
-      }
-    });
-    const result = marked.parser(tokens);
-    if (typeof result !== "string") return text;
-    let cleaned = result.replace(/\n+$/, "");
-    cleaned = cleaned.replace(/^(\s*)\* /gm, "$1• ");
-    const lines = cleaned.split("\n").map((line) => {
-      // Skip lines containing box-drawing characters (table borders/rows) —
-      // the bold/italic/code regexes would corrupt column alignment.
-      const stripped = stripAnsi(line);
-      // A rule nested in a blockquote or list item is indented by marked-terminal;
-      // shorten it so indent plus rule still fits the usable width and never wraps.
-      const rule = /^(\s*)(─+)$/.exec(stripped);
-      if (rule && rule[1]!.length + rule[2]!.length > currentWidth()) {
-        return rule[1] + chalk.dim("─".repeat(Math.max(1, currentWidth() - rule[1]!.length)));
-      }
-      if (BOX_DRAWING_RE.test(stripped)) return line;
-
-      const headingMatch = stripped.match(/^(#{1,3})\s+(.+)$/);
-      if (headingMatch) {
-        return "\n" + chalk.bold.cyan(headingMatch[2]!);
-      }
-      return line
-        .replace(/\*\*([^*]+)\*\*/g, (_match, bold) => chalk.bold(bold))
-        .replace(/\*([^*]+)\*/g, (_match, em) => chalk.italic(em))
-        .replace(/`([^`]+)`/g, (_match, code) => chalk.bold.yellow(code));
-    });
-    const output = lines.join("\n").replace(/[\uE000-\uF8FF]/g, (character) => literalCharacters.get(character) ?? character);
-    // Only cache if the text is short enough to benefit from caching.
-    // Streaming text changes every token, so caching long strings wastes
-    // memory on entries that will never be re-read.
-    if (text.length <= 2000) {
+    const { output } = renderText(text, false)!;
+    if (text.length <= MARKDOWN_CACHE_TEXT_MAX) {
       if (_markdownCache.size >= MARKDOWN_CACHE_MAX) {
         // Evict oldest entry
         const firstKey = _markdownCache.keys().next().value;
@@ -626,6 +669,54 @@ export function renderMarkdown(text: string): string {
   } catch {
     return text;
   }
+}
+
+/**
+ * Renders a reply that grows by appended text. The returned function gives the
+ * same string as `renderMarkdown` for every text, but renders each settled
+ * block once and only re-renders the text after the last settled boundary.
+ */
+export function createStreamingMarkdown(): (text: string) => string {
+  let width = 0;
+  let seen = "";
+  let settled = 0;
+  let settledOutput = "";
+  let rejected = 0;
+  let whole = false;
+  return (text) => {
+    const columns = process.stdout.columns || 80;
+    if (columns !== width || !text.startsWith(seen)) {
+      settled = 0;
+      settledOutput = "";
+      rejected = 0;
+      whole = false;
+    }
+    width = columns;
+    seen = text;
+    if (whole || text.length <= MARKDOWN_CACHE_TEXT_MAX) return renderMarkdown(text);
+    try {
+      const tail = text.slice(settled);
+      let rest = renderText(tail, true);
+      const boundary = settled + (rest?.settled ?? 0);
+      if (rest && boundary > settled && boundary !== rejected) {
+        // Settle the blocks only if rendering them apart changes nothing.
+        const head = renderText(tail.slice(0, rest.settled), true);
+        const next = renderText(tail.slice(rest.settled), true);
+        if (head && next && head.output.endsWith("\n") && head.output + next.output === rest.output) {
+          settled = boundary;
+          settledOutput += head.output;
+          rest = next;
+        } else {
+          rejected = boundary;
+        }
+      }
+      if (rest) return (settledOutput + rest.output).replace(/\n+$/, "");
+    } catch {
+      // Fall through to the whole-text render and its own fallback.
+    }
+    whole = true;
+    return renderMarkdown(text);
+  };
 }
 
 interface Props {
