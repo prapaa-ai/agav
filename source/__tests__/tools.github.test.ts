@@ -324,3 +324,80 @@ describe("GitHub list author filtering", () => {
     expect(execFile).not.toHaveBeenCalled();
   });
 });
+
+describe("GitHub list comments", () => {
+  const mockGh = (stdout: string, exitCode = 0, stderr = "") => {
+    vi.mocked(execFile).mockReset();
+    vi.mocked(execFile).mockImplementation((...args: unknown[]) => {
+      const ghArgs = args[1] as string[];
+      const cb = args.at(-1) as (error: unknown, stdout: string, stderr: string) => void;
+      if (ghArgs[0] === "auth") cb(null, "", "");
+      else cb(exitCode === 0 ? null : Object.assign(new Error("gh failed"), { code: exitCode }), stdout, stderr);
+      return {} as ReturnType<typeof execFile>;
+    });
+  };
+
+  it.each([
+    ["list_issue_comments", "issue"],
+    ["list_pr_comments", "pr"],
+  ])("%s formats author, timestamp, and multiline body using the explicit repo", async (operation, kind) => {
+    mockGh(JSON.stringify({
+      comments: [
+        { author: { login: "alice" }, createdAt: "2026-01-02T03:04:05Z", body: "first\n- point" },
+        { author: { login: "bob" }, createdAt: "2026-01-03T00:00:00Z", body: "second" },
+      ],
+    }));
+
+    const result = await githubTool.execute({ operation, number: 7, repo: "owner/repo" });
+
+    expect(result).toEqual({
+      output: "@alice at 2026-01-02T03:04:05Z:\nfirst\n- point\n\n---\n\n@bob at 2026-01-03T00:00:00Z:\nsecond",
+      isError: false,
+    });
+    expect(vi.mocked(execFile).mock.calls.map((c) => c[1])).toEqual([
+      ["auth", "status"],
+      [kind, "view", "7", "--json", "comments", "--repo", "owner/repo"],
+    ]);
+  });
+
+  it("reports an item with no comments clearly", async () => {
+    mockGh(JSON.stringify({ comments: [] }));
+
+    const result = await githubTool.execute({ operation: "list_issue_comments", number: 7 });
+
+    expect(result).toEqual({ output: "No comments on issue #7.", isError: false });
+  });
+
+  it("truncates long output and says so", async () => {
+    const big = "x".repeat(15000);
+    mockGh(JSON.stringify({
+      comments: [
+        { author: { login: "a" }, createdAt: "t1", body: big },
+        { author: { login: "b" }, createdAt: "t2", body: big },
+      ],
+    }));
+
+    const result = await githubTool.execute({ operation: "list_pr_comments", number: 7 });
+
+    expect(result.isError).toBe(false);
+    expect(result.output.length).toBeLessThanOrEqual(20000 + 100);
+    expect(result.output).toContain("[Output truncated: showing 1 of 2 comment(s) on pr #7.]");
+  });
+
+  it("passes GitHub errors through as tool errors", async () => {
+    mockGh("", 1, "GraphQL: Could not resolve to an issue\n");
+
+    const result = await githubTool.execute({ operation: "list_issue_comments", number: 99999 });
+
+    expect(result).toEqual({ output: "GraphQL: Could not resolve to an issue\n", isError: true });
+  });
+
+  it.each([0, -1, 1.5, "7", undefined])("rejects number %s before calling gh", async (number) => {
+    mockGh("{}");
+
+    const result = await githubTool.execute({ operation: "list_pr_comments", number });
+
+    expect(result).toEqual({ output: "A positive integer issue or PR number is required.", isError: true });
+    expect(vi.mocked(execFile).mock.calls.map((c) => c[1])).toEqual([["auth", "status"]]);
+  });
+});

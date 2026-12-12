@@ -13,6 +13,36 @@ function run(args: string[]): Promise<{ stdout: string; stderr: string; exitCode
   });
 }
 
+const MAX_COMMENT_OUTPUT_CHARS = 20000;
+
+/** Render `gh ... view --json comments` output as bounded, readable text. */
+function formatComments(kind: "issue" | "pr", number: number, stdout: string): ToolResult {
+  let comments: Array<{ author?: { login?: string } | null; createdAt?: string; body?: string }>;
+  try {
+    const parsed = JSON.parse(stdout) as { comments?: unknown };
+    comments = Array.isArray(parsed.comments) ? parsed.comments : [];
+  } catch {
+    return { output: `Could not parse comments for ${kind} #${number}.`, isError: true };
+  }
+  if (comments.length === 0) return { output: `No comments on ${kind} #${number}.`, isError: false };
+
+  const blocks = comments.map((c) => `@${c.author?.login ?? "unknown"} at ${c.createdAt ?? "unknown time"}:\n${c.body ?? ""}`);
+  let output = "";
+  let shown = 0;
+  for (const block of blocks) {
+    const piece = (shown === 0 ? "" : "\n\n---\n\n") + block;
+    if (output.length + piece.length > MAX_COMMENT_OUTPUT_CHARS) break;
+    output += piece;
+    shown++;
+  }
+  if (shown === 0) output = blocks[0].slice(0, MAX_COMMENT_OUTPUT_CHARS);
+  if (shown < blocks.length) {
+    const count = shown === 0 ? "part of the first" : `${shown} of ${blocks.length}`;
+    output += `\n\n[Output truncated: showing ${count} comment(s) on ${kind} #${number}.]`;
+  }
+  return { output, isError: false };
+}
+
 /** Validate that the gh CLI is installed and already authenticated. */
 async function checkGh(host?: string): Promise<string | null> {
   const { exitCode, stderr } = await run(host ? ["auth", "status", "--hostname", host] : ["auth", "status"]);
@@ -28,7 +58,7 @@ export const githubTool: ToolDefinition = {
   schema: {
     name: "github",
     description:
-      "Interact with GitHub via the gh CLI. Supports creating/viewing PRs and issues and commenting on them. " +
+      "Interact with GitHub via the gh CLI. Supports creating/viewing PRs and issues, listing their comments, and commenting on them. " +
       "Requires the gh CLI to be installed and authenticated.",
     // Not marked destructive — loop.ts handles non-SAFE_TOOLS confirmation.
     // This avoids blocking read-only operations like view_pr and list_prs.
@@ -37,7 +67,18 @@ export const githubTool: ToolDefinition = {
       properties: {
         operation: {
           type: "string",
-          enum: ["create_pr", "view_pr", "list_prs", "create_issue", "view_issue", "list_issues", "comment_issue", "comment_pr"],
+          enum: [
+            "create_pr",
+            "view_pr",
+            "list_prs",
+            "create_issue",
+            "view_issue",
+            "list_issues",
+            "comment_issue",
+            "comment_pr",
+            "list_issue_comments",
+            "list_pr_comments",
+          ],
           description: "The GitHub operation to perform.",
         },
         repo: {
@@ -58,7 +99,7 @@ export const githubTool: ToolDefinition = {
         },
         number: {
           type: "number",
-          description: "PR or issue number (required for view and comment operations).",
+          description: "PR or issue number (required for view, list comments, and comment operations).",
         },
         state: {
           type: "string",
@@ -215,6 +256,15 @@ export const githubTool: ToolDefinition = {
           output: result.stdout || result.stderr || emptyMsg,
           isError: result.exitCode !== 0,
         };
+      }
+
+      case "list_issue_comments":
+      case "list_pr_comments": {
+        if (!positiveNumber) return { output: "A positive integer issue or PR number is required.", isError: true };
+        const kind = op === "list_pr_comments" ? "pr" : "issue";
+        const result = await runInRepo([kind, "view", String(number), "--json", "comments"]);
+        if (result.exitCode !== 0) return { output: result.stderr || result.stdout, isError: true };
+        return formatComments(kind, number as number, result.stdout);
       }
 
       case "comment_issue":
