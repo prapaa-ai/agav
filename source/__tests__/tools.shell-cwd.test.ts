@@ -6,8 +6,10 @@ vi.mock("../utils/sandbox.js", async original => ({
   detectSandboxBackend: vi.fn(() => "none"),
   getAvailableSandboxOverrides: vi.fn(() => []),
 }));
+import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { runInSandbox } from "../utils/sandbox.js";
+import { resolveShellCwd } from "../utils/shell-cwd.js";
 import { shellTool } from "../tools/shell.js";
 
 beforeEach(() => {
@@ -19,12 +21,26 @@ afterEach(() => vi.restoreAllMocks());
 describe("shell cwd option", () => {
   it("runs in the current directory when cwd is omitted", async () => {
     await shellTool.execute({ command: "echo harmless" });
-    expect(runInSandbox).toHaveBeenCalledWith(expect.objectContaining({ cwd: process.cwd() }));
+    expect(runInSandbox).toHaveBeenCalledWith(expect.objectContaining({ cwd: process.cwd(), workdir: process.cwd() }));
   });
 
   it("resolves a relative existing directory against the current directory", async () => {
     await shellTool.execute({ command: "echo harmless", cwd: "source" });
-    expect(runInSandbox).toHaveBeenCalledWith(expect.objectContaining({ cwd: resolve(process.cwd(), "source") }));
+    expect(runInSandbox).toHaveBeenCalledWith(expect.objectContaining({ workdir: realpathSync(resolve(process.cwd(), "source")) }));
+  });
+
+  it("keeps the sandbox writable root at the workspace when cwd points elsewhere", async () => {
+    await shellTool.execute({ command: "echo harmless", cwd: ".." });
+    expect(runInSandbox).toHaveBeenCalledWith(expect.objectContaining({
+      cwd: process.cwd(),
+      workdir: realpathSync(resolve(process.cwd(), "..")),
+    }));
+  });
+
+  it("reports whether a resolved cwd lies outside the workspace", () => {
+    expect(resolveShellCwd("source").outside).toBe(false);
+    expect(resolveShellCwd("..").outside).toBe(true);
+    expect(resolveShellCwd("no-such-dir-778").outside).toBe(false);
   });
 
   it("rejects a missing directory without running", async () => {

@@ -192,6 +192,7 @@ export type ConfirmToolFn = (
 import type { PermissionMode } from "../config/config.js";
 import { runHook, getHookForTool } from "./hooks.js";
 import { isDestructiveCommand } from "../utils/sandbox.js";
+import { resolveShellCwd } from "../utils/shell-cwd.js";
 import { boundToolResult } from "../utils/tool-output.js";
 import { checkWrite, formatWorkspaceWarning } from "../utils/workspace-guard.js";
 
@@ -309,6 +310,8 @@ function isAllowed(
   options: { requirePattern?: boolean } = {},
 ): boolean {
   if (!allowedTools || allowedTools.length === 0) return false;
+  // Rules are written for the workspace; a run_command elsewhere always needs its own decision.
+  if (toolName === "run_command" && typeof input.cwd === "string" && resolveShellCwd(input.cwd).outside) return false;
 
   const primaryInput =
     toolName === "run_command" ? String(input.command ?? "")
