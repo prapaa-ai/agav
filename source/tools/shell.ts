@@ -1,4 +1,6 @@
 import { StringDecoder } from "node:string_decoder";
+import { resolve } from "node:path";
+import { stat } from "node:fs/promises";
 import { tempOutputManager, type TemporaryOutput } from "../utils/temp-output.js";
 import type { ToolDefinition, ToolResult } from "./types.js";
 import {
@@ -150,6 +152,10 @@ export const shellTool: ToolDefinition = {
           default: DEFAULT_TIMEOUT,
           description: "Command timeout in milliseconds. Omit for 30000; use a longer timeout for builds or dependency installation (maximum 120000).",
         },
+        cwd: {
+          type: "string",
+          description: "Optional working directory for the command. Relative paths resolve against the current working directory. Must be an existing directory. Omit to run in the current working directory.",
+        },
         sandbox: {
           type: "string",
           enum: ["seatbelt", "bubblewrap", "docker", "windows", "none"],
@@ -168,6 +174,22 @@ export const shellTool: ToolDefinition = {
     const command = String(input.command);
     // Pass through to the shared runtime validator, including malformed values.
     const forceBackend = input.sandbox as SandboxBackend | undefined;
+
+    let cwd = process.cwd();
+    if (input.cwd !== undefined) {
+      if (typeof input.cwd !== "string" || input.cwd.length === 0) {
+        return { output: "Invalid cwd: expected a non-empty directory path.", isError: true };
+      }
+      const requested = resolve(process.cwd(), input.cwd);
+      const info = await stat(requested).catch(() => null);
+      if (!info) {
+        return { output: `Invalid cwd: directory does not exist: ${requested}`, isError: true };
+      }
+      if (!info.isDirectory()) {
+        return { output: `Invalid cwd: not a directory: ${requested}`, isError: true };
+      }
+      cwd = requested;
+    }
 
     if (isDestructiveCommand(command)) {
       return {
@@ -190,7 +212,7 @@ export const shellTool: ToolDefinition = {
     try {
       const result = await runInSandbox({
         command,
-        cwd: process.cwd(),
+        cwd,
         timeout,
         maxBuffer: MAX_OUTPUT * 2,
         forceBackend,
