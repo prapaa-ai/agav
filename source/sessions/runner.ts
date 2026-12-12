@@ -83,6 +83,7 @@ export async function createSessionExecution(store: SessionRuntimeStore, config:
     ...checkpoint, id, generation: randomUUID(), cwd: input.cwd ?? process.cwd(),
     model: config.model, provider: config.provider, effort: config.effort, maxTokens: config.maxTokens,
     connection: { openaiApi: config.openaiApi, openaiBaseURL: config.openaiBaseURL ?? (config.provider === "openai" ? process.env["OPENAI_BASE_URL"] : undefined),
+      openaiChatOutputLimitField: config.openaiChatOutputLimitField,
       ollamaEndpoint: config.ollamaEndpoint, ollamaHost: config.ollamaHost, ollamaPort: config.ollamaPort,
       vertexAILocation: config.vertexAILocation },
     // This is a new request. Restored prompt metadata describes the last request only.
@@ -120,6 +121,7 @@ export function sessionExecutionConfig(record: SessionRuntimeRecord, local: Agav
   const config: AgavConfig = {
     ...local, ...(record.connection ? {
       openaiApi: record.connection.openaiApi, openaiBaseURL: record.connection.openaiBaseURL,
+      openaiChatOutputLimitField: record.connection.openaiChatOutputLimitField,
       ollamaEndpoint: record.connection.ollamaEndpoint, ollamaHost: record.connection.ollamaHost,
       ollamaPort: record.connection.ollamaPort, vertexAILocation: record.connection.vertexAILocation,
     } : {}), provider: record.provider, model: record.model, effort: record.effort ?? local.effort,

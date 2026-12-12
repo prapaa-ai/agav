@@ -3,6 +3,8 @@ import Anthropic from "@anthropic-ai/sdk";
 import OpenAI from "openai";
 import { AnthropicProvider } from "../providers/anthropic.js";
 import { OpenAIProvider } from "../providers/openai.js";
+import { createProvider } from "../providers/registry.js";
+import type { AgavConfig } from "../config/config.js";
 import type { LLMProvider, StreamEvent, StreamParams } from "../providers/types.js";
 
 // Each SDK stamps its own package version into x-stainless-package-version.
@@ -140,8 +142,22 @@ describe("real SDK SSE transport (installed Anthropic / OpenAI SDKs)", () => {
     // 7.27 preserves repeated base-URL query parameters, not just the last one.
     expect(req.url.searchParams.getAll("tag")).toEqual(["one", "two"]);
     expect(req.headers.get("x-stainless-package-version")).toBe(openaiVersion);
-    expect(req.body).toMatchObject({ stream: true, max_completion_tokens: 128, stream_options: { include_usage: true } });
-    expect(req.body).not.toHaveProperty("max_tokens");
+    expect(req.body).toMatchObject({ stream: true, max_tokens: 128, stream_options: { include_usage: true } });
+    expect(req.body).not.toHaveProperty("max_completion_tokens");
+  });
+
+  it("uses the explicitly configured gateway field at the SDK boundary", async () => {
+    fetchMock.mockResolvedValueOnce(sseResponse(sse(chatChunk({ content: "ok" }))
+      + sse(chatChunk({}, "stop")) + "data: [DONE]\r\n\r\n"));
+    const provider = createProvider({
+      provider: "openai", openaiApi: "chat", openaiApiKey: "offline-test-key",
+      openaiBaseURL: gateway, openaiChatOutputLimitField: "max_completion_tokens",
+    } as AgavConfig);
+
+    expect(await collect(provider)).toContainEqual({ type: "text_delta", text: "ok" });
+    const { body } = request();
+    expect(body.max_completion_tokens).toBe(128);
+    expect(body).not.toHaveProperty("max_tokens");
   });
 
   it("runs OpenAI responses.create and maps output item IDs to function call IDs", async () => {

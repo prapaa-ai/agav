@@ -37,7 +37,7 @@ export interface SessionRuntimeRecord extends TranscriptCheckpoint {
   effort?: EffortLevel;
   maxTokens?: number;
   /** Non-secret provider routing selected by the ongoing session. Headers/credentials are reloaded. */
-  connection?: Pick<AgavConfig, "openaiApi" | "openaiBaseURL" | "ollamaEndpoint" | "ollamaHost" | "ollamaPort" | "vertexAILocation">;
+  connection?: Pick<AgavConfig, "openaiApi" | "openaiBaseURL" | "openaiChatOutputLimitField" | "ollamaEndpoint" | "ollamaHost" | "ollamaPort" | "vertexAILocation">;
   systemPrompt?: string;
   /** Component spans of `systemPrompt` for `/usage` attribution. */
   systemPromptSegments?: import("../utils/usage-attribution.js").PromptSegment[];

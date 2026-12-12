@@ -96,6 +96,73 @@ describe("OpenAIProvider chat streaming", () => {
     expect(callArgs.max_tokens).toBeUndefined();
   });
 
+  it("uses max_tokens by default for a custom OpenAI Chat Completions endpoint", async () => {
+    mockChatStream([{ choices: [{ delta: { content: "ok" }, finish_reason: "stop" }] }]);
+    const provider = new OpenAIProvider("test-key", "chat", { baseURL: "https://gateway.example.invalid/v1" });
+
+    await collectEvents(provider, { maxTokens: 1024 });
+
+    expect(createChatCompletion).toHaveBeenCalledTimes(1);
+    expect(createChatCompletion.mock.calls[0]?.[0]).toMatchObject({ max_tokens: 1024 });
+    expect(createChatCompletion.mock.calls[0]?.[0]).not.toHaveProperty("max_completion_tokens");
+  });
+
+  it("uses the alternate field only for that gateway model after a field rejection", async () => {
+    mockChatStream([{ choices: [{ delta: { content: "ok" }, finish_reason: "stop" }] }]);
+    createChatCompletion.mockRejectedValueOnce(Object.assign(new Error("Unsupported parameter: 'max_tokens'."), {
+      status: 400, param: "max_tokens", code: "unsupported_parameter",
+    }));
+    const provider = new OpenAIProvider("test-key", "chat", { baseURL: "https://gateway.example.invalid/v1" });
+
+    await collectEvents(provider, { model: "server/new", maxTokens: 2048 });
+    await collectEvents(provider, { model: "server/new", maxTokens: 4096 });
+    await collectEvents(provider, { model: "server/old", maxTokens: 512 });
+
+    expect(createChatCompletion.mock.calls.map(([request]) => [request.max_tokens, request.max_completion_tokens]))
+      .toEqual([[2048, undefined], [undefined, 2048], [undefined, 4096], [512, undefined]]);
+  });
+
+  it("honors OPENAI_BASE_URL and retries a named unsupported field even without a structured param", async () => {
+    mockChatStream([{ choices: [{ delta: { content: "ok" }, finish_reason: "stop" }] }]);
+    createChatCompletion.mockRejectedValueOnce(Object.assign(new Error("Unknown argument: max_tokens"), { status: 400 }));
+    vi.stubEnv("OPENAI_BASE_URL", "https://gateway.example.invalid/v1");
+    try {
+      await collectEvents(new OpenAIProvider("test-key", "chat"), { maxTokens: 80 });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(createChatCompletion.mock.calls.map(([request]) => [request.max_tokens, request.max_completion_tokens]))
+      .toEqual([[80, undefined], [undefined, 80]]);
+  });
+
+  it("uses an explicit custom gateway field without probing the alternative", async () => {
+    const unsupported = Object.assign(new Error("Unsupported parameter: 'max_completion_tokens'."), {
+      status: 400, param: "max_completion_tokens", code: "unsupported_parameter",
+    });
+    createChatCompletion.mockRejectedValueOnce(unsupported);
+    const provider = new OpenAIProvider("test-key", "chat", {
+      baseURL: "https://gateway.example.invalid/v1",
+      chatOutputLimitField: "max_completion_tokens",
+    });
+
+    await expect(collectEvents(provider, { maxTokens: 900 })).rejects.toBe(unsupported);
+    expect(createChatCompletion).toHaveBeenCalledOnce();
+    expect(createChatCompletion.mock.calls[0]?.[0]).toMatchObject({ max_completion_tokens: 900 });
+    expect(createChatCompletion.mock.calls[0]?.[0]).not.toHaveProperty("max_tokens");
+  });
+
+  it.each([
+    ["max_tokens must be positive", "max_tokens"],
+    ["internal_max_tokens is not supported", undefined],
+  ])("does not retry unrelated gateway failure %s", async (message, param) => {
+    const failure = Object.assign(new Error(message), { status: 400, param });
+    createChatCompletion.mockRejectedValueOnce(failure);
+    const provider = new OpenAIProvider("test-key", "chat", { baseURL: "https://gateway.example.invalid/v1" });
+
+    await expect(collectEvents(provider)).rejects.toBe(failure);
+    expect(createChatCompletion).toHaveBeenCalledTimes(1);
+  });
+
   it("emits thinking_delta when reasoning is in delta", async () => {
     mockChatStream([
       { choices: [{ delta: { reasoning: "Thinking deeply..." } }] },
