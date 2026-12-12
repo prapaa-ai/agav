@@ -1,8 +1,11 @@
+import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { createElement, type ComponentProps } from "react";
 import { expect, it, vi } from "vitest";
-import StreamingResponse from "../components/streaming-response.js";
+import StreamingResponse, { formatRetryStatus } from "../components/streaming-response.js";
 import render from "../ink/render.js";
+import Ink from "../ink/ink.js";
+import { stripAnsi } from "../utils/wrap-text.js";
 
 async function expectResponse(props: Partial<ComponentProps<typeof StreamingResponse>>, expected: string) {
   const stdout = Object.assign(new PassThrough(), { columns: 80, rows: 24, isTTY: true });
@@ -28,4 +31,39 @@ it.each([
   [{ thinkingShortcut: "Ctrl+T", thinkingText: "" }, "Thinking..."],
 ])("renders the thinking state for %j", async (props, expected) => {
   await expectResponse(props, expected);
+});
+
+it("formats a retry as one line with the seconds left", () => {
+  const retry = { reason: "Overloaded\n{\"type\":\"overloaded_error\"}", attempt: 2, maxAttempts: 6, retryAt: 10_000 };
+  expect(formatRetryStatus(retry, 6_000)).toBe("Retrying in 4s... (attempt 2/6) · Request failed: Overloaded");
+  expect(formatRetryStatus(retry, 9_001)).toBe("Retrying in 1s... (attempt 2/6) · Request failed: Overloaded");
+  expect(formatRetryStatus(retry, 10_000)).toBe("Retrying... (attempt 2/6) · Request failed: Overloaded");
+  expect(formatRetryStatus(retry, 12_000)).toBe("Retrying... (attempt 2/6) · Request failed: Overloaded");
+});
+
+it("counts the retry down on one line in place of the thinking line", async () => {
+  const stdout = Object.assign(new PassThrough(), { columns: 100, rows: 24, isTTY: true });
+  const stdin = Object.assign(new EventEmitter(), { isTTY: true, setRawMode: vi.fn(), resume: vi.fn(), pause: vi.fn(), read: () => null }) as unknown as NodeJS.ReadStream;
+  const ink = new Ink({ stdout: stdout as unknown as NodeJS.WriteStream, stderr: stdout as unknown as NodeJS.WriteStream, stdin, patchConsole: false, exitOnCtrlC: false, alternateScreen: false, maxFps: 30 });
+  const rows = () => stripAnsi((ink as unknown as { lastOutput: string }).lastOutput).split("\n").map(row => row.trim()).filter(Boolean);
+  const show = (retry: ComponentProps<typeof StreamingResponse>["retry"]) =>
+    ink.render(createElement(StreamingResponse, { text: "", thinkingText: "", isLoading: true, retry }));
+  const retry = { reason: "Rate limited", attempt: 2, maxAttempts: 4, retryAt: Date.now() + 2_500 };
+  try {
+    show(retry);
+    await vi.waitFor(() => expect(rows()).toEqual([expect.stringMatching(/Retrying in 3s\.\.\. \(attempt 2\/4\) · Request failed: Rate limited$/)]));
+    // Redrawn by the line's own timer, without a new retry event.
+    await vi.waitFor(() => expect(rows()).toEqual([expect.stringMatching(/Retrying in 2s\.\.\. \(attempt 2\/4\) · Request failed: Rate limited$/)]), { timeout: 2_000 });
+    show({ ...retry, attempt: 3, retryAt: Date.now() + 3_500 });
+    await vi.waitFor(() => expect(rows()).toEqual([expect.stringMatching(/Retrying in 4s\.\.\. \(attempt 3\/4\) · Request failed: Rate limited$/)]));
+    // A long provider error is cut at the row end without losing the countdown.
+    const reason = `529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"},"request_id":"req_${"x".repeat(80)}"}`;
+    show({ ...retry, reason, retryAt: Date.now() + 4_500 });
+    await vi.waitFor(() => expect(rows()).toEqual([expect.stringMatching(/Retrying in 5s\.\.\. \(attempt 2\/4\) · Request failed: 529 \{/)]));
+    expect(rows()[0]!.length).toBeLessThanOrEqual(100);
+    show(null);
+    await vi.waitFor(() => expect(rows()).toEqual([expect.stringMatching(/Thinking\.\.\.$/)]));
+  } finally {
+    ink.unmount();
+  }
 });

@@ -36,12 +36,14 @@ describe("useAgent cancellation", () => {
     try {
       await instance.waitUntilRenderFlush();
       await agent!.submit("hello");
-      await vi.waitFor(() => expect(agent!.messages.some(message => message.content.includes("Retrying"))).toBe(true));
+      await vi.waitFor(() => expect(agent!.retryStatus).toMatchObject({ reason: "Rate limited", attempt: 2, maxAttempts: 6 }));
       expect(attempts).toBe(1);
       expect(agent!.isLoading).toBe(true);
       expect(agent!.messages.filter(message => message.isError)).toEqual([]);
       agent!.cancel();
       await vi.waitFor(() => expect(agent!.isLoading).toBe(false));
+      expect(agent!.retryStatus).toBeNull();
+      expect(agent!.messages.some(message => message.content.includes("Retrying"))).toBe(false);
       expect(attempts).toBe(1);
       expect(agent!.messages.filter(message => message.isError)).toEqual([]);
     } finally {
