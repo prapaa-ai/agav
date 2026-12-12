@@ -32,6 +32,10 @@ Explicit `--auto-accept` (`-y`) and `--deny-writes` flags at startup take preced
 
 Sensitive configuration fields are blocked from project-level `.agav/config.json` to prevent credential exfiltration and permission escalation when working in untrusted repositories. See [Configuration → Project config restrictions](/reference/configuration#project-config-restrictions) for the full list.
 
+### run_command working directory
+
+`run_command`'s optional `cwd` changes only where a command starts. The sandbox's writable root is always the current workspace. An allow rule such as `run_command:npm *` never matches a `cwd` that resolves outside the workspace (symlinks resolved), so that call asks for approval, or is refused in a restricted allowlist mode.
+
 ### deny-writes mode
 
 In `deny-writes` mode, `edit_file`, `write_file`, and `edit_notebook`, and tools classified as destructive, are blocked even when allowlisted. A `run_command` not classified as destructive can execute when allowlisted. `fetch_url` mutations (POST, PUT, PATCH, and DELETE) are also blocked. This is not a universal read-only boundary: command classification is heuristic, and even a remote GET can have server-side effects. Do not rely on this mode alone to prevent external side effects.

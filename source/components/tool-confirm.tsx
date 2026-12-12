@@ -7,6 +7,7 @@ import type { DiffLine } from "../utils/diff.js";
 import { getTheme } from "../config/theme.js";
 import { KeybindingResolver, normalizeKeyEvent, type Keybindings } from "../config/keybindings.js";
 import { terminalToolValue } from "../utils/display-path.js";
+import { resolveShellCwd } from "../utils/shell-cwd.js";
 import { describeBackgroundConfirmation, detailViewport, parseBackgroundConfirmInput } from "./background-confirmation.js";
 import { type ConfirmResult, MAX_FEEDBACK_LENGTH, countGraphemes, truncateGraphemes } from "../agent/loop.js";
 import { isEscapeResidue } from "./input-prompt.js";
@@ -585,14 +586,20 @@ export default function ToolConfirm({ toolName, input, diffLines, mcpServerName,
   const mcpServer = mcpServerName ?? getMcpServerName(toolName);
   const theme = getTheme();
 
+  const shellDir = shellCommand !== undefined && typeof input.cwd === "string" ? resolveShellCwd(input.cwd) : undefined;
   /** Formats non-edit arguments into a compact confirmation preview. */
   const details = Object.entries(input)
     .filter(([k]) => k !== "old_string" && k !== "new_string" && k !== "content")
     .map(([k, v]) => {
+      if (k === "cwd" && shellDir !== undefined) {
+        // Show where the command starts, not the raw argument; flag directories outside the workspace.
+        const text = `  in ${shellDir.dir}${shellDir.outside ? " (outside workspace)" : ""}`;
+        return { key: k, text, truncated: false, warn: shellDir.outside };
+      }
       const formatted = terminalToolValue(k, v);
       const truncated = formatted.length > 80;
       const val = truncated ? formatted.slice(0, 80) + "..." : formatted;
-      return { key: k, text: `  ${k}: ${k === "command" && shellCommand !== undefined ? visibleCommand(val) : val}`, truncated };
+      return { key: k, text: `  ${k}: ${k === "command" && shellCommand !== undefined ? visibleCommand(val) : val}`, truncated, warn: false };
     });
 
   // Long diffs scroll in a region sized to the rows the rest of the prompt leaves free.
@@ -644,7 +651,7 @@ export default function ToolConfirm({ toolName, input, diffLines, mcpServerName,
       {summary && <Text dimColor>  {summary}</Text>}
       {shellCommand === undefined ? (
         details.length > 0 && <Text dimColor>{details.map(({ text }) => text).join("\n")}</Text>
-      ) : details.map(({ key, text, truncated }) => key !== "command" ? <Text key={key} dimColor>{text}</Text> : (
+      ) : details.map(({ key, text, truncated, warn }) => key !== "command" ? <Text key={key} dimColor={!warn} color={warn ? "red" : undefined}>{text}</Text> : (
         <React.Fragment key={key}>
             <HoverText dimColor onClick={clickCommand}>{commandExpanded ? "  command:" : text}</HoverText>
             {(commandExpanded || truncated) && <Text dimColor>{commandExpanded ? "  [E] Collapse" : "  [E]xpand"}</Text>}

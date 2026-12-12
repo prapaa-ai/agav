@@ -48,7 +48,7 @@ export function executeBufferedCommand(
 }
 import { platform } from "node:os";
 import { writeFileSync, unlinkSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative, sep } from "node:path";
 import { tmpdir, userInfo } from "node:os";
 
 export type SandboxBackend = "seatbelt" | "bubblewrap" | "docker" | "windows" | "none";
@@ -391,7 +391,8 @@ function resolvePath(p: string): string {
 }
 
 /** `sandbox-exec` argv that runs `inner` (file + its args) under the profile. */
-function seatbeltArgv(profilePath: string, cwd: string, inner: string[], policy: SandboxPathPolicy): { file: string; args: string[] } {
+/** `cwd` is always the writable workspace root; the command's start directory is set by the caller's spawn. */
+export function seatbeltArgv(profilePath: string, cwd: string, inner: string[], policy: SandboxPathPolicy): { file: string; args: string[] } {
   const home = resolvePath(process.env.HOME ?? "/tmp");
   const resolvedCwd = resolvePath(cwd);
   const tmp = resolvePath((process.env.TMPDIR ?? "/tmp").replace(/\/+$/, "") || "/tmp");
@@ -419,8 +420,12 @@ function seatbeltArgv(profilePath: string, cwd: string, inner: string[], policy:
   };
 }
 
-/** `bwrap` argv that runs `inner` (file + its args) under the workspace policy. */
-function bubblewrapArgv(cwd: string, inner: string[], network: SandboxNetwork, workspace: string, metadata: Array<{ source: string; target: string }> = []): { file: string; args: string[] } {
+/**
+ * `bwrap` argv that runs `inner` (file + its args) under the workspace policy.
+ * `cwd` is the writable workspace root; `workdir` is only the start directory
+ * and may be read-only (outside the workspace) without changing write access.
+ */
+export function bubblewrapArgv(cwd: string, inner: string[], network: SandboxNetwork, workspace: string, metadata: Array<{ source: string; target: string }> = [], workdir: string = cwd): { file: string; args: string[] } {
   const home = process.env.HOME ?? "/tmp";
   const scratch = ["/tmp", ...[".cache", ".config", ".npm", ".cargo"].map(dir => home + "/" + dir)];
   const scratchMounts = (paths: string[]) => paths.flatMap(path => [
@@ -461,7 +466,7 @@ function bubblewrapArgv(cwd: string, inner: string[], network: SandboxNetwork, w
       "--tmpfs", home + "/.aws",
       "--tmpfs", home + "/.gnupg",
       "--die-with-parent",
-      "--chdir", cwd,
+      "--chdir", workdir,
       ...inner,
     ],
   };
@@ -470,6 +475,7 @@ function bubblewrapArgv(cwd: string, inner: string[], network: SandboxNetwork, w
 function runSeatbelt(
   command: string,
   cwd: string,
+  workdir: string,
   timeout: number,
   maxBuffer: number,
   onOutput?: OutputCallback,
@@ -485,7 +491,7 @@ function runSeatbelt(
     try { executeProcess(
       file,
       args,
-      { timeout, maxBuffer, cwd, env: filterEnv() },
+      { timeout, maxBuffer, cwd: workdir, env: filterEnv() },
       onOutput,
       (error, stdout, stderr) => {
         profile.cleanup();
@@ -502,6 +508,7 @@ function runSeatbelt(
 function runBubblewrap(
   command: string,
   cwd: string,
+  workdir: string,
   timeout: number,
   maxBuffer: number,
   onOutput?: OutputCallback,
@@ -510,7 +517,7 @@ function runBubblewrap(
   let workspace: ReturnType<typeof prepareSandboxWorkspace>;
   try { workspace = prepareSandboxWorkspace(cwd, true); }
   catch (cause) { return Promise.resolve({ stdout: "", stderr: "", error: cause instanceof Error ? cause : new Error(String(cause)) }); }
-  const { file, args } = bubblewrapArgv(cwd, ["/bin/sh", "-c", command], sandboxNetwork, workspace.path, workspace.mounts);
+  const { file, args } = bubblewrapArgv(cwd, ["/bin/sh", "-c", command], sandboxNetwork, workspace.path, workspace.mounts, workdir);
   return new Promise((resolve) => {
     const finish = (error: Error | null, stdout: string, stderr: string) => {
       try {
@@ -558,11 +565,20 @@ function checkDockerSecurity(): Promise<DockerSecurity> {
 function runDocker(
   command: string,
   cwd: string,
+  workdir: string,
   timeout: number,
   maxBuffer: number,
   onOutput?: OutputCallback,
   signal?: AbortSignal,
 ): Promise<{ stdout: string; stderr: string; error: Error | null }> {
+  // Docker mounts only the workspace, so a start directory outside it cannot exist in the container.
+  if (!isWithinRoot(cwd, workdir)) {
+    return Promise.resolve({
+      stdout: "", stderr: "",
+      error: new Error(`Docker sandbox can only run commands inside the workspace (${cwd}); use another sandbox backend for ${workdir}.`),
+    });
+  }
+  const containerWorkdir = ["/workspace", ...relative(cwd, workdir).split(sep).filter(Boolean)].join("/");
   let uid = 1000;
   let gid = 1000;
   try {
@@ -600,7 +616,7 @@ function runDocker(
 
       dockerArgs.push(
         "-v", `${cwd}:/workspace`,
-        "-w", "/workspace",
+        "-w", containerWorkdir,
         "node:22-slim",
         "/bin/sh", "-c", command
       );
@@ -654,6 +670,7 @@ function runUnsandboxed(
 function runWindows(
   command: string,
   cwd: string,
+  workdir: string,
   timeout: number,
   maxBuffer: number,
   onOutput?: OutputCallback,
@@ -668,11 +685,11 @@ function runWindows(
   if (sandboxNetwork === "deny") return refuse(WINDOWS_SANDBOX_NETWORK_DENY_MESSAGE);
   if (!isWindowsSandboxHelperAvailable()) return refuse(WINDOWS_SANDBOX_UNAVAILABLE_MESSAGE);
   let prepared: ReturnType<typeof prepareWindowsSandboxRun>;
-  try { prepared = prepareWindowsSandboxRun({ cwd, invocation: windowsShellInvocation(command), env: filterEnv() }); }
+  try { prepared = prepareWindowsSandboxRun({ cwd, workdir, invocation: windowsShellInvocation(command), env: filterEnv() }); }
   catch (cause) { return refuse(cause); }
   return new Promise((resolve) => {
     try {
-      executeProcess(prepared.file, prepared.args, { timeout, maxBuffer, cwd, env: prepared.env }, onOutput,
+      executeProcess(prepared.file, prepared.args, { timeout, maxBuffer, cwd: workdir, env: prepared.env }, onOutput,
         (error, stdout, stderr) => { prepared.cleanup(); resolve({ stdout, stderr, error }); }, signal);
     } catch (cause) {
       prepared.cleanup();
@@ -711,10 +728,20 @@ export function isDestructiveCommand(command: string): boolean {
 
 export interface SandboxOptions {
   command: string;
-  cwd: string;
   timeout: number;
   maxBuffer: number;
   forceBackend?: SandboxBackend;
+  /**
+   * Workspace root: the writable boundary for every backend. Never widen this
+   * from model input; a requested directory belongs in `workdir`.
+   */
+  cwd: string;
+  /**
+   * Directory the command starts in. Defaults to `cwd`. It may lie outside the
+   * workspace: reads follow the backend's normal policy, and writes outside
+   * `cwd` stay denied. Docker cannot start outside the workspace and refuses.
+   */
+  workdir?: string;
   /** Trusted direct user shell only; never populate from model input. */
   allowUnsandboxed?: boolean;
   /** Direct user shell inheritance; only honored with forceBackend: "none". */
@@ -742,23 +769,24 @@ export async function runInSandbox(opts: SandboxOptions): Promise<{
     return { stdout: "", stderr: "", error: new Error("Command cancelled."), backend };
   }
 
+  const workdir = opts.workdir ?? opts.cwd;
   let result: { stdout: string; stderr: string; error: Error | null };
 
   switch (backend) {
     case "seatbelt":
-      result = await runSeatbelt(opts.command, opts.cwd, opts.timeout, opts.maxBuffer, opts.onOutput, opts.signal);
+      result = await runSeatbelt(opts.command, opts.cwd, workdir, opts.timeout, opts.maxBuffer, opts.onOutput, opts.signal);
       break;
     case "bubblewrap":
-      result = await runBubblewrap(opts.command, opts.cwd, opts.timeout, opts.maxBuffer, opts.onOutput, opts.signal);
+      result = await runBubblewrap(opts.command, opts.cwd, workdir, opts.timeout, opts.maxBuffer, opts.onOutput, opts.signal);
       break;
     case "docker":
-      result = await runDocker(opts.command, opts.cwd, opts.timeout, opts.maxBuffer, opts.onOutput, opts.signal);
+      result = await runDocker(opts.command, opts.cwd, workdir, opts.timeout, opts.maxBuffer, opts.onOutput, opts.signal);
       break;
     case "windows":
-      result = await runWindows(opts.command, opts.cwd, opts.timeout, opts.maxBuffer, opts.onOutput, opts.signal);
+      result = await runWindows(opts.command, opts.cwd, workdir, opts.timeout, opts.maxBuffer, opts.onOutput, opts.signal);
       break;
     case "none":
-      result = await runUnsandboxed(opts.command, opts.cwd, opts.timeout, opts.maxBuffer, opts.onOutput, opts.signal, opts.allowUnsandboxed && opts.forceBackend === "none" && opts.inheritEnv);
+      result = await runUnsandboxed(opts.command, workdir, opts.timeout, opts.maxBuffer, opts.onOutput, opts.signal, opts.allowUnsandboxed && opts.forceBackend === "none" && opts.inheritEnv);
       break;
     default:
       throw new Error("Invalid sandbox backend.");
