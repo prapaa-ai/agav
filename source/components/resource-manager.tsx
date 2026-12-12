@@ -133,7 +133,7 @@ export function ResourceManager({ adapter, onExit, actions = [], onBusyChange, h
   });
   const canToggle = Boolean(adapter.setEnabled && item?.enabled !== undefined);
   const hints = form ? [keyHint(["tab", "up", "down"], "Field"), keyHint("enter", "Save"), keyHint("escape", "Cancel")] : view === "detail" ? [
-    keyHint(["up", "down"], "Scroll"), backHint, detailCanRemove && keyHint("d", removeLabel),
+    keyHint(["up", "down"], "Scroll"), keyHint(["pageup", "pagedown"], "Page"), backHint, detailCanRemove && keyHint("d", removeLabel),
     ...detailActions.map(actionHint),
   ].filter((label): label is string => typeof label === "string" && label !== "") : view === "delete" ? [keyHint("y", pendingConfirm?.label ?? removeLabel), keyHint(["n", "escape"], "Cancel")] : listHints(item, false);
   const hintExtraRows = wrappedRows(hints.join(HINT_SEPARATOR)) - 1;
@@ -313,6 +313,8 @@ export function ResourceManager({ adapter, onExit, actions = [], onBusyChange, h
       if (key.escape || input === "b") back();
       else if (key.upArrow) scroll.current?.scrollBy(1);
       else if (key.downArrow) scroll.current?.scrollBy(-1);
+      else if (key.pageUp) scroll.current?.scrollBy(scrollHeight);
+      else if (key.pageDown) scroll.current?.scrollBy(-scrollHeight);
       else if (input === "d" && detailCanRemove && detailTarget) { confirmOrigin.current = { view: "detail", scrollOffset }; setPendingConfirm(removeConfirmation(detailTarget)); setView("delete"); }
       else {
         const action = detailActions.find((a) => a.key === input);
