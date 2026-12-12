@@ -3,8 +3,7 @@ import { readdir, readFile, stat } from "node:fs/promises";
 import { resolve, join, relative, extname, basename } from "node:path";
 import { platform } from "node:os";
 import type { ToolDefinition, ToolResult } from "./types.js";
-
-const SKIP_DIRS = new Set(["node_modules", ".git", "build", "dist", ".next", ".venv", "__pycache__", "coverage"]);
+import { FILE_SCAN_SKIP_DIRS } from "../utils/file-scan-directories.js";
 const MAX_FILE_SIZE = 1_048_576; // 1 MB — skip files larger than this
 const DEFAULT_MAX_RESULTS = 100;
 const MAX_CONTEXT_LINES = 50;
@@ -169,7 +168,7 @@ async function nodeGrep(
       if (matches > limit) return;
       const fullPath = join(dir, entry.name);
       if (entry.isDirectory()) {
-        if (!SKIP_DIRS.has(entry.name)) {
+        if (!FILE_SCAN_SKIP_DIRS.has(entry.name)) {
           await walkDir(fullPath);
         }
       } else if (entry.isFile()) {
@@ -250,7 +249,7 @@ async function nativeGrep(
 ): Promise<{ stdout: string; stderr: string; code: number | string | null; root: string; relativeRoot?: string }> {
   // grep can exclude its explicit root too; searching "." bypasses only that
   // root's name, while still excluding generated directories below it.
-  const searchFromRoot = SKIP_DIRS.has(basename(searchPath)) &&
+  const searchFromRoot = FILE_SCAN_SKIP_DIRS.has(basename(searchPath)) &&
     await stat(searchPath).then((info) => info.isDirectory(), () => false);
   const args = filesOnly ? ["-rl", "-I", "--color=never"] : ["-rn", "-H", "--color=never"];
   args.push(fixedStrings ? "-F" : "-E");
@@ -271,7 +270,7 @@ async function nativeGrep(
     if (canApplyExclude) args.push(`--exclude=${exclude.glob}`);
   }
   args.push(
-    ...Array.from(SKIP_DIRS, (dir) => `--exclude-dir=${dir}`),
+    ...Array.from(FILE_SCAN_SKIP_DIRS, (dir) => `--exclude-dir=${dir}`),
     "-e", pattern, "--",
     searchFromRoot ? "." : searchPath,
   );

@@ -6,7 +6,9 @@ import { KeybindingResolver, PROMPT_ACTIONS, formatKeybinding, formatUsableKeybi
 import { loadPromptHistory, savePromptHistory } from "../config/prompt-history.js";
 import { writeClipboard } from "../ink/termio/clipboard.js";
 import { readdir, realpath } from "node:fs/promises";
-import { relative, resolve, sep } from "node:path";
+import { basename, relative, resolve, sep } from "node:path";
+import { getProjectFileIndex, rankProjectFiles } from "../utils/project-files.js";
+import { FILE_SCAN_SKIP_DIRS } from "../utils/file-scan-directories.js";
 import { ATTACHMENT_TILE_RE, attachmentTileScanner, attachmentTileForId } from "../utils/attachments.js";
 import { submissionCarriesApiKey } from "../account/credential-input.js";
 import { NO_EDITOR_MESSAGE, editInExternalEditor, externalEditorCommand, type ExternalEditResult } from "../utils/external-editor.js";
@@ -73,8 +75,6 @@ interface Props {
   /** Available agent names for /agent argument completion. */
   agentNames?: Array<{ name: string; description: string }>;
 }
-
-const EXCLUDED_DIRECTORIES = new Set([".git", "node_modules", "build", "dist"]);
 
 /** Default prompt prefix width: `"❯ "` is 2 chars. */
 const DEFAULT_PREFIX_WIDTH = 2;
@@ -657,6 +657,11 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
     setSelectedSuggestion(0);
   };
 
+  // Build the project file index in the background so the first `@` lookup is not blocked on it.
+  useEffect(() => {
+    void getProjectFileIndex(process.cwd());
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     if (!activeFileToken) {
@@ -667,7 +672,7 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
     const slash = query.lastIndexOf("/");
     const directoryPart = slash >= 0 ? query.slice(0, slash + 1) : "";
     const leaf = slash >= 0 ? query.slice(slash + 1) : query;
-    if (directoryPart.split("/").some((segment) => EXCLUDED_DIRECTORIES.has(segment))) {
+    if (directoryPart.split("/").some((segment) => FILE_SCAN_SKIP_DIRS.has(segment))) {
       setFileSuggestions([]);
       return;
     }
@@ -678,16 +683,38 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
         const [root, realDirectory] = await Promise.all([realpath(process.cwd()), realpath(directory)]);
         if (!isWithinRoot(root, realDirectory)) throw new Error("outside cwd");
         const entries = await readdir(realDirectory, { withFileTypes: true });
-        const suggestions = entries
-          .filter((entry) => !EXCLUDED_DIRECTORIES.has(entry.name))
+        const directoryMatches = entries
+          .filter((entry) => !FILE_SCAN_SKIP_DIRS.has(entry.name))
           .filter((entry) => leaf.startsWith(".") || !entry.name.startsWith("."))
           .filter((entry) => entry.name.toLowerCase().startsWith(leaf.toLowerCase()))
           .map((entry) => ({ name: entry.name, path: `${directoryPart}${entry.name}`, isDirectory: entry.isDirectory() }))
           .sort((a, b) => Number(b.isDirectory) - Number(a.isDirectory) || a.name.localeCompare(b.name))
           .slice(0, 10);
-        if (!cancelled) {
-          setFileSuggestions(suggestions);
-          setSelectedSuggestion(0);
+        if (cancelled) return;
+
+        const mergeSuggestions = (projectFiles: readonly string[] = []): FileSuggestion[] => {
+          const seen = new Set(directoryMatches.map((suggestion) => suggestion.path));
+          const projectMatches = rankProjectFiles(projectFiles, query, 10 + directoryMatches.length)
+            .filter((path) => !seen.has(path))
+            .map((path): FileSuggestion => ({ name: basename(path), path, isDirectory: false }));
+          if (directoryMatches.length === 0 || projectMatches.length === 0) {
+            return [...directoryMatches, ...projectMatches].slice(0, 10);
+          }
+          // Keep the strongest local matches and leave room for project-wide results.
+          const local = directoryMatches.slice(0, 5);
+          return [...local, ...projectMatches.slice(0, 10 - local.length), ...directoryMatches.slice(local.length)].slice(0, 10);
+        };
+
+        // Show the fast directory matches immediately, then merge in the project index when ready.
+        setFileSuggestions(mergeSuggestions());
+        setSelectedSuggestion(0);
+        if (slash < 0) {
+          try {
+            const projectFiles = await getProjectFileIndex(process.cwd());
+            if (!cancelled) setFileSuggestions(mergeSuggestions(projectFiles));
+          } catch {
+            // Keep the directory matches if the project index is unavailable.
+          }
         }
       } catch {
         if (!cancelled) setFileSuggestions([]);
