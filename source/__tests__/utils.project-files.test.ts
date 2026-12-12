@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { getProjectFileIndex, rankProjectFiles } from "../utils/project-files.js";
+import { getProjectFileIndex, invalidateProjectFileIndex, rankProjectFiles } from "../utils/project-files.js";
 
 describe("rankProjectFiles", () => {
   const files = [
@@ -70,6 +70,17 @@ describe("getProjectFileIndex", () => {
     const files = await getProjectFileIndex(root);
     expect(files).toContain("source/components/status-bar.tsx");
     expect(files.some((path) => path.startsWith("node_modules/"))).toBe(false);
+  });
+
+  it("refreshes immediately after the cached index is invalidated", async () => {
+    const initial = await getProjectFileIndex(root);
+    expect(initial).not.toContain("new-file.ts");
+
+    writeFileSync(join(root, "new-file.ts"), "");
+    expect(await getProjectFileIndex(root)).not.toContain("new-file.ts");
+
+    invalidateProjectFileIndex(root);
+    expect(await getProjectFileIndex(root)).toContain("new-file.ts");
   });
 
   it("never suggests a tracked symlink that points outside the workspace", async () => {

@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { lstat, readdir } from "node:fs/promises";
+import { FILE_SCAN_SKIP_DIRS } from "./file-scan-directories.js";
 
 /** Upper bound on indexed paths so very large repositories stay bounded in memory. */
 export const MAX_INDEXED_FILES = 50_000;
@@ -7,8 +8,7 @@ export const MAX_INDEXED_FILES = 50_000;
 /** Index entries older than this are rebuilt in the background on next access. */
 const INDEX_TTL_MS = 30_000;
 
-/** Directories never indexed by the fallback walk (or filtered from `git ls-files`). */
-const INDEX_SKIP_DIRS = new Set([".git", "node_modules", "build", "dist", ".next", ".venv", "__pycache__", "coverage"]);
+const MAX_LSTAT_CONCURRENCY = 64;
 
 interface IndexEntry {
   files: string[];
@@ -38,16 +38,22 @@ function gitListFiles(root: string): Promise<string[] | null> {
 
 /** Keeps only regular files: drops tracked symlinks (which may point outside the workspace) and deleted paths. */
 async function keepRegularFiles(root: string, paths: string[]): Promise<string[]> {
-  const checks = await Promise.all(
-    paths.map(async (path) => {
+  const files: string[] = [];
+  for (let start = 0; start < paths.length; start += MAX_LSTAT_CONCURRENCY) {
+    const checks = await Promise.all(paths.slice(start, start + MAX_LSTAT_CONCURRENCY).map(async (path) => {
       try {
         return (await lstat(`${root}/${path}`)).isFile() ? path : null;
       } catch {
         return null;
       }
-    }),
-  );
-  return checks.filter((path): path is string => path !== null);
+    }));
+    files.push(...checks.filter((path): path is string => path !== null));
+  }
+  return files;
+}
+
+function isIndexablePath(path: string): boolean {
+  return !path.split("/").some((segment) => FILE_SCAN_SKIP_DIRS.has(segment));
 }
 
 /** Breadth-first walk of `root` that skips excluded directories and stops at the cap. */
@@ -66,7 +72,7 @@ async function walkFiles(root: string): Promise<string[]> {
       if (files.length >= MAX_INDEXED_FILES) break;
       const childRel = rel ? `${rel}/${entry.name}` : entry.name;
       if (entry.isDirectory()) {
-        if (!INDEX_SKIP_DIRS.has(entry.name)) queue.push(childRel);
+        if (!FILE_SCAN_SKIP_DIRS.has(entry.name)) queue.push(childRel);
       } else if (entry.isFile()) {
         files.push(childRel);
       }
@@ -77,10 +83,15 @@ async function walkFiles(root: string): Promise<string[]> {
 
 async function buildIndex(root: string): Promise<string[]> {
   const fromGit = await gitListFiles(root);
-  const listed = fromGit ? await keepRegularFiles(root, fromGit) : await walkFiles(root);
-  return listed
-    .filter((path) => !path.split("/").some((segment) => INDEX_SKIP_DIRS.has(segment)))
-    .slice(0, MAX_INDEXED_FILES);
+  const listed = fromGit === null
+    ? await walkFiles(root)
+    : await keepRegularFiles(root, fromGit.filter(isIndexablePath).slice(0, MAX_INDEXED_FILES));
+  return listed.slice(0, MAX_INDEXED_FILES);
+}
+
+/** Invalidates cached project paths after tools that may change the workspace. */
+export function invalidateProjectFileIndex(root = process.cwd()): void {
+  indexes.delete(root);
 }
 
 /**

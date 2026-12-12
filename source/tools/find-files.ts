@@ -3,8 +3,7 @@ import { lstat, readdir } from "node:fs/promises";
 import { basename, join, relative, resolve } from "node:path";
 import { platform } from "node:os";
 import type { ToolDefinition, ToolResult } from "./types.js";
-
-const SKIP_DIRS = new Set(["node_modules", ".git", "build", "dist", ".next", ".venv", "__pycache__", "coverage"]);
+import { FILE_SCAN_SKIP_DIRS } from "../utils/file-scan-directories.js";
 const DEFAULT_MAX_RESULTS = 200;
 
 /** Convert a simple glob pattern like "*.tsx" or "config*" to a RegExp. */
@@ -32,7 +31,7 @@ async function nodeFind(searchPath: string, pattern: RegExp, limit: number): Pro
       if (results.length > limit) return;
       const fullPath = join(dir, entry.name);
       if (entry.isDirectory()) {
-        if (!SKIP_DIRS.has(entry.name)) {
+        if (!FILE_SCAN_SKIP_DIRS.has(entry.name)) {
           await walkDir(fullPath);
         }
       } else if (entry.isFile()) {
@@ -52,7 +51,7 @@ function nativeFind(pattern: string, searchPath: string): Promise<{ stdout: stri
   // -path uses glob matching on both BSD and GNU find. Exempt only the
   // literal starting root, even when it is itself an excluded directory.
   const rootPattern = searchPath.replace(/[\[\]*?\\]/g, (char) => "\\" + char);
-  const excludedNames = Array.from(SKIP_DIRS).flatMap((dir, i) =>
+  const excludedNames = Array.from(FILE_SCAN_SKIP_DIRS).flatMap((dir, i) =>
     i === 0 ? ["-name", dir] : ["-o", "-name", dir]);
   const args = [
     searchPath,

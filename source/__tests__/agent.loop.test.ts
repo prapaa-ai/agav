@@ -8,6 +8,7 @@ import { ConfirmationQueue } from "../agent/confirmation-queue.js";
 import { ToolRegistry } from "../tools/registry.js";
 import { updatePlanTool } from "../tools/plan.js";
 import { loadPlan, savePlan } from "../agent/planner.js";
+import { getProjectFileIndex } from "../utils/project-files.js";
 import type { LLMProvider, StreamEvent, StreamParams } from "../providers/types.js";
 import type { ToolDefinition } from "../tools/types.js";
 import type { AgentEvent } from "../agent/loop.js";
@@ -96,6 +97,32 @@ describe("runAgentLoop", () => {
     expect(messages[2]?.content[0]?.toolCallId).toBe(messages[3]?.content[0]?.toolCallId);
     expect(events).toContainEqual(expect.objectContaining({ type: "tool_result", output: "skill result" }));
     expect(events.at(-1)).toEqual({ type: "turn_complete" });
+  });
+
+  it("refreshes project-file suggestions after a successful file write", async () => {
+    const before = await getProjectFileIndex(cwd);
+    expect(before).not.toContain("newly-written.ts");
+
+    const provider = new MockProvider([
+      [
+        { type: "tool_call_start", toolCallId: "write-1", toolName: "write_file" },
+        { type: "tool_call_delta", toolCallId: "write-1", argsJson: JSON.stringify({ path: "newly-written.ts", content: "export {};" }) },
+        { type: "message_end", stopReason: "tool_use" },
+      ],
+      [{ type: "text_delta", text: "done" }, { type: "message_end", stopReason: "end_turn" }],
+    ]);
+    const tools = new ToolRegistry();
+    tools.register(createTool("write_file", async (input) => {
+      await writeFile(join(cwd, String(input.path)), String(input.content));
+      return { output: "written", isError: false };
+    }));
+
+    await collectEvents(runAgentLoop({
+      provider, conversation: new ConversationState(), toolRegistry: tools, model: "m",
+      permissionMode: "auto-accept", iterationsBudget: { remaining: 3, total: 3 },
+    }));
+
+    expect(await getProjectFileIndex(cwd)).toContain("newly-written.ts");
   });
 
   it.each(["execution", "result event"] as const)("aborts a seeded skill at budget exhaustion during %s without completing or draining steers", async (abortAt) => {
