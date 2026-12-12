@@ -3,7 +3,7 @@ import { main, parseArgs } from "../main.js";
 import { loadConfig, type AgavConfig } from "../config/config.js";
 import { loadOrgPolicy } from "../config/org-config.js";
 import { createProvider } from "../providers/registry.js";
-import { listSessions, loadSession } from "../config/history.js";
+import { findLatestSession, listSessions, loadSession } from "../config/history.js";
 import {
   applyConfigOverrides,
   parseConfigOverride,
@@ -24,7 +24,7 @@ vi.mock("../sessions/history.js", () => ({
 }));
 vi.mock("../config/keybindings.js", () => ({ setKeyHintCapabilities: () => {}, loadKeybindings: vi.fn(async () => ({})) }));
 vi.mock("../config/theme.js", () => ({ loadTheme: vi.fn() }));
-vi.mock("../config/history.js", () => ({ listSessions: vi.fn(async () => []), loadSession: vi.fn() }));
+vi.mock("../config/history.js", () => ({ listSessions: vi.fn(async () => []), findLatestSession: vi.fn(async () => null), loadSession: vi.fn() }));
 vi.mock("../providers/registry.js", () => ({ createProvider: vi.fn() }));
 vi.mock("../utils/auto-update.js", () => ({ checkAndUpdate: vi.fn() }));
 vi.mock("../utils/temp-output.js", () => ({ tempOutputManager: { pruneStale: vi.fn() } }));
@@ -357,7 +357,7 @@ describe("-c/--config production CLI behavior", () => {
   });
 
   it("pins provider and model against the last-session restore", async () => {
-    vi.mocked(listSessions).mockResolvedValue([{ provider: "anthropic", model: "session-model" }] as never);
+    vi.mocked(findLatestSession).mockResolvedValue({ provider: "anthropic", model: "session-model" } as never);
     process.argv = [process.execPath, "agav", "-P", "hello", "-c", "provider=ollama", "-c", "model=llama3.2"];
     await expect(main()).rejects.toThrow(providerReached);
     expect(createProvider).toHaveBeenLastCalledWith(expect.objectContaining({ provider: "ollama", model: "llama3.2" }));
@@ -396,7 +396,7 @@ describe("-c/--config production CLI behavior", () => {
   });
 
   it("control: without -c the last-session restore still adopts its model", async () => {
-    vi.mocked(listSessions).mockResolvedValue([{ provider: "anthropic", model: "session-model" }] as never);
+    vi.mocked(findLatestSession).mockResolvedValue({ provider: "anthropic", model: "session-model" } as never);
     process.argv = [process.execPath, "agav", "-P", "hello"];
     await expect(main()).rejects.toThrow(providerReached);
     expect(createProvider).toHaveBeenLastCalledWith(expect.objectContaining({ provider: "anthropic", model: "session-model" }));

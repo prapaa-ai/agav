@@ -1450,8 +1450,8 @@ export async function main() {
   /** Print the most recent resumable session and any background job notices. */
   async function showResumeHint() {
     try {
-      const { listSessions } = await import("./config/history.js");
-      const sessions = await listSessions();
+      const { findLatestSession } = await import("./config/history.js");
+      const latestSession = await findLatestSession();
       const jobLines = await Promise.race([
         backgroundJobExitLines(),
         new Promise<string[]>((resolve) => setTimeout(() => resolve([]), 2000).unref()),
@@ -1460,7 +1460,7 @@ export async function main() {
       if (detachedSessionRef.current) {
         lines.push(`Session ${detachedSessionRef.current} continues in the background.`);
         lines.push(`To resume: agav --resume ${detachedSessionRef.current}`);
-      } else if (sessions.length > 0) lines.push(`To resume: agav --resume ${sessions[0]!.id}`);
+      } else if (latestSession) lines.push(`To resume: agav --resume ${latestSession.id}`);
       lines.push(...jobLines);
       if (lines.length > 0) process.stderr.write(`\n${lines.map((line) => dim(line)).join("\n")}\n\n`);
     } catch { }
