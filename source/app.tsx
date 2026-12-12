@@ -2473,6 +2473,16 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
               updateAttachments([]);
               lastPasteRef.current = null;
             }}
+            onSyncAttachments={(ids) => {
+              composerEditVersionRef.current++;
+              const seen = new Set<number>();
+              updateAttachments(ids.flatMap((id) => {
+                if (seen.has(id)) return [];
+                seen.add(id);
+                return getAttachment(id) ?? [];
+              }));
+              lastPasteRef.current = null;
+            }}
             onRegisterReplace={(replace) => { replaceVoicePromptRef.current = replace; }}
             onRegisterRead={(read) => { readPromptRef.current = read; }}
             onRegisterInsert={(fn) => { insertLabelRef.current = fn; }}

@@ -33,6 +33,8 @@ interface Props {
   canExpandPaste?: boolean;
   onRemoveAttachment?: (id?: number) => void;
   onClearAttachments?: () => void;
+  /** Resyncs pending attachments from the tile IDs present after undo/redo. */
+  onSyncAttachments?: (ids: number[]) => void;
   /** Replace externally owned text without reporting it as a user edit. */
   onRegisterReplace?: (replace: (text: string, preserveCursor?: boolean) => void) => void;
   /** Keep the composer visible while another controller owns keyboard input. */
@@ -309,8 +311,15 @@ function matchingHistoryEntries(history: string[], prefix: string): string[] {
   return prefix === "" ? history : history.filter((entry) => entry.startsWith(prefix));
 }
 
+interface EditSnapshot {
+  value: string;
+  cursor: number;
+}
+
+const MAX_UNDO_HISTORY = 200;
+
 /** Renders the interactive prompt with history, completion, and paste handling. */
-export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPaste, canExpandPaste = false, onRemoveAttachment, onClearAttachments, onRegisterInsert, onRegisterReplace, onRegisterRead, onRegisterExpand, onOpenAttachment, onNotice, disabled, readOnly = false, ownsVoiceControls, suppressHistory = false, commands = [], keybindings, enhancedKeyboard = false, resumeUserMessages, agentLock, agentNames = [] }: Props) {
+export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPaste, canExpandPaste = false, onRemoveAttachment, onClearAttachments, onSyncAttachments, onRegisterInsert, onRegisterReplace, onRegisterRead, onRegisterExpand, onOpenAttachment, onNotice, disabled, readOnly = false, ownsVoiceControls, suppressHistory = false, commands = [], keybindings, enhancedKeyboard = false, resumeUserMessages, agentLock, agentNames = [] }: Props) {
   const { isRawModeSupported } = useStdin();
   const { stdout } = useStdout();
   const { suspendTerminal } = useApp();
@@ -336,6 +345,15 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
   const lastEmittedRef = useRef(value);
   const preferredColumnRef = useRef<number | null>(null);
   const viewportStartRef = useRef(0);
+  const undoStackRef = useRef<EditSnapshot[]>([]);
+  const redoStackRef = useRef<EditSnapshot[]>([]);
+  const typingGroupRef = useRef(false);
+
+  const resetEditHistory = () => {
+    undoStackRef.current = [];
+    redoStackRef.current = [];
+    typingGroupRef.current = false;
+  };
 
   // The parent also rewrites the buffer on its own — clearing it after a
   // submit, after a `!` shell command, when a wizard exits. A `value` we did
@@ -348,6 +366,7 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
     preferredColumnRef.current = null;
     liveRef.current = { value, cursor: value.length };
     lastEmittedRef.current = value;
+    resetEditHistory();
   }
 
   const text = liveRef.current.value;
@@ -362,7 +381,20 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
    * history-recall handlers themselves pass `keepHistory` to write the next
    * entry without resetting the state they are mid-walking.
    */
-  const applyEdit = (nextValue: string, nextCursor: number, keepHistory = false) => {
+  const applyEdit = (nextValue: string, nextCursor: number, keepHistory = false, typing = false) => {
+    const prev = liveRef.current;
+    if (nextValue !== prev.value) {
+      if (!typing || !typingGroupRef.current) {
+        undoStackRef.current.push({ value: prev.value, cursor: Math.min(prev.cursor, prev.value.length) });
+        if (undoStackRef.current.length > MAX_UNDO_HISTORY) {
+          undoStackRef.current.shift();
+        }
+      }
+      redoStackRef.current = [];
+      typingGroupRef.current = typing;
+    } else if (!typing) {
+      typingGroupRef.current = false;
+    }
     preferredColumnRef.current = null;
     liveRef.current = { value: nextValue, cursor: nextCursor };
     lastEmittedRef.current = nextValue;
@@ -376,6 +408,7 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
 
   /** Moves the caret without touching the text. */
   const moveCaret = (nextCursor: number) => {
+    typingGroupRef.current = false;
     preferredColumnRef.current = null;
     liveRef.current.cursor = nextCursor;
     bumpCursor((n) => n + 1);
@@ -436,6 +469,26 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
     applyEdit(val.slice(0, start) + val.slice(end), start);
     clearSelection();
     return true;
+  };
+
+  /** Step backward or forward through draft edit history. */
+  const stepEditHistory = (from: EditSnapshot[], to: EditSnapshot[]) => {
+    const snapshot = from.pop();
+    if (!snapshot) return;
+    const current = liveRef.current;
+    to.push({ value: current.value, cursor: Math.min(current.cursor, current.value.length) });
+    const nextCursor = Math.min(snapshot.cursor, snapshot.value.length);
+    typingGroupRef.current = false;
+    preferredColumnRef.current = null;
+    liveRef.current = { value: snapshot.value, cursor: nextCursor };
+    lastEmittedRef.current = snapshot.value;
+    historyIndexRef.current = -1;
+    draftRef.current = null;
+    clearSelection();
+    setSelectedSuggestion(0);
+    onSyncAttachments?.([...snapshot.value.matchAll(attachmentTileScanner())].map((tile) => Number(tile[1])));
+    emitValue(snapshot.value);
+    bumpCursor((n) => n + 1);
   };
 
   /**
@@ -728,6 +781,14 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
         return;
       }
 
+      if (match.action === "undo") {
+        stepEditHistory(undoStackRef.current, redoStackRef.current);
+        return;
+      }
+      if (match.action === "redo") {
+        stepEditHistory(redoStackRef.current, undoStackRef.current);
+        return;
+      }
       if (match.action === "clearInput") {
         clearSelection();
         applyEdit("", 0);
@@ -882,6 +943,7 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
             // second Enter instead of running it right away.
             if (selected.autoSubmit && selected.name.startsWith(partial)) {
               setSelectedSuggestion(0);
+              resetEditHistory();
               onSubmit(`/${selected.name}`);
             } else {
               completeSuggestionText(`/${selected.name} `);
@@ -893,6 +955,7 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
           const selected = matchingCommands[selectedSuggestion];
           if (selected && selected.autoSubmit && selected.name.startsWith(partial)) {
             setSelectedSuggestion(0);
+            resetEditHistory();
             onSubmit(`/${selected.name}`);
             return;
           }
@@ -986,12 +1049,14 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
       if (match.action === "newline" || match.action === "submit") {
         if (match.action === "newline") {
           // Replace selected text with the newline.
-          deleteSelection();
-          const v = liveRef.current.value;
-          const c = liveRef.current.cursor;
-          const before = v.slice(0, c);
-          const after = v.slice(c);
-          applyEdit(before + "\n" + after, c + 1);
+          const range = getSelectionRange();
+          if (range) {
+            const [start, end] = range;
+            clearSelection();
+            applyEdit(value.slice(0, start) + "\n" + value.slice(end), start + 1);
+          } else {
+            applyEdit(value.slice(0, cursorPos) + "\n" + value.slice(cursorPos), cursorPos + 1);
+          }
         } else {
           if (value.trim()) {
             // Never record input that carries an Agav API key in prompt history:
@@ -1009,6 +1074,7 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
               historyIndexRef.current = -1;
               draftRef.current = null;
             }
+            resetEditHistory();
             // No caret reset here. The parent clears the buffer only once it
             // has accepted the message, and the clamp above follows it down to
             // zero when it does. Resetting optimistically stranded the caret at
@@ -1088,12 +1154,15 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
       // arrives here and must still be inserted verbatim.
       if (input && !key.ctrl && !key.meta && !key.super && !isEscapeResidue(input)) {
         // If text is selected, replace it with the typed character.
-        deleteSelection();
-        const v = liveRef.current.value;
-        const c = liveRef.current.cursor;
-        const before = v.slice(0, c);
-        const after = v.slice(c);
-        applyEdit(before + input + after, c + input.length);
+        const range = getSelectionRange();
+        if (range) {
+          const [start, end] = range;
+          clearSelection();
+          applyEdit(value.slice(0, start) + input + value.slice(end), start + input.length);
+        } else {
+          const isTyping = input.length === 1 || Array.from(segmenter.segment(input)).length === 1;
+          applyEdit(value.slice(0, cursorPos) + input + value.slice(cursorPos), cursorPos + input.length, false, isTyping);
+        }
         setSelectedSuggestion(0);
       }
     },
