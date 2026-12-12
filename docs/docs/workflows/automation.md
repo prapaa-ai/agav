@@ -71,7 +71,7 @@ Run a trusted, non-interactive shell command once before automating it. Then wat
 /watch stop
 ```
 
-Only one watcher can be active; starting another replaces it. Changes are debounced by 300ms. Changes under `node_modules`, `.git`, and `build` are ignored. Watched commands run with a 30 second timeout and write output to stderr with a `[watch]` prefix. Watch mode ends when Agav exits.
+Only one watcher can be active; starting another replaces it. Changes are debounced by 300ms. Changes under `node_modules`, `.git`, and `build` are ignored. Watched commands run with a 30 second timeout. In the interactive UI, each run that prints output or fails adds a `/watch` entry to the transcript with the changed file, the command, and its exit status; open the tool detail panel to read the full output. Successful runs with no output add nothing. Watch results are shown only to you and are not sent to the model. Without the interactive UI, results are written to stderr with an `[AUTOMATION /watch]` prefix. Watch mode ends when Agav exits.
 
 Watch commands currently launch directly through `/bin/sh -c` rather than through the normal `run_command` sandbox and confirmation flow, so configure only commands you trust. Avoid commands that deploy, modify data, or require interactive input.
 

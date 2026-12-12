@@ -1662,6 +1662,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
             showStatus: (text: string) => {
               setSystemMessages([{ id: `sys-${++sysMessageId}`, role: "system", content: text }]);
             },
+            addDisplayMessage,
             clearMessages: () => {
               updateQueue([]);
               setQueueBlocked(false);

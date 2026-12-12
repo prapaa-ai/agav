@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi, type MockInstance } from "vitest";
 
 const watchers: Array<{ listener: (event: string, filename: string | null) => void; close: ReturnType<typeof vi.fn> }> = [];
 
@@ -166,6 +166,88 @@ describe("/watch command failures", () => {
     expect(written).toContain("a.ts changed → false-cmd failed with exit code 2");
     expect(latestWatcher().close).not.toHaveBeenCalled();
     expect(await run("")).toMatchObject({ text: expect.stringContaining("Watcher: Active") });
+  });
+});
+
+describe("/watch results in the interactive transcript", () => {
+  type ExecCallback = (err: (Error & { code?: number; killed?: boolean }) | null, stdout: string, stderr: string) => void;
+  const addDisplayMessage = vi.fn();
+  const uiContext = { showStatus: vi.fn(), addDisplayMessage } as unknown as CommandContext;
+  let stderrWrite: MockInstance<typeof process.stderr.write>;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    watchers.length = 0;
+    execFileMock.mockReset();
+    addDisplayMessage.mockClear();
+    stderrWrite = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+  });
+
+  afterEach(async () => {
+    await run("stop");
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  const triggerRun = (file = "a.ts"): ExecCallback => {
+    latestWatcher().listener("change", file);
+    vi.advanceTimersByTime(DEBOUNCE_MS);
+    return execFileMock.mock.calls.at(-1)![3] as unknown as ExecCallback;
+  };
+
+  it("adds a failed run as a tool entry with the file, command, exit status and output, not stderr", async () => {
+    await watchCommand.execute("source npm test", uiContext);
+    triggerRun()(Object.assign(new Error("Command failed"), { code: 2 }), "line 1\nline 2\n", "boom\n");
+
+    expect(addDisplayMessage).toHaveBeenCalledTimes(1);
+    expect(addDisplayMessage.mock.calls[0]![0]).toMatchObject({
+      role: "tool",
+      toolName: "watch",
+      toolDisplayName: "/watch · a.ts changed → npm test",
+      content: "failed with exit code 2\nline 1\nline 2\nboom",
+      isError: true,
+    });
+    expect(stderrWrite).not.toHaveBeenCalled();
+  });
+
+  it("reports a timeout and a successful run with output, each with its own id", async () => {
+    await watchCommand.execute("source npm test", uiContext);
+    triggerRun()(Object.assign(new Error("timeout"), { killed: true }), "", "");
+    triggerRun("b.ts")(null, "all good\n", "");
+
+    const [timedOut, succeeded] = addDisplayMessage.mock.calls.map((call) => call[0]);
+    expect(timedOut).toMatchObject({ toolDisplayName: "/watch · a.ts changed → npm test", content: "timed out", isError: true });
+    expect(succeeded).toMatchObject({ toolDisplayName: "/watch · b.ts changed → npm test", content: "exited with code 0\nall good", isError: false });
+    expect(timedOut.id).not.toBe(succeeded.id);
+    expect(stderrWrite).not.toHaveBeenCalled();
+  });
+
+  it("stays quiet for a successful run with no output", async () => {
+    await watchCommand.execute("source npm test", uiContext);
+    triggerRun()(null, "", "");
+
+    expect(addDisplayMessage).not.toHaveBeenCalled();
+    expect(stderrWrite).not.toHaveBeenCalled();
+  });
+
+  it("does not send watch output to the model", async () => {
+    const submit = vi.fn();
+    const handleSubmit = vi.fn();
+    await watchCommand.execute("source npm test", { ...uiContext, submit, handleSubmit } as unknown as CommandContext);
+    triggerRun()(Object.assign(new Error("Command failed"), { code: 1 }), "error", "");
+
+    expect(addDisplayMessage).toHaveBeenCalledTimes(1);
+    expect(submit).not.toHaveBeenCalled();
+    expect(handleSubmit).not.toHaveBeenCalled();
+  });
+
+  it("writes to stderr in headless mode, where no transcript exists", async () => {
+    await run("source npm test");
+    triggerRun()(Object.assign(new Error("Command failed"), { code: 1 }), "error output", "");
+
+    const written = stderrWrite.mock.calls.map((c) => String(c[0])).join("");
+    expect(written).toBe("\n[AUTOMATION /watch] a.ts changed → npm test failed with exit code 1\nerror output\n");
+    expect(addDisplayMessage).not.toHaveBeenCalled();
   });
 });
 
