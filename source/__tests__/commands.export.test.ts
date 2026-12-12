@@ -300,8 +300,8 @@ describe("export command", () => {
     try {
       const dir = join(root, "my exports");
       await realMkdir(dir);
-      await exportCommand.execute(`--dir "${dir}"`, context());
-      expect(vi.mocked(open).mock.calls[0][0]).toMatch(new RegExp(`^${dir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/agav-export-`));
+      await exportCommand.execute(`--dir="${dir}"`, context());
+      expect(vi.mocked(open).mock.calls[0][0]).toBe(join(dir, `agav-export-${now.getTime()}.md`));
 
       vi.mocked(open).mockClear();
       const missing = text(await exportCommand.execute(`--dir "${join(root, "nope")}"`, context()));
@@ -310,6 +310,13 @@ describe("export command", () => {
     } finally {
       await rm(root, { recursive: true, force: true });
     }
+  });
+
+  it.each([["--dir"], ["--dir", "--branch-only"], ["--dir="]])("rejects a missing or option-like --dir value: %j", async (...args) => {
+    const result = text(await exportCommand.execute(args.join(" "), context()));
+    expect(result).toContain("--dir needs a directory path");
+    expect(result).toContain("Usage: /export");
+    expect(open).not.toHaveBeenCalled();
   });
 
   it("rejects full mode for JSON before creating a file", async () => {

@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import type { SlashCommand, CommandResult, CommandContext } from "./types.js";
 import type { ContentBlock, Message } from "../providers/types.js";
 import { loadSession } from "../config/history.js";
+import { expandHome } from "../config/config.js";
 import { stripTerminalLinks } from "../utils/hyperlink.js";
 import { isInternalUserMessage } from "../agent/internal-prompts.js";
 import { createExportRedactor } from "../utils/export-redaction.js";
@@ -207,11 +208,15 @@ export const exportCommand: SlashCommand = {
     const options = splitArgs(args);
     if (!options) return { type: "message", text: `Unmatched quote in export options.\n\n${USAGE}` };
     let dirArg: string | undefined;
-    const dirIndex = options.indexOf("--dir");
+    const dirIndex = options.findIndex(option => option === "--dir" || option.startsWith("--dir="));
     if (dirIndex !== -1) {
-      dirArg = options[dirIndex + 1];
-      if (!dirArg) return { type: "message", text: `--dir needs a directory path.\n\n${USAGE}` };
-      options.splice(dirIndex, 2);
+      const option = options[dirIndex];
+      const inlineValue = option.startsWith("--dir=");
+      dirArg = inlineValue ? option.slice("--dir=".length) : options[dirIndex + 1];
+      if (!dirArg || dirArg.startsWith("-")) {
+        return { type: "message", text: `--dir needs a directory path that does not start with an option.\n\n${USAGE}` };
+      }
+      options.splice(dirIndex, inlineValue ? 1 : 2);
     }
     if (options.some((option) => !["json", "jsonl", "openai", "sanitize", "--sanitize", "--help", "--full", "--branch-only"].includes(option))) {
       return { type: "message", text: `Unknown export option.\n\n${USAGE}` };
@@ -243,7 +248,7 @@ export const exportCommand: SlashCommand = {
     // Validate the destination before any conversation work or file creation.
     let directory = process.cwd();
     if (dirArg !== undefined) {
-      const target = resolve(process.cwd(), dirArg);
+      const target = resolve(process.cwd(), expandHome(dirArg));
       const info = await stat(target).catch(() => undefined);
       if (!info?.isDirectory()) {
         return { type: "message", text: `Export directory does not exist or is not a directory: ${target}\nNo export file was created.`, preservePaths: true };
