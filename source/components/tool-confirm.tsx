@@ -44,6 +44,10 @@ interface Props {
   detachAvailable?: boolean;
   /** Terminal rows the prompt may fill, after what the app shows under it. */
   availableRows?: number;
+  /** 1-based position in the approval queue when multiple approvals are waiting. */
+  queuePosition?: number;
+  /** Total number of waiting approvals, including the current prompt. */
+  queueTotal?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -91,7 +95,7 @@ function wordBoundsAt(text: string, offset: number): [number, number] {
 }
 
 /** Prompts the user to approve or reject a pending tool action. */
-export default function ToolConfirm({ toolName, input, diffLines, mcpServerName, onConfirm, subagentTask, explicitApprovalOnly, alwaysApprovesOnce, keybindings, warning, detachAvailable, availableRows }: Props) {
+export default function ToolConfirm({ toolName, input, diffLines, mcpServerName, onConfirm, subagentTask, explicitApprovalOnly, alwaysApprovesOnce, keybindings, warning, detachAvailable, availableRows, queuePosition, queueTotal }: Props) {
   const detachResolver = React.useRef(new KeybindingResolver(keybindings, ["detachSession"]));
   const keyResolver = React.useRef(new KeybindingResolver(keybindings, ["cancel", "submit", "clearInput", "deleteWordBackward"]));
   usePointerMotion();
@@ -543,6 +547,7 @@ export default function ToolConfirm({ toolName, input, diffLines, mcpServerName,
 
   const detailWidth = Math.max(1, columns - 2);
   const maxDetailRows = Math.max(3, Math.floor((rows - 6) / 2));
+  const queueIndicator = queueTotal !== undefined && queueTotal > 1 ? ` (${queuePosition ?? 1} of ${queueTotal})` : "";
 
   if (background) {
     const info = describeBackgroundConfirmation(background.action, background.spec, background.subject);
@@ -564,7 +569,9 @@ export default function ToolConfirm({ toolName, input, diffLines, mcpServerName,
         {subagentTask && (
           <Text dimColor>Subagent "{subagentTask}" requests:</Text>
         )}
-        <Text bold color="yellow">{info.label}?</Text>
+        <Text bold color="yellow">
+          {info.label}?{queueIndicator ? <Text dimColor bold={false}>{queueIndicator}</Text> : null}
+        </Text>
         <ScrollBox height={view.rows} controls={detailScroll} scrollOffset={detailOffset} onScrollChange={updateDetailOffset}>
           {lines.map((line, i) => <Text key={i} color={line.color} bold={line.bold} dimColor={line.dim}>{line.text}</Text>)}
         </ScrollBox>
@@ -640,6 +647,7 @@ export default function ToolConfirm({ toolName, input, diffLines, mcpServerName,
       )}
       <Text bold color="yellow">
         Allow {label}?{mcpServer ? <Text dimColor bold={false}>{` (MCP: ${mcpServer})`}</Text> : null}
+        {queueIndicator ? <Text dimColor bold={false}>{queueIndicator}</Text> : null}
       </Text>
       {summary && <Text dimColor>  {summary}</Text>}
       {shellCommand === undefined ? (

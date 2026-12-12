@@ -347,6 +347,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     mcpAuthWarning,
     mcpStartupWarnings,
     pendingConfirmation,
+    pendingConfirmationCount,
     pendingContextWindowRequest,
     resolveContextWindowRequest,
     requestConfirmation,
@@ -2322,6 +2323,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
             keybindings={keybindings}
             // The frame is one row short of the terminal and the document keeps at least 3 rows.
             availableRows={termRows - 4 - statusHeight}
+            queueTotal={pendingConfirmationCount}
           />
         )}
         {workflowConsent && (

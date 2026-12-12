@@ -196,6 +196,7 @@ interface UseAgentReturn {
   mcpAuthWarning: string | null;
   mcpStartupWarnings: string[];
   pendingConfirmation: PendingConfirmation | null;
+  pendingConfirmationCount: number;
   pendingContextWindowRequest: PendingContextWindowRequest | null;
   resolveContextWindowRequest: (tokens: number | undefined) => void;
   tokenUsage: TokenUsage;
@@ -309,6 +310,7 @@ export function useAgent(
   const [toolCalls, setToolCalls] = useState<ToolCallInfo[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [pendingConfirmation, setPendingConfirmation] = useState<PendingConfirmation | null>(null);
+  const [pendingConfirmationCount, setPendingConfirmationCount] = useState(0);
   const [pendingContextWindowRequest, setPendingContextWindowRequest] = useState<PendingContextWindowRequest | null>(null);
   const pendingContextWindowRequestRef = useRef<PendingContextWindowRequest | null>(null);
   const [tokenUsage, setTokenUsageState] = useState<TokenUsage>(resumeTokenUsage ?? { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
@@ -515,7 +517,7 @@ export function useAgent(
 
   // Wire confirmation state to the UI and inject the subagent tool only when a provider exists.
   useEffect(() => {
-    confirmationQueueRef.current.bind(setPendingConfirmation);
+    confirmationQueueRef.current.bind(setPendingConfirmation, setPendingConfirmationCount);
 
     if (provider) {
       const subagentTool = createSubagentTool({
@@ -2088,6 +2090,7 @@ export function useAgent(
     mcpAuthWarning,
     mcpStartupWarnings,
     pendingConfirmation: attachedConfirmationRef.current ?? pendingConfirmation,
+    pendingConfirmationCount: attachedConfirmationRef.current ? 1 : pendingConfirmationCount,
     pendingContextWindowRequest,
     resolveContextWindowRequest,
     requestConfirmation,

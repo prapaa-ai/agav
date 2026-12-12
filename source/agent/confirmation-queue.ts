@@ -16,6 +16,7 @@ export interface QueuedConfirmation {
 }
 
 type SetPendingFn = (confirmation: QueuedConfirmation | null) => void;
+type SetPendingCountFn = (count: number) => void;
 
 /** True when the org floor forbids a blanket session-wide auto-accept. */
 export function blanketApprovalForbidden(floor: PermissionMode | undefined): boolean {
@@ -26,11 +27,21 @@ export class ConfirmationQueue {
   private queue: QueuedConfirmation[] = [];
   private activeItem: QueuedConfirmation | null = null;
   private setPending: SetPendingFn | null = null;
+  private setPendingCount: SetPendingCountFn | null = null;
   private autoAccept = false;
   private permissionFloor: PermissionMode | undefined;
 
-  bind(setPending: SetPendingFn): void {
+  bind(setPending: SetPendingFn, setPendingCount?: SetPendingCountFn): void {
     this.setPending = setPending;
+    this.setPendingCount = setPendingCount ?? null;
+  }
+
+  get pendingCount(): number {
+    return (this.activeItem ? 1 : 0) + this.queue.length;
+  }
+
+  private notifyCount(): void {
+    this.setPendingCount?.(this.pendingCount);
   }
 
   /**
@@ -75,6 +86,7 @@ export class ConfirmationQueue {
         this.show(entry);
       } else {
         this.queue.push(entry);
+        this.notifyCount();
       }
     });
   }
@@ -122,6 +134,7 @@ export class ConfirmationQueue {
     if (index !== -1) {
       this.queue.splice(index, 1);
       entry.resolve("no");
+      this.notifyCount();
     }
   }
 
@@ -129,6 +142,7 @@ export class ConfirmationQueue {
    *  resolving them as "no" so the tool call fails and the loop can exit. */
   rejectBySubagentId(subagentId: string): void {
     // Reject queued items
+    const prevQueued = this.queue.length;
     this.queue = this.queue.filter((entry) => {
       if (entry.subagentId === subagentId) {
         entry.resolve("no");
@@ -141,6 +155,8 @@ export class ConfirmationQueue {
       this.activeItem.resolve("no");
       this.activeItem = null;
       this.dequeue();
+    } else if (this.queue.length !== prevQueued) {
+      this.notifyCount();
     }
   }
 
@@ -152,11 +168,13 @@ export class ConfirmationQueue {
     this.activeItem = null;
     this.autoAccept = false;
     this.setPending?.(null);
+    this.notifyCount();
   }
 
   private show(entry: QueuedConfirmation): void {
     this.activeItem = entry;
     this.setPending?.(entry);
+    this.notifyCount();
   }
 
   private dequeue(): void {
@@ -165,6 +183,7 @@ export class ConfirmationQueue {
       this.show(next);
     } else {
       this.setPending?.(null);
+      this.notifyCount();
     }
   }
 }
