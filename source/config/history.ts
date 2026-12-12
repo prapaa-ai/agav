@@ -336,11 +336,18 @@ function sessionTime(session: SessionRecord): number {
   return new Date(session.updatedAt ?? session.createdAt).getTime();
 }
 
+/** Covers filesystems that store mtime at 1-2 s resolution (HFS+, ext3, FAT). */
+const MTIME_SLACK_MS = 2_000;
+
 /**
  * Return the record `listSessions()[0]` would return, without parsing every
  * transcript. Files are read newest-modified first, and reading stops once no
  * unread file can be newer: every write stamps `updatedAt`/`createdAt` before
- * the file is written, so a file's recorded time never exceeds its mtime.
+ * the file is written, so a file's recorded time never exceeds its mtime
+ * (within {@link MTIME_SLACK_MS}). Files whose mtime does not reflect their
+ * last save, such as history restored with old mtimes or copied or synced
+ * between machines (dotfile sync, backups, `cp` without `-p`, cloud-synced
+ * homes), can make this pick a different session than `listSessions()[0]`.
  * Malformed or unreadable files are skipped, as in `listSessions()`.
  */
 export async function findLatestSession(): Promise<SessionRecord | null> {
@@ -357,7 +364,7 @@ export async function findLatestSession(): Promise<SessionRecord | null> {
       .sort((a, b) => b.mtime - a.mtime || a.index - b.index);
     let best: { session: SessionRecord; time: number; index: number } | null = null;
     for (const candidate of candidates) {
-      if (best && candidate.mtime < best.time) break;
+      if (best && candidate.mtime + MTIME_SLACK_MS < best.time) break;
       let parsed: unknown;
       try { parsed = JSON.parse(await readFile(join(dir, candidate.file), "utf-8")); }
       catch { continue; }

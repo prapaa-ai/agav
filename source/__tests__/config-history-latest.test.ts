@@ -74,6 +74,14 @@ describe("findLatestSession", () => {
     expect((await listSessions())[0]).toMatchObject({ id: "newer" });
   });
 
+  it("tolerates filesystems that truncate mtime to whole seconds", async () => {
+    await write("a", session("a", "2025-01-01T10:00:00.700Z"), "2025-01-01T10:00:00.000Z");
+    await write("b", session("b", "2025-01-01T10:00:00.900Z"), "2025-01-01T10:00:00.000Z");
+
+    expect(await findLatestSession()).toMatchObject({ id: "b" });
+    expect((await listSessions())[0]).toMatchObject({ id: "b" });
+  });
+
   it("falls back to createdAt for legacy records like listSessions", async () => {
     await write("legacy", { id: "legacy", title: "legacy", model: "m", provider: "anthropic", messages: [], createdAt: "2025-05-01T00:00:00.000Z" },
       "2025-05-01T00:00:00.000Z");
