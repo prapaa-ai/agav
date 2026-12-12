@@ -2406,7 +2406,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
                   const { saveStatusBarLayout } = await import("./config/config.js");
                   await saveStatusBarLayout(toStore);
                 } catch {
-                  // Never let a persistence failure break the session.
+                  reportNotice("Could not save the status bar layout. It applies to this session only.", "warning");
                 }
               })();
               const resolve = customizeTUIResolveRef.current;
