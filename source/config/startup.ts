@@ -1,7 +1,7 @@
 import { type AgavConfig, type PermissionMode } from "./config.js";
 import type { SessionRecord } from "./history.js";
 import { agavHomePath, examplePath, setEnvHint } from "../utils/shell-hints.js";
-import { listSessions } from "./history.js";
+import { findLatestSession } from "./history.js";
 import { clampPermissionMode, managedPinError } from "./org-config.js";
 import {
   PROVIDERS,
@@ -84,8 +84,7 @@ export async function resolveStartupSelection(
     // (provider-only or model-only) must not be paired with the other field from
     // an incompatible session, which would produce a provider/model mismatch that
     // still passes credential validation but fails at generation time.
-    const recentSessions = (await listSessions()) || [];
-    const lastSession = recentSessions.length ? recentSessions[0] : undefined;
+    const lastSession = (await findLatestSession()) ?? undefined;
     if (lastSession && isProviderName(lastSession.provider)) {
       const conflictsWithProviderPin = result.orgManagedProvider !== undefined
         && lastSession.provider !== result.orgManagedProvider;

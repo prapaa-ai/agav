@@ -10,7 +10,7 @@ vi.mock("../config/config.js", async (importOriginal) => ({
 }));
 vi.mock("../config/keybindings.js", () => ({ setKeyHintCapabilities: () => {}, loadKeybindings: vi.fn(async () => ({})) }));
 vi.mock("../config/theme.js", () => ({ loadTheme: vi.fn() }));
-vi.mock("../config/history.js", () => ({ listSessions: vi.fn(async () => []) }));
+vi.mock("../config/history.js", () => ({ findLatestSession: vi.fn(async () => null) }));
 vi.mock("../providers/registry.js", () => ({ createProvider: vi.fn() }));
 vi.mock("../utils/auto-update.js", () => ({ checkAndUpdate: vi.fn() }));
 vi.mock("../utils/temp-output.js", () => ({ tempOutputManager: { pruneStale: vi.fn() } }));

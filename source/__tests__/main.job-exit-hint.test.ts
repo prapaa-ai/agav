@@ -9,7 +9,7 @@ const { list, poll } = vi.hoisted(() => ({
 }));
 vi.mock("../background-jobs-integration.js", () => ({ getSharedCoordinator: async () => ({ list, poll }) }));
 vi.mock("../config/config.js", async original => ({ ...await original<typeof import("../config/config.js")>(), loadConfig: vi.fn() }));
-vi.mock("../config/history.js", () => ({ listSessions: async () => [{ id: "previous-session" }] }));
+vi.mock("../config/history.js", () => ({ findLatestSession: async () => ({ id: "previous-session" }) }));
 vi.mock("../config/keybindings.js", () => ({ setKeyHintCapabilities: () => {}, loadKeybindings: async () => ({}) }));
 vi.mock("../config/launch-state.js", () => ({ consumeChangelogDisplay: async () => false }));
 vi.mock("../config/session-state.js", () => ({ markCleanExit: async () => {}, markCleanExitSync: () => {} }));
