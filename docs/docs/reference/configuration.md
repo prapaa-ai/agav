@@ -97,10 +97,19 @@ Because the key fields are removed from project config, a value like `openaiApiK
 | `backgroundJobsEnabled` | Opt in (default `false`) to `run_background_job`, `/job`, and worker-owned ordinary interactive turns with `/detach`. Set `true` before starting the task; no separate flag is needed for detached sessions. Shell jobs run outside the shell sandbox; session tools retain their permission and sandbox policy. See [Background jobs](/features/background-jobs) and [Detached sessions](/features/detached-sessions). |
 | `backgroundAutomation` | `on` (default) or `paused`. `paused` makes `agav job tick` and `agav job daemon` do nothing. Global config only. |
 | `hooks` | Optional commands for `afterEdit`, `afterShell`, and `preCommit` |
-| `theme` | Partial terminal color overrides |
+| `theme` | Partial terminal color overrides. Set `userBg` and `userFg` to customize the user prompt band. |
 | `statusBar` | Footer (status bar) layout: which segments appear and in what order. Managed interactively with [`/customize`](/reference/slash-commands); a saved layout is reconciled against the current segment catalog on each start, so newer or older builds never corrupt the footer. |
 | `mcpServers` | Named MCP server definitions (stdio and remote) |
 | `agentMarketplace` | URL of the agent marketplace (supports `https://` and `file://`). Defaults to the official marketplace. Set `AGAV_MARKETPLACE_URL` to override without editing the config file. |
+
+For prompt colors you leave unset, Agav uses light defaults when `COLORFGBG`
+reports a white background (ANSI index 7 or 15), and dark defaults otherwise.
+`NO_COLOR` disables prompt colors even when you set those overrides.
+Set `userBg` and `userFg` together: an override of one keeps the default of the
+other, so a light `userBg` alone can leave white text on a light band when the
+terminal doesn't report its background. The prompt marker and the `AUTOMATION`
+heading stay green and yellow on a dark band and use darker shades on a light
+one; links in a prompt use `linkColor`.
 
 ### MCP server fields
 
