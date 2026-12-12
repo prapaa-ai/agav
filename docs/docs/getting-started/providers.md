@@ -67,6 +67,8 @@ Or set it in `~/.agav/config.json`:
 
 The base URL applies only to the `openai` provider. When unset, Agav uses OpenAI's default endpoint. Most OpenAI-compatible endpoints implement Chat Completions rather than the Responses API, so pair a custom base URL with `--openai-api chat` if requests fail.
 
+For Chat Completions on a custom base URL, Agav sends `max_tokens` by default. If the gateway explicitly rejects that field, Agav tries `max_completion_tokens` once and remembers the working field for that model for the life of the provider. To select a field without retrying, set `"openaiChatOutputLimitField": "max_tokens"` or `"openaiChatOutputLimitField": "max_completion_tokens"` in Agav's config. This does not change the public OpenAI endpoint or the Responses API.
+
 For step-by-step examples with GGUF models in llama.cpp and GGUF or MLX models in LM Studio, see [Run Local Models](/getting-started/local-models).
 
 If your gateway needs extra HTTP headers — a custom auth header, a tenant selector, or routing metadata — set `openaiHeaders` in `~/.agav/config.json`. They are sent with every OpenAI-provider request:
