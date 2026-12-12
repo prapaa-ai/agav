@@ -207,7 +207,7 @@ const UserMessage = React.memo(function UserMessage({ message, columns, onOpenRe
 export const TOOL_DETAIL_RECENT_COUNT = 5;
 
 /** Renders a diff with a capped preview in the transcript and a full view in the detail panel. */
-export const DiffView = React.memo(function DiffView({ diffLines, maxLines = 40, expandKey, moreLabel = "more lines" }: { diffLines: DiffLine[]; maxLines?: number; expandKey?: string; moreLabel?: string }) {
+export const DiffView = React.memo(function DiffView({ diffLines, maxLines = 40, expandKey, moreLabel = "more lines", actionLabel }: { diffLines: DiffLine[]; maxLines?: number; expandKey?: string; moreLabel?: string; actionLabel?: string }) {
   const theme = getTheme();
   const truncated = diffLines.length > maxLines;
   const visible = truncated ? diffLines.slice(0, maxLines) : diffLines;
@@ -252,7 +252,7 @@ export const DiffView = React.memo(function DiffView({ diffLines, maxLines = 40,
         );
       })}
       {truncated && (
-        <Text dimColor>{"     ... "}{diffLines.length - maxLines} {moreLabel}{expandKey ? ` · ${expandKey} to view all` : ""}</Text>
+        <Text dimColor>{"     ... "}{diffLines.length - maxLines} {moreLabel}{expandKey ? ` · ${expandKey} to view all` : actionLabel ? ` · ${actionLabel}` : ""}</Text>
       )}
     </Box>
   );
@@ -313,7 +313,7 @@ const ToolResultLine = React.memo(function ToolResultLine({ message, diffExpandK
           {summary ? <Text dimColor> {summary}</Text> : null}
           <Text dimColor> {displayContent}</Text>
         </HoverText>
-        <DiffView diffLines={message.diffLines} expandKey={diffExpandKey} />
+        <DiffView diffLines={message.diffLines} expandKey={diffExpandKey} actionLabel={!diffExpandKey && onOpenDetail ? "click to view all" : undefined} />
       </Box>
     );
   }
@@ -505,7 +505,9 @@ const MessageBubble = React.memo(function MessageBubble({ message, prevMessage, 
  * plan, a detail panel — slid around inside bands of their own.
  */
 const MessageList = React.memo(function MessageList({ messages, toolDetailKey, columns, onOpenRef, onCopyCode, renderPlan, onOpenToolDetail }: Props) {
-  // Only tool results the detail panel lists get the "view all" hint on their diff.
+  usePointerMotion(Boolean(onOpenToolDetail) && messages.some(message => message.role === "tool"));
+
+  // Recent tool diffs use the keyboard shortcut; older rows use their click target.
   const panelToolIds = React.useMemo(
     () => new Set(messages.filter((m) => m.role === "tool").slice(-TOOL_DETAIL_RECENT_COUNT).map((m) => m.id)),
     [messages],

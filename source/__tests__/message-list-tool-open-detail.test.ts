@@ -3,7 +3,7 @@ import { createElement as h } from "react";
 import { describe, it, expect } from "vitest";
 
 import render from "../ink/render.js";
-import MessageList from "../components/message-list.js";
+import MessageList, { TOOL_DETAIL_RECENT_COUNT } from "../components/message-list.js";
 import type { DisplayMessage } from "../components/message-list.js";
 
 // Covers the MessageList side of the "open a tool result in the detail panel"
@@ -61,6 +61,46 @@ const clickAt = async (
 };
 
 describe("clicking a tool result row in the transcript", () => {
+  it("enables pointer-motion tracking while clickable tool rows are present", async () => {
+    const stdout = makeStdout();
+    const stdin = makeStdin();
+    const instance = render(
+      h(MessageList, {
+        messages: [{ id: "tool-1", role: "tool", content: "hello", toolName: "shell" }],
+        toolDetailKey: "ctrl+o",
+        columns: COLS,
+        onOpenToolDetail: () => {},
+      }),
+      { stdout, stdin, patchConsole: false, exitOnCtrlC: false },
+    );
+    await settle(instance);
+
+    expect(stdout.chunks.join("")).toContain("\x1b[?1003h");
+    instance.unmount();
+  });
+
+  it("shows a click hint for older diffs outside the recent-results shortcut", async () => {
+    const stdout = makeStdout();
+    const stdin = makeStdin();
+    const messages: DisplayMessage[] = Array.from({ length: TOOL_DETAIL_RECENT_COUNT + 1 }, (_, index) => ({
+      id: `edit-${index}`,
+      role: "tool",
+      content: `Edited file-${index}.ts`,
+      toolName: "file_edit",
+      toolInput: { file_path: `file-${index}.ts` },
+      diffLines: Array.from({ length: 41 }, (__, line) => ({ type: "add" as const, lineNo: line + 1, text: `line ${line + 1}` })),
+    }));
+    const instance = render(
+      h(MessageList, { messages, toolDetailKey: "ctrl+o", columns: COLS, onOpenToolDetail: () => {} }),
+      { stdout, stdin, patchConsole: false, exitOnCtrlC: false },
+    );
+    await settle(instance);
+
+    expect(stdout.chunks.join("")).toContain("click to view all");
+    expect(stdout.chunks.join("")).toContain("ctrl+o to view all");
+    instance.unmount();
+  });
+
   it("calls onOpenToolDetail with that tool result's id", async () => {
     const stdout = makeStdout();
     const stdin = makeStdin();

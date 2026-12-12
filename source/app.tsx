@@ -2010,6 +2010,16 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     setShowToolDetail(true);
   }, []);
 
+  useEffect(() => {
+    if (showToolDetail) docControls.current?.scrollToBottom();
+  }, [focusedToolId, showToolDetail]);
+
+  useEffect(() => {
+    if (focusedToolId && !toolMessages.some(message => message.id === focusedToolId)) {
+      setFocusedToolId(null);
+    }
+  }, [focusedToolId, toolMessages]);
+
   // The home footer — the prompt or its confirmation dialog and the
   // status bar — is measured rather than guessed. It used to be a flat
   // `termRows - 8`, but the footer is unbounded: a keybindings dump or a
