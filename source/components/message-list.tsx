@@ -52,6 +52,8 @@ interface Props {
   columns: number;
   /** Opens/previews whatever a clickable run in the transcript resolved to. */
   onOpenRef?: (ref: OpenRef) => void;
+  /** Opens the tool detail panel focused on one tool result (clicking its row). */
+  onOpenToolDetail?: (id: string) => void;
   /** Copies the raw text of a fenced code block; enables the `copy` control on assistant code blocks. */
   onCopyCode?: (text: string) => void;
 }
@@ -205,7 +207,7 @@ const UserMessage = React.memo(function UserMessage({ message, columns, onOpenRe
 export const TOOL_DETAIL_RECENT_COUNT = 5;
 
 /** Renders a diff with a capped preview in the transcript and a full view in the detail panel. */
-export const DiffView = React.memo(function DiffView({ diffLines, maxLines = 40, expandKey, moreLabel = "more lines" }: { diffLines: DiffLine[]; maxLines?: number; expandKey?: string; moreLabel?: string }) {
+export const DiffView = React.memo(function DiffView({ diffLines, maxLines = 40, expandKey, moreLabel = "more lines", actionLabel }: { diffLines: DiffLine[]; maxLines?: number; expandKey?: string; moreLabel?: string; actionLabel?: string }) {
   const theme = getTheme();
   const truncated = diffLines.length > maxLines;
   const visible = truncated ? diffLines.slice(0, maxLines) : diffLines;
@@ -250,14 +252,14 @@ export const DiffView = React.memo(function DiffView({ diffLines, maxLines = 40,
         );
       })}
       {truncated && (
-        <Text dimColor>{"     ... "}{diffLines.length - maxLines} {moreLabel}{expandKey ? ` · ${expandKey} to view all` : ""}</Text>
+        <Text dimColor>{"     ... "}{diffLines.length - maxLines} {moreLabel}{expandKey ? ` · ${expandKey} to view all` : actionLabel ? ` · ${actionLabel}` : ""}</Text>
       )}
     </Box>
   );
 });
 
 /** Renders a single summarized tool result entry. */
-const ToolResultLine = React.memo(function ToolResultLine({ message, diffExpandKey }: { message: DisplayMessage; diffExpandKey?: string }) {
+const ToolResultLine = React.memo(function ToolResultLine({ message, diffExpandKey, onOpenDetail }: { message: DisplayMessage; diffExpandKey?: string; onOpenDetail?: () => void }) {
   const isMemoryTool = message.toolName === "save_memory";
   const label = message.toolDisplayName ?? (isMemoryTool && message.isError ? "Memory" : message.toolName ? getToolLabel(message.toolName) : "Tool");
   const mcpServer = message.toolName ? getMcpServerName(message.toolName) : undefined;
@@ -269,9 +271,9 @@ const ToolResultLine = React.memo(function ToolResultLine({ message, diffExpandK
   if (message.toolName === "shell") {
     return (
       <Box flexDirection="column" marginBottom={1}>
-        <Text bold color={message.isError ? "red" : "yellow"}>
+        <HoverText bold color={message.isError ? "red" : "yellow"} onClick={onOpenDetail}>
           {message.isError ? "✗ " : "✓ "}Shell output{message.toolDisplayName ? ` · ${message.toolDisplayName}` : ""}
-        </Text>
+        </HoverText>
         <Text>{message.content || "(no output)"}</Text>
       </Box>
     );
@@ -286,11 +288,11 @@ const ToolResultLine = React.memo(function ToolResultLine({ message, diffExpandK
     const filePath = message.content;
     return (
       <Box flexDirection="column">
-        <Text>
+        <HoverText onClick={onOpenDetail}>
           <Text dimColor>{"  └─ "}</Text>
           <Text bold color="magenta">Image</Text>
           <Text> {projectRelativePath(filePath)}</Text>
-        </Text>
+        </HoverText>
       </Box>
     );
   }
@@ -302,7 +304,7 @@ const ToolResultLine = React.memo(function ToolResultLine({ message, diffExpandK
     const removed = message.diffLines.filter((line) => line.type === "remove").length;
     return (
       <Box flexDirection="column">
-        <Text>
+        <HoverText onClick={onOpenDetail}>
           <Text dimColor>{"  └─ "}</Text>
           <Text bold color="yellow">{label}</Text>
           {mcpServer ? <Text dimColor>{` (MCP: ${mcpServer})`}</Text> : null}
@@ -310,8 +312,8 @@ const ToolResultLine = React.memo(function ToolResultLine({ message, diffExpandK
           {removed > 0 ? <>{" "}<Text backgroundColor={theme.diffRemoveBg} color={theme.diffRemoveFg}>−{removed}</Text></> : null}
           {summary ? <Text dimColor> {summary}</Text> : null}
           <Text dimColor> {displayContent}</Text>
-        </Text>
-        <DiffView diffLines={message.diffLines} expandKey={diffExpandKey} />
+        </HoverText>
+        <DiffView diffLines={message.diffLines} expandKey={diffExpandKey} actionLabel={!diffExpandKey && onOpenDetail ? "click to view all" : undefined} />
       </Box>
     );
   }
@@ -331,13 +333,13 @@ const ToolResultLine = React.memo(function ToolResultLine({ message, diffExpandK
 
   return (
     <Box flexDirection="column">
-      <Text>
+      <HoverText onClick={onOpenDetail}>
         <Text dimColor>{"  └─ "}</Text>
         <Text bold={!muted} color={message.isError ? "red" : muted ? undefined : "yellow"} dimColor={muted}>{label}</Text>
         {mcpServer ? <Text dimColor>{` (MCP: ${mcpServer})`}</Text> : null}
         {summary ? <Text dimColor> {summary}</Text> : null}
         <Text dimColor>{suffix}</Text>
-      </Text>
+      </HoverText>
       {preview ? (
         <Text>
           <Text dimColor>{"     "}</Text>
@@ -384,7 +386,7 @@ export function formatBannerContext(model: string, projectDir: string | undefine
 }
 
 /** Renders the appropriate terminal bubble for a message role. */
-const MessageBubble = React.memo(function MessageBubble({ message, prevMessage, toolDetailKey, diffExpandKey, columns, onOpenRef, onCopyCode }: { message: DisplayMessage; prevMessage?: DisplayMessage; toolDetailKey: string; diffExpandKey?: string; columns: number; onOpenRef?: (ref: OpenRef) => void; onCopyCode?: (text: string) => void }) {
+const MessageBubble = React.memo(function MessageBubble({ message, prevMessage, toolDetailKey, diffExpandKey, columns, onOpenRef, onCopyCode, onOpenToolDetail }: { message: DisplayMessage; prevMessage?: DisplayMessage; toolDetailKey: string; diffExpandKey?: string; columns: number; onOpenRef?: (ref: OpenRef) => void; onCopyCode?: (text: string) => void; onOpenToolDetail?: (id: string) => void }) {
   if (message.role === "banner") {
     // Windows fonts may lack Braille: area-resample its 24×20 mask to 16×14
     // at 30% coverage, then pack pixel pairs into half/full blocks (16×7).
@@ -441,7 +443,7 @@ const MessageBubble = React.memo(function MessageBubble({ message, prevMessage, 
   }
 
   if (message.role === "tool") {
-    return <ToolResultLine message={message} diffExpandKey={diffExpandKey} />;
+    return <ToolResultLine message={message} diffExpandKey={diffExpandKey} onOpenDetail={onOpenToolDetail ? () => onOpenToolDetail(message.id) : undefined} />;
   }
 
   if (message.role === "assistant") {
@@ -502,8 +504,10 @@ const MessageBubble = React.memo(function MessageBubble({ message, prevMessage, 
  * to a fixed band of the screen while everything below — a streaming reply, a
  * plan, a detail panel — slid around inside bands of their own.
  */
-const MessageList = React.memo(function MessageList({ messages, toolDetailKey, columns, onOpenRef, onCopyCode, renderPlan }: Props) {
-  // Only tool results the detail panel lists get the "view all" hint on their diff.
+const MessageList = React.memo(function MessageList({ messages, toolDetailKey, columns, onOpenRef, onCopyCode, renderPlan, onOpenToolDetail }: Props) {
+  usePointerMotion(Boolean(onOpenToolDetail) && messages.some(message => message.role === "tool"));
+
+  // Recent tool diffs use the keyboard shortcut; older rows use their click target.
   const panelToolIds = React.useMemo(
     () => new Set(messages.filter((m) => m.role === "tool").slice(-TOOL_DETAIL_RECENT_COUNT).map((m) => m.id)),
     [messages],
@@ -511,7 +515,7 @@ const MessageList = React.memo(function MessageList({ messages, toolDetailKey, c
   return (
     <Box flexDirection="column" flexShrink={0}>
       {messages.map((message, index) => (
-        message.plan ? <React.Fragment key={message.id}>{renderPlan?.(message.plan)}</React.Fragment> : <MessageBubble key={message.id} message={message} prevMessage={index > 0 ? messages[index - 1] : undefined} toolDetailKey={toolDetailKey} diffExpandKey={panelToolIds.has(message.id) ? toolDetailKey : undefined} columns={columns} onOpenRef={onOpenRef} onCopyCode={onCopyCode} />
+        message.plan ? <React.Fragment key={message.id}>{renderPlan?.(message.plan)}</React.Fragment> : <MessageBubble key={message.id} message={message} prevMessage={index > 0 ? messages[index - 1] : undefined} toolDetailKey={toolDetailKey} diffExpandKey={panelToolIds.has(message.id) ? toolDetailKey : undefined} columns={columns} onOpenRef={onOpenRef} onCopyCode={onCopyCode} onOpenToolDetail={onOpenToolDetail} />
       ))}
     </Box>
   );
