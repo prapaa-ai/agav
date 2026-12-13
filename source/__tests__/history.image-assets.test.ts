@@ -77,6 +77,19 @@ describe("history image sidecars", () => {
     expect(await readdir(assets)).toHaveLength(0);
   });
 
+  it("skips the sidecar sweep on a save that drops no image", async () => {
+    const id = await saveSession(imageMessages(PAYLOAD), "model", "anthropic", "sess-no-sweep");
+    const assets = join(root, "history", "assets");
+    const [sidecar] = await readdir(assets);
+    const stale = new Date(Date.now() - 10 * 60 * 1000);
+    await utimes(join(assets, sidecar!), stale, stale);
+    const orphan = join(assets, "a".repeat(64) + ".b64");
+    await writeFile(orphan, PAYLOAD);
+    await utimes(orphan, stale, stale);
+    await saveSession(imageMessages(PAYLOAD), "model", "anthropic", id);
+    expect(await readdir(assets)).toHaveLength(2);
+  });
+
   it("refreshes a reused sidecar so another process's collector sees it as recent", async () => {
     await saveSession(imageMessages(PAYLOAD), "model", "anthropic", "sess-touch");
     const assets = join(root, "history", "assets");

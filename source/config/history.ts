@@ -217,8 +217,16 @@ async function sessionAssetRefs(id: string): Promise<Set<string>> {
   return refs;
 }
 
+/**
+ * Set when a sweep left a sidecar in place because of the grace period. Until a later
+ * sweep has nothing left to skip, saves sweep again; ordinary saves that drop no image skip it.
+ */
+let graceSkipped = false;
+
 /** Delete candidate sidecars that no remaining session JSON references. */
 async function removeUnreferencedAssets(candidates: Set<string>): Promise<void> {
+  if (candidates.size === 0 && !graceSkipped) return;
+  graceSkipped = false;
   const referenced = new Set<string>();
   const dir = getHistoryDir();
   for (const file of await readdir(dir).catch(() => [] as string[])) {
@@ -238,7 +246,7 @@ async function removeUnreferencedAssets(candidates: Set<string>): Promise<void> 
     try {
       const path = assetPath(hash);
       const info = await stat(path);
-      if (Date.now() - info.mtimeMs < ASSET_GC_GRACE_MS) continue;
+      if (Date.now() - info.mtimeMs < ASSET_GC_GRACE_MS) { graceSkipped = true; continue; }
       await unlink(path);
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
   }
