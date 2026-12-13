@@ -16,17 +16,35 @@ function run(args: string[]): Promise<{ stdout: string; stderr: string; exitCode
 const MAX_COMMENT_OUTPUT_CHARS = 20000;
 
 /** Render `gh ... view --json comments` output as bounded, readable text. */
+type Discussion = { author?: { login?: string } | null; createdAt?: string; submittedAt?: string; body?: string; state?: string };
+
 function formatComments(kind: "issue" | "pr", number: number, stdout: string): ToolResult {
-  let comments: Array<{ author?: { login?: string } | null; createdAt?: string; body?: string }>;
+  let entries: Array<{ at: number; block: string }>;
   try {
-    const parsed = JSON.parse(stdout) as { comments?: unknown };
-    comments = Array.isArray(parsed.comments) ? parsed.comments : [];
+    const parsed = JSON.parse(stdout) as { comments?: unknown; reviews?: unknown };
+    const comments = (Array.isArray(parsed.comments) ? parsed.comments : []) as Discussion[];
+    // PR review bodies and states carry most review feedback; merge them with conversation comments by time.
+    const reviews = (Array.isArray(parsed.reviews) ? parsed.reviews : []) as Discussion[];
+    entries = [
+      ...comments.map((c) => ({
+        at: Date.parse(c.createdAt ?? "") || 0,
+        block: `@${c.author?.login ?? "unknown"} at ${c.createdAt ?? "unknown time"}:\n${c.body ?? ""}`,
+      })),
+      // Skip reviews with no body and no state worth showing (plain COMMENTED with empty body).
+      ...reviews
+        .filter((r) => (r.body ?? "").trim() !== "" || (r.state !== undefined && r.state !== "COMMENTED"))
+        .map((r) => ({
+          at: Date.parse(r.submittedAt ?? "") || 0,
+          block: `@${r.author?.login ?? "unknown"} reviewed${r.state ? ` (${r.state})` : ""} at ${r.submittedAt ?? "unknown time"}:\n${r.body ?? ""}`,
+        })),
+    ];
   } catch {
     return { output: `Could not parse comments for ${kind} #${number}.`, isError: true };
   }
-  if (comments.length === 0) return { output: `No comments on ${kind} #${number}.`, isError: false };
+  entries.sort((a, b) => a.at - b.at);
+  if (entries.length === 0) return { output: `No comments on ${kind} #${number}.`, isError: false };
 
-  const blocks = comments.map((c) => `@${c.author?.login ?? "unknown"} at ${c.createdAt ?? "unknown time"}:\n${c.body ?? ""}`);
+  const blocks = entries.map((e) => e.block);
   // Keep the newest comments when the output must be cut: the latest feedback and decisions matter most.
   const kept: string[] = [];
   let length = 0;
@@ -270,7 +288,8 @@ export const githubTool: ToolDefinition = {
       case "list_pr_comments": {
         if (!positiveNumber) return { output: "A positive integer issue or PR number is required.", isError: true };
         const kind = op === "list_pr_comments" ? "pr" : "issue";
-        const result = await runInRepo([kind, "view", String(number), "--json", "comments"]);
+        const fields = kind === "pr" ? "comments,reviews" : "comments";
+        const result = await runInRepo([kind, "view", String(number), "--json", fields]);
         if (result.exitCode !== 0) return { output: result.stderr || result.stdout, isError: true };
         return formatComments(kind, number as number, result.stdout);
       }

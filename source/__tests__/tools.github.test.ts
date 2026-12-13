@@ -356,8 +356,26 @@ describe("GitHub list comments", () => {
     });
     expect(vi.mocked(execFile).mock.calls.map((c) => c[1])).toEqual([
       ["auth", "status"],
-      [kind, "view", "7", "--json", "comments", "--repo", "owner/repo"],
+      [kind, "view", "7", "--json", kind === "pr" ? "comments,reviews" : "comments", "--repo", "owner/repo"],
     ]);
+  });
+
+  it("includes PR review bodies and states merged with comments by time", async () => {
+    mockGh(JSON.stringify({
+      comments: [{ author: { login: "alice" }, createdAt: "2026-01-02T00:00:00Z", body: "first" }],
+      reviews: [
+        { author: { login: "bob" }, submittedAt: "2026-01-03T00:00:00Z", state: "CHANGES_REQUESTED", body: "please fix" },
+        { author: { login: "carol" }, submittedAt: "2026-01-01T00:00:00Z", state: "COMMENTED", body: "" },
+        { author: { login: "dan" }, submittedAt: "2026-01-04T00:00:00Z", state: "APPROVED", body: "" },
+      ],
+    }));
+
+    const result = await githubTool.execute({ operation: "list_pr_comments", number: 7 });
+
+    expect(result).toEqual({
+      output: "@alice at 2026-01-02T00:00:00Z:\nfirst\n\n---\n\n@bob reviewed (CHANGES_REQUESTED) at 2026-01-03T00:00:00Z:\nplease fix\n\n---\n\n@dan reviewed (APPROVED) at 2026-01-04T00:00:00Z:\n",
+      isError: false,
+    });
   });
 
   it("reports an item with no comments clearly", async () => {
