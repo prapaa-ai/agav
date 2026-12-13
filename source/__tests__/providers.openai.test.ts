@@ -107,6 +107,42 @@ describe("OpenAIProvider chat streaming", () => {
     expect(createChatCompletion.mock.calls[0]?.[0]).not.toHaveProperty("max_completion_tokens");
   });
 
+  it.each([
+    ["https://example.openai.azure.com/openai/v1/", "max_completion_tokens"],
+    ["https://example.services.ai.azure.com/api/projects/test/openai/v1/", "max_completion_tokens"],
+    ["https://example.cognitiveservices.azure.com/openai/deployments/test/", "max_completion_tokens"],
+    ["https://example.cognitiveservices.azure.com/other/v1/", "max_tokens"],
+    ["https://example.openai.azure.com.gateway.invalid/openai/v1/", "max_tokens"],
+    ["https://example.services.ai.azure.com/anthropic/v1/", "max_tokens"],
+  ])("uses the documented output limit default at %s", async (baseURL, field) => {
+    mockChatStream([{ choices: [{ delta: { content: "ok" }, finish_reason: "stop" }] }]);
+    const provider = new OpenAIProvider("test-key", "chat", { baseURL });
+
+    await collectEvents(provider, { maxTokens: 1024 });
+
+    expect(createChatCompletion).toHaveBeenCalledTimes(1);
+    expect(createChatCompletion.mock.calls[0]?.[0]).toMatchObject({ [field]: 1024 });
+    expect(createChatCompletion.mock.calls[0]?.[0]).not.toHaveProperty(
+      field === "max_tokens" ? "max_completion_tokens" : "max_tokens",
+    );
+  });
+
+  it("keeps field overrides and fallback for Azure OpenAI base URLs", async () => {
+    const baseURL = "https://example.openai.azure.com/openai/v1/";
+    mockChatStream([{ choices: [{ delta: { content: "ok" }, finish_reason: "stop" }] }]);
+    createChatCompletion.mockRejectedValueOnce(Object.assign(new Error("Unsupported parameter: 'max_completion_tokens'."), {
+      status: 400, param: "max_completion_tokens", code: "unsupported_parameter",
+    }));
+
+    await collectEvents(new OpenAIProvider("test-key", "chat", { baseURL }), { maxTokens: 1024 });
+    await collectEvents(new OpenAIProvider("test-key", "chat", {
+      baseURL, chatOutputLimitField: "max_tokens",
+    }), { maxTokens: 512 });
+
+    expect(createChatCompletion.mock.calls.map(([request]) => [request.max_tokens, request.max_completion_tokens]))
+      .toEqual([[undefined, 1024], [1024, undefined], [512, undefined]]);
+  });
+
   it("uses the alternate field only for that gateway model after a field rejection", async () => {
     mockChatStream([{ choices: [{ delta: { content: "ok" }, finish_reason: "stop" }] }]);
     createChatCompletion.mockRejectedValueOnce(Object.assign(new Error("Unsupported parameter: 'max_tokens'."), {

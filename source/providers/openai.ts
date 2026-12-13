@@ -22,12 +22,17 @@ type ResponseStreamEvent = OpenAI.Responses.ResponseStreamEvent;
 export type OpenAIApiMode = "responses" | "chat";
 export type ChatOutputLimitField = "max_tokens" | "max_completion_tokens";
 
-function isCustomGateway(baseURL: string | undefined): boolean {
-  if (!baseURL) return false;
+function defaultGatewayOutputLimitField(baseURL: string | undefined): ChatOutputLimitField | undefined {
+  if (!baseURL) return undefined;
   try {
-    return new URL(baseURL).hostname !== "api.openai.com";
+    const { hostname, pathname } = new URL(baseURL);
+    if (hostname === "api.openai.com") return undefined;
+    const isAzureOpenAI = hostname.endsWith(".openai.azure.com");
+    const isFoundryOpenAI = hostname.endsWith(".services.ai.azure.com") && /\/openai\/v1\/?$/.test(pathname);
+    const isCognitiveOpenAI = hostname.endsWith(".cognitiveservices.azure.com") && /^\/openai(?:\/|$)/.test(pathname);
+    return isAzureOpenAI || isFoundryOpenAI || isCognitiveOpenAI ? "max_completion_tokens" : "max_tokens";
   } catch {
-    return false;
+    return undefined;
   }
 }
 
@@ -55,7 +60,7 @@ export class OpenAIProvider implements LLMProvider {
   private client: OpenAI;
   private apiMode: OpenAIApiMode;
   private toolEffortUnsupportedModels = new Set<string>();
-  private readonly customGateway: boolean;
+  private readonly gatewayDefaultField?: ChatOutputLimitField;
   private readonly configuredOutputLimitField?: ChatOutputLimitField;
   private readonly gatewayOutputLimitFields = new Map<string, ChatOutputLimitField>();
 
@@ -67,7 +72,9 @@ export class OpenAIProvider implements LLMProvider {
       defaultHeaders: options.defaultHeaders,
     });
     this.apiMode = apiMode;
-    this.customGateway = this.name === "openai" && isCustomGateway(options.baseURL ?? process.env["OPENAI_BASE_URL"]);
+    this.gatewayDefaultField = this.name === "openai"
+      ? defaultGatewayOutputLimitField(options.baseURL ?? process.env["OPENAI_BASE_URL"])
+      : undefined;
     const field = options.chatOutputLimitField;
     this.configuredOutputLimitField = field === "max_tokens" || field === "max_completion_tokens"
       ? field
@@ -215,8 +222,8 @@ export class OpenAIProvider implements LLMProvider {
       ? params.systemPrompt
       : applyEffortPrompt(params.systemPrompt, params.effort ?? "medium");
 
-    let outputLimitField: ChatOutputLimitField | undefined = this.customGateway
-      ? this.configuredOutputLimitField ?? this.gatewayOutputLimitFields.get(params.model) ?? "max_tokens"
+    let outputLimitField: ChatOutputLimitField | undefined = this.gatewayDefaultField
+      ? this.configuredOutputLimitField ?? this.gatewayOutputLimitFields.get(params.model) ?? this.gatewayDefaultField
       : undefined;
     let retriedOutputLimit = false;
 
