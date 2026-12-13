@@ -774,6 +774,49 @@ describe("runAgentLoop", () => {
     });
   });
 
+  describe("run_command allow rules and cwd", () => {
+    const runEcho = async (cwd: string, confirmTool: ReturnType<typeof vi.fn>) => {
+      const execute = vi.fn(async () => ({ output: "hi", isError: false }));
+      const provider = new MockProvider([
+        [
+          { type: "tool_call_start", toolCallId: "cmd-1", toolName: "run_command" },
+          { type: "tool_call_delta", toolCallId: "cmd-1", argsJson: JSON.stringify({ command: "echo hi", cwd }) },
+          { type: "message_end", stopReason: "tool_use" },
+        ],
+        [
+          { type: "text_delta", text: "done" },
+          { type: "message_end", stopReason: "end_turn" },
+        ],
+      ]);
+      const conversation = new ConversationState();
+      conversation.setModel("gpt-4");
+      conversation.addUserMessage("say hi");
+      const toolRegistry = new ToolRegistry();
+      toolRegistry.register(createTool("run_command", execute));
+      const events = await collectEvents(runAgentLoop({
+        provider, conversation, toolRegistry, model: "gpt-4",
+        allowedTools: ["run_command:echo *"], confirmTool,
+        iterationsBudget: { remaining: 5, total: 5 },
+      }));
+      return { execute, events };
+    };
+
+    it("auto-approves a matching rule for a command inside the workspace", async () => {
+      const confirmTool = vi.fn(async () => "no" as const);
+      const { execute } = await runEcho(".", confirmTool);
+      expect(confirmTool).not.toHaveBeenCalled();
+      expect(execute).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not auto-approve a matching rule for a command outside the workspace", async () => {
+      const confirmTool = vi.fn(async () => "no" as const);
+      const { execute, events } = await runEcho("..", confirmTool);
+      expect(confirmTool).not.toHaveBeenCalled();
+      expect(execute).not.toHaveBeenCalled();
+      expect(events).toContainEqual(expect.objectContaining({ type: "tool_result", toolName: "run_command", isError: true }));
+    });
+  });
+
   describe("fetch_url method gating", () => {
     const runFetch = async (
       input: Record<string, unknown>,
