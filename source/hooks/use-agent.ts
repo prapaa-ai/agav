@@ -42,7 +42,7 @@ import { ConfirmationQueue } from "../agent/confirmation-queue.js";
 import type { SubagentProgress } from "../agent/subagent-types.js";
 import { expandFileMentions } from "../utils/file-mentions.js";
 import { outputTokensPerSecond } from "../utils/output-speed.js";
-import { TurnActivity, formatTurnSummary } from "../utils/turn-summary.js";
+import { TurnActivity, formatTurnSummary, type SessionExitSummary } from "../utils/turn-summary.js";
 import { loadSkills, getCachedSkills } from "../skills/loader.js";
 import { createSkillTool } from "../skills/tool.js";
 import { makeAgentProgressTracker } from "../agent/subagent-progress.js";
@@ -260,6 +260,7 @@ interface UseAgentReturn {
   interveneWhilePaused: (input: string, extraBlocks?: ContentBlock[], displayText?: string, followUpMessages?: DisplayMessage[], invocationReason?: InvocationReason) => Promise<boolean>;
   sessionId: string | undefined;
   sessionName: string | undefined;
+  getExitSummary: () => SessionExitSummary;
   transcriptRevision: number;
   turnStartTime: number | null;
   lastTurnDurationMs: number | null;
@@ -356,6 +357,13 @@ export function useAgent(
   const subagentDisplayNamesRef = useRef(new Map<string, string>());
   const toolInputsRef = useRef(new Map<string, Record<string, unknown>>());
   const turnCountRef = useRef(0);
+  const sessionTurnCountRef = useRef(0);
+  const sessionRunStartedAtRef = useRef(Date.now());
+  const baseTokenUsageRef = useRef({
+    inputTokens: resumeTokenUsage?.inputTokens ?? 0,
+    outputTokens: resumeTokenUsage?.outputTokens ?? 0,
+  });
+  const sessionEditedFilesRef = useRef(new Set<string>());
   const [planContinueMsg, setPlanContinueMsg] = useState<{ text: string; epoch: number } | null>(null);
   const requestEpochRef = useRef(0);
   const sessionRevisionRef = useRef(0);
@@ -781,6 +789,10 @@ export function useAgent(
     sessionPermissionModeRef.current = undefined;
     localPermissionOverrideRef.current = false;
     setTokenUsage({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
+    sessionTurnCountRef.current = 0;
+    sessionRunStartedAtRef.current = Date.now();
+    baseTokenUsageRef.current = { inputTokens: 0, outputTokens: 0 };
+    sessionEditedFilesRef.current.clear();
     usageAttributionRef.current = undefined;
     resetPlanContinue();
     // Back to the draft slot, and drop whatever the last unsaved session left
@@ -1018,6 +1030,13 @@ export function useAgent(
       ? clampPermissionMode(session.permissionMode, configRef.current.orgPermissionFloor)
       : undefined;
     setTokenUsage(session.tokenUsage ?? { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
+    sessionTurnCountRef.current = 0;
+    sessionRunStartedAtRef.current = Date.now();
+    baseTokenUsageRef.current = {
+      inputTokens: session.tokenUsage?.inputTokens ?? 0,
+      outputTokens: session.tokenUsage?.outputTokens ?? 0,
+    };
+    sessionEditedFilesRef.current.clear();
     usageAttributionRef.current = restoreUsageAttribution(session.usageAttribution, session.tokenUsage);
     setError(null);
     // Show the plan belonging to the session being loaded — not whichever plan
@@ -1208,6 +1227,10 @@ export function useAgent(
         const turnActivity = new TurnActivity();
         const showTurnSummary = (durationMs: number | null, stopped: boolean) => {
           if (durationMs === null || sessionRevision !== sessionRevisionRef.current) return;
+          sessionTurnCountRef.current++;
+          for (const file of turnActivity.files) {
+            sessionEditedFilesRef.current.add(file);
+          }
           const summary = formatTurnSummary(turnActivity, durationMs, stopped);
           if (summary) setMessages((prev) => [...prev, { id: nextId(), role: "system", content: summary }]);
         };
@@ -2186,6 +2209,14 @@ export function useAgent(
     renameSession,
     sessionId,
     sessionName,
+    getExitSummary: () => ({
+      sessionName: sessionNameRef.current,
+      durationMs: Date.now() - sessionRunStartedAtRef.current,
+      turns: sessionTurnCountRef.current,
+      filesEdited: sessionEditedFilesRef.current.size,
+      inputTokens: Math.max(0, tokenUsageRef.current.inputTokens - baseTokenUsageRef.current.inputTokens),
+      outputTokens: Math.max(0, tokenUsageRef.current.outputTokens - baseTokenUsageRef.current.outputTokens),
+    }),
     transcriptRevision,
     turnStartTime,
     lastTurnDurationMs,
