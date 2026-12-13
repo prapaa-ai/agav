@@ -49,6 +49,7 @@ export interface AgavConfig {
   nvidiaApiKey?: string;
   deepseekApiKey?: string;
   openaiApi?: "chat" | "responses";
+  openaiChatOutputLimitField?: "max_tokens" | "max_completion_tokens";
   // Override the OpenAI provider's base URL to target an OpenAI-compatible
   // endpoint (self-hosted gateway, private deployment, or any vendor that
   // speaks the OpenAI API without a dedicated provider entry).
@@ -311,6 +312,12 @@ export const PROJECT_CONFIG_TEMPLATE = {
     type: "string",
     eg: "https://my-gateway.example.com/v1",
   },
+  openaiChatOutputLimitField: {
+    description: "Use this output limit field for custom OpenAI Chat Completions endpoints instead of auto-detecting it.",
+    type: "string",
+    enum: ["max_tokens", "max_completion_tokens"],
+    eg: "max_tokens",
+  },
   openaiHeaders: {
     description: "Extra HTTP headers sent with every OpenAI-provider request. Useful for OpenAI-compatible gateways that need custom auth or routing headers.",
     type: "object",
@@ -549,6 +556,9 @@ export function validateProviderIdleTimeout(value: unknown): number | undefined 
 }
 
 function sanitizeConfig(merged: AgavConfig): void {
+  if (merged.openaiChatOutputLimitField !== "max_tokens" && merged.openaiChatOutputLimitField !== "max_completion_tokens") {
+    delete merged.openaiChatOutputLimitField;
+  }
   if (merged.providerIdleTimeout !== undefined) {
     merged.providerIdleTimeout = validateProviderIdleTimeout(merged.providerIdleTimeout);
   }

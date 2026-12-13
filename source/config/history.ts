@@ -1,4 +1,4 @@
-import { readFile, readdir, unlink, rm } from "node:fs/promises";
+import { readFile, readdir, unlink, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import crypto from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -325,12 +325,59 @@ export async function listSessions(): Promise<SessionRecord[]> {
 
     return sessions
       .filter((s): s is SessionRecord => s !== null)
-      .sort(
-        (a, b) =>
-          new Date(b.updatedAt ?? b.createdAt).getTime() - new Date(a.updatedAt ?? a.createdAt).getTime(),
-      );
+      .sort((a, b) => sessionTime(b) - sessionTime(a));
   } catch {
     return [];
+  }
+}
+
+/** Sort key shared by {@link listSessions} and {@link findLatestSession}. */
+function sessionTime(session: SessionRecord): number {
+  return new Date(session.updatedAt ?? session.createdAt).getTime();
+}
+
+/** Covers filesystems that store mtime at 1-2 s resolution (HFS+, ext3, FAT). */
+const MTIME_SLACK_MS = 2_000;
+
+/**
+ * Return the record `listSessions()[0]` would return, without parsing every
+ * transcript. Files are read newest-modified first, and reading stops once no
+ * unread file can be newer: every write stamps `updatedAt`/`createdAt` before
+ * the file is written, so a file's recorded time never exceeds its mtime
+ * (within {@link MTIME_SLACK_MS}). Files whose mtime does not reflect their
+ * last save, such as history restored with old mtimes or copied or synced
+ * between machines (dotfile sync, backups, `cp` without `-p`, cloud-synced
+ * homes), can make this pick a different session than `listSessions()[0]`.
+ * Malformed or unreadable files are skipped, as in `listSessions()`.
+ */
+export async function findLatestSession(): Promise<SessionRecord | null> {
+  const dir = getHistoryDir();
+  try {
+    await ensureDir(dir);
+    const files = (await readdir(dir)).filter((f) => f.endsWith(".json"));
+    const stats = await Promise.all(files.map(async (file, index) => {
+      try { return { file, index, mtime: (await stat(join(dir, file))).mtimeMs }; }
+      catch { return null; }
+    }));
+    const candidates = stats
+      .filter((s): s is { file: string; index: number; mtime: number } => s !== null)
+      .sort((a, b) => b.mtime - a.mtime || a.index - b.index);
+    let best: { session: SessionRecord; time: number; index: number } | null = null;
+    for (const candidate of candidates) {
+      if (best && candidate.mtime + MTIME_SLACK_MS < best.time) break;
+      let parsed: unknown;
+      try { parsed = JSON.parse(await readFile(join(dir, candidate.file), "utf-8")); }
+      catch { continue; }
+      if (!isSessionRecord(parsed)) continue;
+      const time = sessionTime(parsed);
+      // Ties keep directory order, matching the stable sort in listSessions().
+      if (!best || time > best.time || (time === best.time && candidate.index < best.index)) {
+        best = { session: parsed, time, index: candidate.index };
+      }
+    }
+    return best?.session ?? null;
+  } catch {
+    return null;
   }
 }
 
