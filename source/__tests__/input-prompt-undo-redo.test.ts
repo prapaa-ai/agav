@@ -1,7 +1,9 @@
 import { EventEmitter } from "node:events";
 import { createElement as h, useState } from "react";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import render from "../ink/render.js";
+import Ink from "../ink/ink.js";
+import App from "../app.js";
 import InputPrompt, { type CommandInfo } from "../components/input-prompt.js";
 import {
   DEFAULT_KEYBINDINGS,
@@ -9,11 +11,72 @@ import {
   formatKeybindings,
   type Keybindings,
 } from "../config/keybindings.js";
+import type { AgavConfig } from "../config/config.js";
 import { setKeyLabelStyle } from "../utils/key-labels.js";
+import { stripAnsi } from "../utils/wrap-text.js";
+import { resetAttachmentCounter, type Attachment } from "../utils/attachments.js";
+import { clearAttachmentRegistry, registerAttachment, unregisterAttachment, wasEvicted } from "../utils/attachment-registry.js";
 
 vi.mock("../config/prompt-history.js", () => ({
   loadPromptHistory: async () => [],
   savePromptHistory: async () => {},
+}));
+
+// The App-level tests below exercise the onSyncAttachments wiring in app.tsx, so
+// everything the full App would normally load at startup is stubbed out.
+const appBoundary = vi.hoisted(() => ({
+  submit: vi.fn(),
+  largePaste: undefined as ((text: string) => void) | undefined,
+}));
+vi.mock("../providers/registry.js", () => ({ createProvider: () => null }));
+vi.mock("../hooks/use-paste-handler.js", () => ({
+  useClipboardImageDetector: (
+    _onImage: unknown,
+    _enabled: unknown,
+    onLargePaste?: (text: string) => void,
+  ) => {
+    appBoundary.largePaste = onLargePaste;
+  },
+}));
+vi.mock("../config/history.js", () => ({ saveSession: vi.fn(async () => "session") }));
+vi.mock("../config/session-state.js", () => ({ saveSessionState: vi.fn(async () => {}) }));
+vi.mock("../plugins/loader.js", () => ({ loadPlugins: async () => [] }));
+vi.mock("../skills/loader.js", () => ({ loadSkills: async () => [], getCachedSkills: () => [] }));
+vi.mock("../agents/loader.js", () => ({ loadAgents: async () => [], getCachedAgents: () => [], setCachedAgents: vi.fn() }));
+vi.mock("../utils/system-prompt.js", () => ({
+  refreshStableContext: async () => "",
+  refreshVolatileContext: async () => ({ context: "" }),
+  formatTurnContext: () => "",
+}));
+vi.mock("../agent/planner.js", () => ({
+  shouldAutoPlan: () => false,
+  savePlan: vi.fn(async () => {}),
+  loadPlan: async () => null,
+  clearPlan: vi.fn(async () => {}),
+  isPlanActive: () => false,
+  setPlanScope: vi.fn(),
+  adoptPlanScope: vi.fn(),
+  prunePlans: async () => {},
+  formatPlanForPrompt: () => "",
+  ensurePlanFile: async () => {},
+}));
+vi.mock("../hooks/use-agent.js", () => ({
+  useAgent: () => ({
+    messages: [],
+    isLoading: false,
+    toolCalls: [],
+    subagentStates: [],
+    loadedPlugins: [],
+    mcpServers: [],
+    mcpPromptCommands: [],
+    skillCommands: [],
+    agentCommands: [],
+    tokenUsage: { inputTokens: 0, outputTokens: 0 },
+    pendingConfirmation: null,
+    conversation: { getMessages: () => [] },
+    submit: appBoundary.submit,
+    cancel: vi.fn(),
+  }),
 }));
 
 beforeAll(() => setKeyLabelStyle({ platform: "mac", glyphs: true }));
@@ -407,6 +470,143 @@ describe("InputPrompt undo and redo", () => {
       expect(syncCalls).toEqual([[], [1], [1], [1]]);
     } finally {
       instance.unmount();
+    }
+  });
+});
+
+const appConfig: AgavConfig = {
+  provider: "anthropic",
+  model: "mock",
+  effort: "low",
+  maxTokens: 1000,
+  maxIterations: 2,
+  errorRetries: 1,
+  permissionMode: "ask",
+};
+
+const stubAttachment = (id: number): Attachment => ({
+  id,
+  kind: "paste",
+  summary: "stub",
+  source: { type: "text", text: "" },
+  contentBlock: { type: "text", text: "" },
+  createdAt: 0,
+  label: `<<Pasted #${id} · stub>>`,
+});
+
+/** Mount the full App so `onSyncAttachments` runs against the real attachment registry. */
+async function mountApp() {
+  const stdout = Object.assign(new EventEmitter(), {
+    columns: 200,
+    rows: 24,
+    fd: 1,
+    isTTY: true,
+    write: () => true,
+  }) as unknown as typeof process.stdout;
+  const stdin = Object.assign(new EventEmitter(), {
+    isTTY: true,
+    setRawMode: vi.fn(),
+    resume: vi.fn(),
+    pause: vi.fn(),
+    read: () => null,
+  }) as unknown as NodeJS.ReadStream;
+  const ink = new Ink({ stdout, stdin, stderr: stdout, patchConsole: false, exitOnCtrlC: false, alternateScreen: false, maxFps: 30 });
+  const stdoutSpy = vi.spyOn(process, "stdout", "get").mockReturnValue(stdout);
+  ink.render(h(App, { config: appConfig, keybindings: DEFAULT_KEYBINDINGS }));
+  const settle = async () => {
+    for (let i = 0; i < 4; i++) {
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      // eslint-disable-next-line no-await-in-loop
+      await ink.waitUntilRenderFlush();
+    }
+  };
+  await settle();
+  const frame = () => stripAnsi((ink as unknown as { lastOutput: string }).lastOutput);
+  const tileIds = () => [...frame().matchAll(/<<Pasted #(\d+) ·/g)].map((match) => Number(match[1]));
+  // The footer shows `Error: <text>` for a single notice and `Error · /notices: <text>` once several have stacked up.
+  const notice = () => frame().split("\n").map((row) => row.trim()).find((row) => /^Error( · \/notices)?: Attachment #/.test(row)) ?? null;
+  return {
+    tileIds,
+    notice,
+    paste: async (text: string) => {
+      appBoundary.largePaste!(text);
+      await settle();
+    },
+    press: async (seq: string) => {
+      stdin.emit("data", Buffer.from(seq));
+      await settle();
+    },
+    close: () => {
+      ink.unmount();
+      stdoutSpy.mockRestore();
+    },
+  };
+}
+
+describe("App attachment resync on undo and redo", () => {
+  beforeEach(() => {
+    appBoundary.submit.mockReset().mockResolvedValue(true);
+    appBoundary.largePaste = undefined;
+    clearAttachmentRegistry();
+    resetAttachmentCounter();
+  });
+
+  it("restores resolvable attachments silently, so Enter sends their content again", async () => {
+    const app = await mountApp();
+    try {
+      await app.paste("payload one\nline2\nline3\nline4\nline5");
+      const [id] = app.tileIds();
+      expect(id).toBeGreaterThan(0);
+      expect(app.notice()).toBeNull();
+
+      await app.press(UNDO);
+      expect(app.tileIds()).toEqual([]);
+      expect(app.notice()).toBeNull();
+
+      await app.press(REDO);
+      expect(app.tileIds()).toEqual([id]);
+      expect(app.notice()).toBeNull();
+
+      await app.press(ENTER);
+      await vi.waitFor(() => expect(appBoundary.submit).toHaveBeenCalledTimes(1));
+      const [, blocks] = appBoundary.submit.mock.calls[0]!;
+      expect(blocks).toEqual([{ type: "text", text: "payload one\nline2\nline3\nline4\nline5" }]);
+    } finally {
+      app.close();
+    }
+  });
+
+  it("names evicted and missing attachments whose tiles come back as text only", async () => {
+    const app = await mountApp();
+    try {
+      await app.paste("payload one\nline2\nline3\nline4\nline5");
+      await app.paste("payload two\nline2\nline3\nline4\nline5");
+      const [evictedId, missingId] = app.tileIds();
+      expect(app.tileIds()).toHaveLength(2);
+      expect(evictedId).toBeGreaterThan(0);
+      expect(missingId).toBe(evictedId! + 1);
+
+      // A long session evicts the oldest records once the registry cap is hit...
+      for (let i = 0; evictedId !== undefined && !wasEvicted(evictedId) && i < 1000; i++) registerAttachment(stubAttachment(1_000_000 + i));
+      expect(wasEvicted(evictedId!)).toBe(true);
+      // ...while a tile expanded back to text is simply forgotten.
+      unregisterAttachment(missingId!);
+
+      await app.press(UNDO);
+      expect(app.tileIds()).toEqual([evictedId]);
+      expect(app.notice()).toBe(
+        `Error: Attachment #${evictedId} is no longer available. Its tile was restored as text only; paste the content again to attach it.`,
+      );
+
+      // A second distinct notice makes the footer prefix the latest one with the /notices hint.
+      await app.press(REDO);
+      expect(app.tileIds()).toEqual([evictedId, missingId]);
+      expect(app.notice()).toBe(
+        `Error · /notices: Attachment #${evictedId} is no longer available. Attachment #${missingId} could not be found. Their tiles were restored as text only; paste the content again to attach it.`,
+      );
+    } finally {
+      app.close();
     }
   });
 });
