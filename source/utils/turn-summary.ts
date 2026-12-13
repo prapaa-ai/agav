@@ -24,6 +24,10 @@ export class TurnActivity {
   get filesEdited(): number {
     return this.editedFiles.size;
   }
+
+  get files(): ReadonlySet<string> {
+    return this.editedFiles;
+  }
 }
 
 function plural(count: number, one: string, many: string): string {
@@ -42,5 +46,41 @@ export function formatTurnSummary(activity: TurnActivity, durationMs: number, st
     plural(activity.toolCalls, "tool call", "tool calls"),
   ];
   if (activity.filesEdited > 0) parts.push(plural(activity.filesEdited, "file edited", "files edited"));
+  return parts.join(" · ");
+}
+
+export interface SessionExitSummary {
+  sessionName?: string;
+  durationMs: number;
+  turns: number;
+  filesEdited: number;
+  inputTokens: number;
+  outputTokens: number;
+}
+
+function formatCompactTokens(tokens: number): string {
+  if (tokens >= 999_500) {
+    return `${(tokens / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+  }
+  if (tokens >= 1000) {
+    return `${Math.round(tokens / 1000)}k`;
+  }
+  return `${tokens}`;
+}
+
+/**
+ * Format a compact one-line session summary for interactive exit, or undefined
+ * when the session has no completed turns.
+ */
+export function formatSessionSummary(summary: SessionExitSummary): string | undefined {
+  if (summary.turns <= 0) return undefined;
+  const label = summary.sessionName ? `Session "${summary.sessionName}"` : "Session";
+  const parts = [
+    label,
+    formatDuration(summary.durationMs),
+    plural(summary.turns, "turn", "turns"),
+    plural(summary.filesEdited, "file edited", "files edited"),
+    `${formatCompactTokens(summary.inputTokens)} ↑ ${formatCompactTokens(summary.outputTokens)} ↓`,
+  ];
   return parts.join(" · ");
 }

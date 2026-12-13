@@ -9,6 +9,7 @@ let pendingRun: ReturnType<typeof setTimeout> | null = null
 let activeTarget: { pattern: string; command: string } | null = null
 let lastRun: { ok: boolean; at: number } | null = null
 let runningCommand = false
+let watchMessageId = 0
 
 function stopWatcher(): void {
   if (pendingRun) clearTimeout(pendingRun)
@@ -183,11 +184,23 @@ export const watchCommand: SlashCommand = {
             let failure = ""
             if (err) {
               failure = err.killed
-                ? `${filename} changed → ${command} timed out`
-                : `${filename} changed → ${command} failed with exit code ${err.code ?? err.signal ?? "unknown"}`
+                ? "timed out"
+                : `failed with exit code ${err.code ?? err.signal ?? "unknown"}`
             }
-            if (failure || output) {
-              process.stderr.write(`\n[AUTOMATION /watch] ${failure || `${filename} changed → ${command}`}\n${output ? `${output}\n` : ""}`)
+            if (!failure && !output) return
+            const heading = `${filename} changed → ${command}`
+            if (_context.addDisplayMessage) {
+              // Display only: the transcript entry is not sent to the model.
+              _context.addDisplayMessage({
+                id: `watch-${++watchMessageId}`,
+                role: "tool",
+                toolName: "watch",
+                toolDisplayName: `/watch · ${heading}`,
+                content: `${failure || "exited with code 0"}${output ? `\n${output}` : ""}`,
+                isError: !!err,
+              })
+            } else {
+              process.stderr.write(`\n[AUTOMATION /watch] ${failure ? `${heading} ${failure}` : heading}\n${output ? `${output}\n` : ""}`)
             }
           })
         }, 300)
