@@ -1458,7 +1458,7 @@ export async function main() {
         new Promise<string[]>((resolve) => setTimeout(() => resolve([]), 2000).unref()),
       ]);
       const lines: string[] = [];
-      const exitSummary = exitSummaryRef.current?.();
+      const exitSummary = config.exitSummary ? exitSummaryRef.current?.() : null;
       if (exitSummary) {
         const { formatSessionSummary } = await import("./utils/turn-summary.js");
         const summaryLine = formatSessionSummary(exitSummary);
