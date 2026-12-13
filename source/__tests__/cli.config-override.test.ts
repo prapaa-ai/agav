@@ -160,6 +160,40 @@ describe("-c/--config flag parsing", () => {
       .toEqual({ path: ["theme", "promptColor"], value: "blue" });
   });
 
+  it.each([
+    ['theme.promptColor="false"', "false"],
+    ['theme.promptColor="42"', "42"],
+    ['theme.promptColor=""', ""],
+    ['theme.promptColor="say \\"hi\\""', 'say "hi"'],
+    ['statusBar.0.label="[x]"', "[x]"],
+  ])("parses the JSON string literal in %s as a string", (entry, expected) => {
+    expect(parseConfigOverride(entry).value).toBe(expected);
+  });
+
+  it("keeps unquoted scalars, objects, and arrays under dotted paths unchanged", () => {
+    expect(parseConfigOverride("theme.promptColor=false").value).toBe(false);
+    expect(parseConfigOverride("theme.promptColor=42").value).toBe(42);
+    expect(parseConfigOverride('theme.x={"a":"b"}').value).toEqual({ a: "b" });
+    expect(parseConfigOverride('theme.x=["a"]').value).toEqual(["a"]);
+    expect(parseConfigOverride("theme.x=it's").value).toBe("it's");
+  });
+
+  it.each(['theme.promptColor="false', 'theme.promptColor="a"b', 'theme.promptColor="bad \\q"'])(
+    "rejects the malformed quoted value in %s", (entry) => {
+      expect(() => parseConfigOverride(entry)).toThrow(exitError);
+      expect(process.stderr.write).toHaveBeenCalledWith(expect.stringContaining("malformed quoted value"));
+    },
+  );
+
+  it("suggests the JSON-encoded value for a command starting with a quoted path", () => {
+    const entry = 'hooks.afterEdit="/opt/my tools/lint" --fix';
+    expect(() => parseConfigOverride(entry)).toThrow(exitError);
+    expect(process.stderr.write).toHaveBeenCalledWith(expect.stringContaining("malformed quoted value"));
+    expect(process.stderr.write).toHaveBeenCalledWith(
+      expect.stringContaining(`-c 'hooks.afterEdit="\\"/opt/my tools/lint\\" --fix"'`),
+    );
+  });
+
   it.each(["maxTokens.foo=1", "effort.low=1", "provider.name=x"])(
     "rejects traversal beneath scalar key %s", (entry) => {
       expect(() => parseArgs(["-c", entry])).toThrow(exitError);

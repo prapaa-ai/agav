@@ -81,6 +81,27 @@ describe("utils/git", () => {
     await expect(getGitContext()).resolves.toMatchObject({ status: " M changed.ts\nA  staged.ts" });
   });
 
+  it("reports clean only when git status succeeds with empty output", async () => {
+    mockGit({
+      "rev-parse --abbrev-ref HEAD": { out: "main\n" },
+      "status --short": { out: "" },
+    });
+    await expect(getGitContext()).resolves.toMatchObject({ status: "(clean)" });
+  });
+
+  it("reports unavailable status without presenting partial stdout as current changes", async () => {
+    mockGit({
+      "rev-parse --abbrev-ref HEAD": { out: "main\n" },
+      "status --short": { err: true, out: "?? partial.ts\n" },
+      "log --oneline -5": { out: "a1b2c3 keep working\n" },
+    });
+    const context = await getGitContext();
+    expect(context).toMatchObject({ status: "(status unavailable)", remoteUrl: "" });
+    expect(formatGitPrompt(context!)).toBe(
+      "Git branch: main\nGit status:\n(status unavailable)\nRecent commits:\na1b2c3 keep working",
+    );
+  });
+
   it("keeps a clean status block unchanged", () => {
     expect(formatGitPrompt({
       isRepo: true,

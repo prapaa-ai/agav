@@ -10,7 +10,7 @@ export {default as Static} from "./components/Static.js";
 export {default as Transform} from "./components/Transform.js";
 export {default as Newline} from "./components/Newline.js";
 export {default as Spacer} from "./components/Spacer.js";
-export {default as Spinner} from "./components/Spinner.js";
+export {default as Spinner, subscribeToAnimationClock} from "./components/Spinner.js";
 export {default as ScrollBox} from "./components/ScrollBox.js";
 export type {ScrollBoxControls, ScrollBoxProps} from "./components/ScrollBox.js";
 
