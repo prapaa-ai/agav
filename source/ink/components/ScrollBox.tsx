@@ -17,6 +17,12 @@ export type ScrollBoxControls = {
 	scrollToTop: () => void;
 	/** Jump to the newest content. */
 	scrollToBottom: () => void;
+	/** Jump so `contentRow` (0-based from top of content) is visible in the viewport. */
+	scrollToRow: (contentRow: number) => void;
+	/** Current scroll offset in lines-from-bottom. */
+	getOffset: () => number;
+	/** Jump directly to a lines-from-bottom offset (clamped). */
+	setOffset: (offset: number) => void;
 };
 
 export type ScrollBoxProps = {
@@ -118,6 +124,10 @@ export default function ScrollBox({
 	// pinned to whatever was last painted.
 	const offsetRef = useRef(clampedOffset);
 	offsetRef.current = clampedOffset;
+	const maxScrollRef = useRef(maxScroll);
+	maxScrollRef.current = maxScroll;
+	const viewportHeightRef = useRef(viewport);
+	viewportHeightRef.current = viewport;
 
 	const setOffset = useCallback(
 		(next: number) => {
@@ -126,7 +136,7 @@ export default function ScrollBox({
 			if (isControlled) {
 				onScrollChange(clamped);
 			} else {
-				setInternalOffset(clamped);
+				setInternalOffset(prev => (prev === clamped ? prev : clamped));
 			}
 		},
 		[isControlled, maxScroll, onScrollChange],
@@ -144,6 +154,15 @@ export default function ScrollBox({
 			},
 			scrollToBottom: () => {
 				setOffset(0);
+			},
+			scrollToRow: (contentRow: number) => {
+				const max = maxScrollRef.current;
+				const top = Math.max(0, Math.min(max, contentRow - Math.floor(viewportHeightRef.current / 2)));
+				setOffset(max - top);
+			},
+			getOffset: () => offsetRef.current,
+			setOffset: (next: number) => {
+				setOffset(next);
 			},
 		};
 		return () => {

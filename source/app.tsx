@@ -3,7 +3,7 @@ import type { SessionExitSummary } from "./utils/turn-summary.js";
 import { Box, Text, ScrollBox, Spinner, useInput, useApp, useStdout, useStdin, measureElement } from "./ink/index.js";
 import type { DOMElement, MouseEventData, ScrollBoxControls, WheelEventData } from "./ink/index.js";
 import MessageList from "./components/message-list.js";
-import type { DisplayMessage } from "./components/message-list.js";
+import type { DisplayMessage, TranscriptHighlight } from "./components/message-list.js";
 import StreamingResponse from "./components/streaming-response.js";
 import InputPrompt from "./components/input-prompt.js";
 import VoiceModelSetup from "./components/voice-model-setup.js";
@@ -224,6 +224,15 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     setAttachments(updated);
   }, []);
   const [preview, setPreview] = useState<PreviewContent | null>(null);
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
+  const [findMatchIndex, setFindMatchIndex] = useState(0);
+  const [findMatchCount, setFindMatchCount] = useState(0);
+  const findMatchCountRef = useRef(0);
+  findMatchCountRef.current = findMatchCount;
+  const savedScrollOffsetRef = useRef(0);
+  const pendingRestoreOffsetRef = useRef<number | null>(null);
+  const activeMatchRowRef = useRef<number | null>(null);
   const [focusedSubagentId, setFocusedSubagentId] = useState<string | null>(null);
   const [selectedSubagentIdx, setSelectedSubagentIdx] = useState(0);
   // Everything above the input prompt is one scrolling document, driven from
@@ -917,7 +926,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
 
   // Disable paste capture while any picker (wizard, model selector, etc.) is active
   // so paste events don't silently land in the hidden InputPrompt buffer
-  useClipboardImageDetector(handleClipboardImage, !voice.phase && !pickerActive && !queueActive && !pendingConfirmation && !pendingContextWindowRequest, handleLargePaste, handleShortPaste, handleImagePaths);
+  useClipboardImageDetector(handleClipboardImage, !voice.phase && !pickerActive && !queueActive && !pendingConfirmation && !pendingContextWindowRequest && !findOpen, handleLargePaste, handleShortPaste, handleImagePaths);
 
   /** Run a side query independently so it never delays the active agent turn. */
   const runPsQuery = useCallback(async (query: { text: string; blocks: ContentBlock[] }) => {
@@ -1236,6 +1245,57 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
       }
     }
     const match = keyResolverRef.current.feed(char, key);
+    if (match.action === "findInTranscript" && !pendingConfirmation && !agentsTUIActive && !skillsTUIActive && !jobsTUIActive && !resourceAdapter) {
+      if (!findOpen) {
+        savedScrollOffsetRef.current = docControls.current?.getOffset() ?? 0;
+        pendingRestoreOffsetRef.current = null;
+        setFindOpen(true);
+        setFindQuery("");
+        setFindMatchIndex(0);
+        setFindMatchCount(0);
+      }
+      return;
+    }
+    if (findOpen && !pendingConfirmation && !(rawKey.ctrl && rawChar === "c")) {
+      if (key.eventType === "release") return;
+      if (key.escape) {
+        const saved = savedScrollOffsetRef.current;
+        pendingRestoreOffsetRef.current = saved;
+        setFindOpen(false);
+        setFindQuery("");
+        setFindMatchIndex(0);
+        setFindMatchCount(0);
+        activeMatchRowRef.current = null;
+        docControls.current?.setOffset(saved);
+        return;
+      }
+      if ((key.return && key.shift) || key.upArrow) {
+        const count = findMatchCountRef.current;
+        if (count > 0) setFindMatchIndex(i => (i - 1 + count) % count);
+        return;
+      }
+      if ((key.return && !key.shift && !key.ctrl && !key.meta && !key.super && !key.hyper) || key.downArrow) {
+        const count = findMatchCountRef.current;
+        if (count > 0) setFindMatchIndex(i => (i + 1) % count);
+        return;
+      }
+      if (key.backspace || key.delete) {
+        setFindQuery(q => q.slice(0, -1));
+        setFindMatchIndex(0);
+        return;
+      }
+      if (key.ctrl && char === "u") {
+        setFindQuery("");
+        setFindMatchIndex(0);
+        return;
+      }
+      if (!key.ctrl && !key.meta && !key.super && !key.hyper && char && !/[\x00-\x1f\x7f]/.test(char)) {
+        setFindQuery(q => q + char);
+        setFindMatchIndex(0);
+        return;
+      }
+      return;
+    }
     if (shellAbortRef.current && (match.action === "interrupt" || match.action === "cancel" || match.actions.includes("exit"))) {
       shellAbortRef.current.abort();
       return;
@@ -2054,12 +2114,34 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
   useEffect(() => {
     const measured = measureElement(footerRef.current).height;
     // Zero means we're being measured before the first layout.
-    if (measured > 0 && measured !== footerHeight) setFooterHeight(measured);
+    if (measured > 0 && measured !== footerHeight) {
+      setFooterHeight(measured);
+    } else if (!findOpen && pendingRestoreOffsetRef.current !== null) {
+      docControls.current?.setOffset(pendingRestoreOffsetRef.current);
+      pendingRestoreOffsetRef.current = null;
+    }
     const measuredStatus = measureElement(statusRef.current).height;
     if (measuredStatus > 0 && measuredStatus !== statusHeight) setStatusHeight(measuredStatus);
   });
 
   const documentHeight = Math.max(3, termRows - 1 - footerHeight);
+  const clampedFindIndex = findMatchCount > 0 ? Math.min(findMatchIndex, findMatchCount - 1) : 0;
+  const highlight = useMemo<TranscriptHighlight | undefined>(
+    () => (findOpen && findQuery ? { query: findQuery, occurrence: clampedFindIndex } : undefined),
+    [findOpen, findQuery, clampedFindIndex],
+  );
+  const handleMatchLayout = useCallback(({ count, activeRow }: { count: number; activeRow: number | null }) => {
+    setFindMatchCount(count);
+    activeMatchRowRef.current = activeRow;
+    if (activeRow !== null) {
+      docControls.current?.scrollToRow(activeRow);
+    }
+  }, []);
+  useEffect(() => {
+    if (findOpen && activeMatchRowRef.current !== null) {
+      docControls.current?.scrollToRow(activeMatchRowRef.current);
+    }
+  }, [findOpen, documentHeight]);
 
   // Scroll the document wherever the pointer happens to be. ScrollBox has its
   // own onWheel, but it only ever sees events that hit-test into it — with the
@@ -2148,7 +2230,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
         put instead of drifting.
       */}
       <ScrollBox height={documentHeight} stickToBottom={false} controls={docControls}>
-        <MessageList messages={allMessages} toolDetailKey={formatKeybinding(keybindings, "toggleToolDetail")} columns={termCols} onOpenRef={handleOpenRef} onCopyCode={handleCopyCode} renderPlan={renderPlan} onOpenToolDetail={handleOpenToolDetail} />
+        <MessageList messages={allMessages} toolDetailKey={formatKeybinding(keybindings, "toggleToolDetail")} columns={termCols} onOpenRef={handleOpenRef} onCopyCode={handleCopyCode} renderPlan={renderPlan} onOpenToolDetail={handleOpenToolDetail} highlight={highlight} onMatchLayout={findOpen ? handleMatchLayout : undefined} />
 
         {systemMessages.length > 0 && (
           <Box marginBottom={1} flexDirection="column">
@@ -2465,6 +2547,23 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
           {voiceFeedback === "error" && <Text dimColor>{voiceError}</Text>}
           {voiceFeedback === "error" && <Text dimColor>Check microphone access and local setup: /help voice</Text>}
         </Box>}
+        {findOpen && !workflowConsent && !pendingConfirmation && !pendingContextWindowRequest && (
+          <Box marginTop={1} justifyContent="space-between" paddingX={1}>
+            <Text>
+              <Text bold color="cyan">Find: </Text>
+              <Text>{findQuery}</Text>
+              <Text inverse> </Text>
+            </Text>
+            <Text dimColor>
+              {findQuery
+                ? findMatchCount > 0
+                  ? `${clampedFindIndex + 1} of ${findMatchCount}`
+                  : "No matches"
+                : "Type to search"}
+              {" · Enter/↓ next · Shift+Enter/↑ prev · Esc close"}
+            </Text>
+          </Box>
+        )}
         {!workflowConsent && !pendingConfirmation && !pendingContextWindowRequest && (
           <Box marginTop={1}><InputPrompt
             value={input}
@@ -2514,7 +2613,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
             onRegisterExpand={(fn) => { expandTileRef.current = fn; }}
             onOpenAttachment={handleOpenAttachment}
             onNotice={(text) => reportNotice(text, "warning")}
-            disabled={pickerActive || queueActive}
+            disabled={pickerActive || queueActive || findOpen}
             readOnly={voice.phase === "preparing" || voice.phase === "model-consent" || voice.phase === "downloading" || voice.phase === "cancelling"}
             ownsVoiceControls={voice.isActive}
             suppressHistory={isLoading}
