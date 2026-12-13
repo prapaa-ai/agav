@@ -23,6 +23,8 @@ export interface ContentBlock {
   imageMediaType?: string;
   imageWidth?: number;
   imageHeight?: number;
+  /** Persisted form only: sha256 of `imageData`, naming the sidecar file that holds it. */
+  imageRef?: string;
   /** Provider-specific opaque state that must survive history persistence. */
   providerMetadata?: Record<string, unknown>;
 }
