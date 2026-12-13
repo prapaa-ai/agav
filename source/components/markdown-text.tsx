@@ -514,6 +514,10 @@ function getMarked(): Marked {
   // every item line in its body, nested lists included. So `3. a` showed as
   // `1. a`, and the item after a nested list was off by that list's length.
   // Render the list as bullets and number only its own items, from `start`.
+  // This assumes marked-terminal's list output shape: one line per item that
+  // starts with the list's indent followed by "* ", with continuation lines and
+  // nested lists indented further. If an upgrade changes that shape, no line
+  // matches and ordered lists fall back to plain bullets (the tests catch it).
   const terminalList = (instance.defaults.renderer as any).list as (token: Tokens.List) => string;
   // marked emits a `checkbox` token at the start of every task item, and
   // marked-terminal's `listitem` prepends a checkbox of its own for items
@@ -531,15 +535,22 @@ function getMarked(): Marked {
         const tab = /^( *)\* /.exec(body)?.[1] ?? "";
         let n = typeof token.start === "number" ? token.start - 1 : 0;
         let pad = "";
+        // A nested list already sits at marked-terminal's own indent for its
+        // level; shifting it by this level's marker width as well made deep
+        // lists drift right, so only this list's own text gets the shift.
+        let inNested = false;
         return body
           .split("\n")
           .map((line) => {
             if (line.startsWith(tab + "* ")) {
               const marker = `${++n}. `;
               pad = " ".repeat(marker.length - 2);
+              inNested = false;
               return tab + marker + line.slice(tab.length + 2);
             }
-            // Keep an item's continuation lines and nested lists under its text.
+            if (NESTED_LIST_ITEM_RE.test(line.slice(tab.length))) inNested = true;
+            if (inNested) return line;
+            // Keep an item's continuation lines under its text.
             return pad && line.startsWith(tab) ? tab + pad + line.slice(tab.length) : line;
           })
           .join("\n");
@@ -553,6 +564,10 @@ function getMarked(): Marked {
   cachedMarked = instance;
   return instance;
 }
+
+// A line that opens a nested list item (bulleted or already numbered), after
+// the parent list's own indent has been removed.
+const NESTED_LIST_ITEM_RE = /^ +(?:\* |• |\d+\. )/;
 
 // Box-drawing characters used by the table renderer that must survive post-processing.
 const BOX_DRAWING_RE = /[┌┐└┘├┤┬┴┼─│╔╗╚╝╠╣╦╩╬═║]/;

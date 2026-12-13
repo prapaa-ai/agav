@@ -37,4 +37,15 @@ describe("renderMarkdown ordered lists", () => {
   it("leaves bulleted lists with nested ordered lists numbered from 1", () => {
     expect(lines("- bullet\n  1. inner\n  2. inner2\n- b2")).toEqual(["• bullet", "1. inner", "2. inner2", "• b2"]);
   });
+
+  it("indents nested ordered lists like nested bulleted lists", () => {
+    const indents = (md: string) =>
+      plain(renderMarkdown(md))
+        .split("\n")
+        .filter((l) => l.trim())
+        .map((l) => l.length - l.trimStart().length);
+    expect(indents("1. a\n   1. x\n      1. deep\n      2. deep2\n   2. y\n2. b")).toEqual(
+      indents("- a\n  - x\n    - deep\n    - deep2\n  - y\n- b"),
+    );
+  });
 });
