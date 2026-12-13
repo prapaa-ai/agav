@@ -808,12 +808,23 @@ describe("runAgentLoop", () => {
       expect(execute).toHaveBeenCalledTimes(1);
     });
 
+    it("auto-approves a matching rule for a command in a workspace subdirectory", async () => {
+      const confirmTool = vi.fn(async () => "no" as const);
+      const { execute } = await runEcho("source", confirmTool);
+      expect(confirmTool).not.toHaveBeenCalled();
+      expect(execute).toHaveBeenCalledTimes(1);
+    });
+
     it("does not auto-approve a matching rule for a command outside the workspace", async () => {
       const confirmTool = vi.fn(async () => "no" as const);
       const { execute, events } = await runEcho("..", confirmTool);
+      // With allowedTools set, run_command is not SAFE, so the outside cwd is refused before confirmation.
       expect(confirmTool).not.toHaveBeenCalled();
       expect(execute).not.toHaveBeenCalled();
-      expect(events).toContainEqual(expect.objectContaining({ type: "tool_result", toolName: "run_command", isError: true }));
+      expect(events).toContainEqual(expect.objectContaining({
+        type: "tool_result", toolName: "run_command", isError: true,
+        output: expect.stringContaining("not permitted in this mode"),
+      }));
     });
   });
 
