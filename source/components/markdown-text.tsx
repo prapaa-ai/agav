@@ -592,6 +592,9 @@ export function renderMarkdown(text: string): string {
     marked.walkTokens(tokens, (token) => {
       if (token.type === "codespan") token.text = protectLiteral(token.text);
       if (token.type === "text" && !("tokens" in token && token.tokens)) token.text = decodeNamedEntities(token.text);
+      // A backslash escape (`\*`, `\_`, `` \` ``) is literal text: keep the
+      // emphasis cleanup below from reading it as a marker.
+      if (token.type === "escape") token.text = protectLiteral(token.text);
       if (token.type === "code") {
         // Render first so highlighting sees the real source, then hide the
         // punctuation outside the SGR escapes from the prose cleanup below.

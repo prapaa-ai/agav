@@ -1,4 +1,4 @@
-import React, {useEffect, useState} from "react";
+import React, {useSyncExternalStore} from "react";
 import Text from "./Text.js";
 
 // The braille "dots" spinner from cli-spinners, inlined. The previous
@@ -9,19 +9,36 @@ import Text from "./Text.js";
 const FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const INTERVAL = 80;
 
+// One animation clock shared by every mounted spinner (and anything else that
+// subscribes). Separate intervals drift out of phase, so N spinners meant N
+// React updates per frame; one clock advances them all in a single update. It
+// runs only while something is subscribed.
+const listeners = new Set<() => void>();
+let frame = 0;
+let timer: ReturnType<typeof setInterval> | undefined;
+
+/** Calls `listener` on every spinner frame. Returns the unsubscribe function. */
+export function subscribeToAnimationClock(listener: () => void): () => void {
+	listeners.add(listener);
+	timer ??= setInterval(() => {
+		frame = (frame + 1) % FRAMES.length;
+		for (const notify of listeners) notify();
+	}, INTERVAL);
+
+	return () => {
+		listeners.delete(listener);
+		if (listeners.size === 0 && timer) {
+			clearInterval(timer);
+			timer = undefined;
+			frame = 0;
+		}
+	};
+}
+
+const getFrame = (): number => frame;
+
 /** An animated single-character spinner. Inherits color from its parent. */
 export default function Spinner(): React.ReactNode {
-	const [frame, setFrame] = useState(0);
-
-	useEffect(() => {
-		const timer = setInterval(() => {
-			setFrame(previous => (previous + 1) % FRAMES.length);
-		}, INTERVAL);
-
-		return () => {
-			clearInterval(timer);
-		};
-	}, []);
-
-	return React.createElement(Text, null, FRAMES[frame]);
+	const current = useSyncExternalStore(subscribeToAnimationClock, getFrame);
+	return React.createElement(Text, null, FRAMES[current]);
 }
