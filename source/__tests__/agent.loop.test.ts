@@ -10,7 +10,7 @@ import { updatePlanTool } from "../tools/plan.js";
 import { loadPlan, savePlan } from "../agent/planner.js";
 import type { LLMProvider, StreamEvent, StreamParams } from "../providers/types.js";
 import type { ToolDefinition } from "../tools/types.js";
-import type { AgentEvent } from "../agent/loop.js";
+import type { AgentEvent, ConfirmToolFn } from "../agent/loop.js";
 
 class MockProvider implements LLMProvider {
   streams: StreamEvent[][];
@@ -775,7 +775,7 @@ describe("runAgentLoop", () => {
   });
 
   describe("run_command allow rules and cwd", () => {
-    const runEcho = async (cwd: string, confirmTool: ReturnType<typeof vi.fn>) => {
+    const runEcho = async (cwd: string, confirmTool: ConfirmToolFn) => {
       const execute = vi.fn(async () => ({ output: "hi", isError: false }));
       const provider = new MockProvider([
         [
