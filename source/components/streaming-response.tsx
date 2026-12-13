@@ -35,7 +35,7 @@ export function formatRetryStatus(retry: RetryStatus, now: number): string {
   return `${wait} (attempt ${retry.attempt}/${retry.maxAttempts}) · Request failed: ${reason}`;
 }
 
-function RetryLine({ retry }: { retry: RetryStatus }) {
+function RetryLine({ retry, isPaused }: { retry: RetryStatus; isPaused?: boolean }) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     if (retry.retryAt <= Date.now()) return;
@@ -49,7 +49,7 @@ function RetryLine({ retry }: { retry: RetryStatus }) {
   return (
     <Box>
       <Text dimColor>{"  "}</Text>
-      <Text color="yellow"><Spinner /></Text>
+      <Text color="yellow">{isPaused ? "⏸" : <Spinner />}</Text>
       <Text dimColor wrap="truncate-end"> {formatRetryStatus(retry, now)}</Text>
     </Box>
   );
@@ -81,7 +81,7 @@ export default function StreamingResponse({ text, thinkingText, isLoading, showT
 
   return (
     <Box flexDirection="column">
-      {retry ? <RetryLine key={`${retry.attempt}:${retry.retryAt}`} retry={retry} /> : null}
+      {retry ? <RetryLine key={`${retry.attempt}:${retry.retryAt}`} retry={retry} isPaused={isPaused} /> : null}
       {isLoading && !retry && !text && !thinkingText ? (
         <Box>
           <Text dimColor>{"  "}</Text>

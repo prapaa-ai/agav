@@ -1534,8 +1534,12 @@ export function useAgent(
             if (abortController.signal.aborted && event.type === "tool_result") continue;
             abortController.signal.throwIfAborted();
             if (requestEpoch !== requestEpochRef.current) throw new Error("Stale request");
-            // A failed attempt reports usage before its retry, so usage does not end the retry.
-            if (lastRetryAttempt > 0 && event.type !== "retry" && event.type !== "usage" && event.type !== "error") {
+            // Only output from the retried request ends the retry. A failed attempt can report
+            // usage or an empty text delta before its retry event.
+            const carriesOutput = event.type === "streaming_text" || event.type === "thinking"
+              ? event.text.length > 0
+              : event.type !== "retry" && event.type !== "usage" && event.type !== "error";
+            if (lastRetryAttempt > 0 && carriesOutput) {
               lastRetryAttempt = 0;
               setRetryStatus(null);
             }

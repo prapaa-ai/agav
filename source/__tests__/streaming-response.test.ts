@@ -46,8 +46,8 @@ it("counts the retry down on one line in place of the thinking line", async () =
   const stdin = Object.assign(new EventEmitter(), { isTTY: true, setRawMode: vi.fn(), resume: vi.fn(), pause: vi.fn(), read: () => null }) as unknown as NodeJS.ReadStream;
   const ink = new Ink({ stdout: stdout as unknown as NodeJS.WriteStream, stderr: stdout as unknown as NodeJS.WriteStream, stdin, patchConsole: false, exitOnCtrlC: false, alternateScreen: false, maxFps: 30 });
   const rows = () => stripAnsi((ink as unknown as { lastOutput: string }).lastOutput).split("\n").map(row => row.trim()).filter(Boolean);
-  const show = (retry: ComponentProps<typeof StreamingResponse>["retry"]) =>
-    ink.render(createElement(StreamingResponse, { text: "", thinkingText: "", isLoading: true, retry }));
+  const show = (retry: ComponentProps<typeof StreamingResponse>["retry"], isPaused = false) =>
+    ink.render(createElement(StreamingResponse, { text: "", thinkingText: "", isLoading: true, retry, isPaused }));
   const retry = { reason: "Rate limited", attempt: 2, maxAttempts: 4, retryAt: Date.now() + 2_500 };
   try {
     show(retry);
@@ -61,6 +61,9 @@ it("counts the retry down on one line in place of the thinking line", async () =
     show({ ...retry, reason, retryAt: Date.now() + 4_500 });
     await vi.waitFor(() => expect(rows()).toEqual([expect.stringMatching(/Retrying in 5s\.\.\. \(attempt 2\/4\) · Request failed: 529 \{/)]));
     expect(rows()[0]!.length).toBeLessThanOrEqual(100);
+    // Pausing during the wait keeps the paused marker on the retry line.
+    show({ ...retry, retryAt: Date.now() + 4_500 }, true);
+    await vi.waitFor(() => expect(rows()).toEqual([expect.stringMatching(/^⏸ Retrying in 5s\.\.\. \(attempt 2\/4\)/)]));
     show(null);
     await vi.waitFor(() => expect(rows()).toEqual([expect.stringMatching(/Thinking\.\.\.$/)]));
   } finally {

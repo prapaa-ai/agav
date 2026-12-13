@@ -46,8 +46,9 @@ describe("useAgent provider retry status", () => {
     const endGate = new Promise<void>((resolve) => { finish = resolve; });
     const inner: LLMProvider = { name: "mock", async *stream(): AsyncGenerator<StreamEvent> {
       calls++;
-      // A failed attempt can report usage before it throws, and so can the next one before its output.
+      // A failed attempt can report usage or an empty delta before it throws, and so can the next one before its output.
       yield { type: "usage", inputTokens: 1, outputTokens: 0 };
+      yield { type: "text_delta", text: "" };
       if (calls < 3) throw transient(calls === 1 ? "Overloaded" : "Rate limited");
       await textGate;
       yield { type: "text_delta", text: "done" };
@@ -79,10 +80,14 @@ describe("useAgent provider retry status", () => {
     }
   });
 
-  it("reports the number of attempts made when every attempt fails", async () => {
+  it.each([
+    ["nothing", []],
+    ["an empty text delta", [{ type: "text_delta", text: "" }]],
+  ] as [string, StreamEvent[]][])("reports the number of attempts made when every attempt fails after %s", async (_, before) => {
     let calls = 0;
     const inner: LLMProvider = { name: "mock", async *stream(): AsyncGenerator<StreamEvent> {
       calls++;
+      yield* before;
       throw transient();
     } };
     const ui = mount(new RetryProvider(inner, 2));
