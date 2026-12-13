@@ -13,7 +13,7 @@ vi.mock("../plugins/loader.js", () => ({ loadPlugins: async () => [] }));
 vi.mock("../skills/loader.js", () => ({ loadSkills: async () => [], getCachedSkills: () => [] }));
 vi.mock("../agents/loader.js", () => ({ loadAgents: async () => [], getCachedAgents: () => [], setCachedAgents: vi.fn() }));
 vi.mock("../utils/system-prompt.js", () => ({ refreshStableContext: async () => "", refreshVolatileContext: async () => ({ context: "" }), formatTurnContext: () => "" }));
-vi.mock("../agent/planner.js", () => ({ shouldAutoPlan: () => false, savePlan: vi.fn(), loadPlan: async () => null, clearPlan: vi.fn(), isPlanActive: () => false, setPlanScope: vi.fn(), adoptPlanScope: vi.fn(), prunePlans: async () => {}, formatPlanForPrompt: () => "", ensurePlanFile: async () => {} }));
+vi.mock("../agent/planner.js", () => ({ shouldAutoPlan: () => false, savePlan: vi.fn(), loadPlan: async () => null, clearPlan: vi.fn(async () => {}), isPlanActive: () => false, setPlanScope: vi.fn(), adoptPlanScope: vi.fn(), prunePlans: async () => {}, formatPlanForPrompt: () => "", ensurePlanFile: async () => {} }));
 
 describe("useAgent cancellation", () => {
   it("does not show a hard error when retry backoff is cancelled", async () => {
@@ -138,4 +138,71 @@ describe("useAgent cancellation", () => {
       }
     },
   );
+
+  it("preserves display-only entries across refreshDisplay() and clears them on clearMessages() / loadSession()", async () => {
+    const provider: LLMProvider = {
+      name: "mock",
+      async *stream(): AsyncGenerator<StreamEvent> {
+        yield { type: "message_end", stopReason: "end_turn" };
+      },
+    };
+    const stdout = new EventEmitter() as NodeJS.WriteStream;
+    Object.assign(stdout, { isTTY: true, columns: 80, rows: 24, write: () => true });
+    const stdin = new EventEmitter() as NodeJS.ReadStream;
+    Object.assign(stdin, { isTTY: true, setRawMode: () => stdin, resume: () => stdin, pause: () => stdin, read: () => null });
+    let agent: ReturnType<typeof useAgent>;
+    function App() {
+      agent = useAgent(provider, { provider: "anthropic", model: "mock", effort: "low", maxTokens: 1000, maxIterations: 2, errorRetries: 0, permissionMode: "auto-accept" });
+      return null;
+    }
+    const instance = render(createElement(App), { stdout, stdin, patchConsole: false, exitOnCtrlC: false });
+
+    try {
+      await instance.waitUntilRenderFlush();
+      agent!.addDisplayMessage({
+        id: "watch-1",
+        role: "tool",
+        toolName: "watch",
+        toolDisplayName: "/watch · a.ts changed → npm test",
+        content: "failed with exit code 1",
+        isError: true,
+      });
+      await instance.waitUntilRenderFlush();
+      expect(agent!.messages.map(m => m.id)).toContain("watch-1");
+
+      agent!.refreshDisplay();
+      await instance.waitUntilRenderFlush();
+      expect(agent!.messages.map(m => m.id)).toContain("watch-1");
+
+      agent!.loadSession({
+        id: "other-session",
+        title: "Other",
+        name: "Other",
+        cwd: "/tmp",
+        provider: "anthropic",
+        model: "mock",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        messages: [],
+      });
+      await instance.waitUntilRenderFlush();
+      expect(agent!.messages.map(m => m.id)).not.toContain("watch-1");
+
+      agent!.addDisplayMessage({
+        id: "shell-1",
+        role: "tool",
+        toolName: "shell",
+        toolDisplayName: "!ls",
+        content: "ok",
+      });
+      await instance.waitUntilRenderFlush();
+      expect(agent!.messages.map(m => m.id)).toContain("shell-1");
+
+      agent!.clearMessages();
+      await instance.waitUntilRenderFlush();
+      expect(agent!.messages.map(m => m.id)).not.toContain("shell-1");
+    } finally {
+      instance.unmount();
+    }
+  });
 });

@@ -390,6 +390,8 @@ export function useAgent(
   } else attachedConfirmationRef.current = null;
 
 
+  const displayOnlyMessagesRef = useRef<DisplayMessage[]>([]);
+
   const refreshDisplay = useCallback(() => {
     // Erase the screen through Ink rather than writing RIS ourselves.
     // A hard reset drops the alternate screen buffer, mouse tracking and
@@ -398,7 +400,7 @@ export function useAgent(
     // first time anything called refreshDisplay().
     resetDisplay();
     const displayMsgs = messagesToDisplay(conversationRef.current.getMessages());
-    setMessages(displayMsgs);
+    setMessages([...displayMsgs, ...displayOnlyMessagesRef.current]);
     setTranscriptRevision((revision) => revision + 1);
   }, [resetDisplay]);
 
@@ -680,6 +682,7 @@ export function useAgent(
   }, []);
 
   const addDisplayMessage = useCallback((msg: DisplayMessage) => {
+    displayOnlyMessagesRef.current.push(msg);
     setMessages((prev) => [...prev, msg]);
   }, []);
 
@@ -689,6 +692,7 @@ export function useAgent(
     attachment.detach();
     invalidateContinuation();
     sessionRevisionRef.current++;
+    displayOnlyMessagesRef.current = [];
     setMessages([]);
     conversationRef.current = new ConversationState(true);
     conversationRef.current.setModel(configRef.current.model);
@@ -919,6 +923,7 @@ export function useAgent(
     attachment.detach();
     invalidateContinuation();
     sessionRevisionRef.current++;
+    displayOnlyMessagesRef.current = [];
     conversationRef.current = new ConversationState(true);
     conversationRef.current.setModel(configRef.current.model);
     // Attachment records are process-local. Forget the prior session before
