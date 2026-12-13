@@ -31,4 +31,17 @@ describe("renderMarkdown named character references", () => {
     expect(render("&notanentity;")).toBe("&notanentity;");
     expect(render("&amp; &lt; &gt; &#169;")).toBe("& < > ©");
   });
+
+  it("decodes the HTML5 apostrophe and common Greek letters", () => {
+    expect(render("it&apos;s")).toBe("it's");
+    expect(render("&alpha; &beta; &lambda; &mu; &pi; &sigma; &Delta; &Omega;")).toBe("α β λ μ π σ Δ Ω");
+  });
+
+  it("keeps invisible references literal", () => {
+    expect(render("a&zwj;b c&zwnj;d e&shy;f")).toBe("a&zwj;b c&zwnj;d e&shy;f");
+  });
+
+  it("lets a backslash escape win over decoding", () => {
+    expect(render("\\&copy;")).toBe("&copy;");
+  });
 });

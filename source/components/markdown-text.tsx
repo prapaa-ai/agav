@@ -536,6 +536,8 @@ function getMarked(): Marked {
 // numeric ones and &amp; &lt; &gt; &quot; &#39;, so a named reference such as
 // &copy; or &mdash; reached the terminal verbatim. Decode the common named ones
 // in prose; anything not listed (including the five above) is left as is.
+// Invisible references such as &zwj;, &zwnj; and &shy; are left literal on
+// purpose, since terminals render them inconsistently.
 const NAMED_ENTITIES: Record<string, string> = {
   nbsp: "\u00a0", copy: "©", reg: "®", trade: "™", deg: "°", plusmn: "±", times: "×", divide: "÷",
   micro: "µ", para: "¶", sect: "§", middot: "·", bull: "•", hellip: "…", prime: "′", Prime: "″",
@@ -544,7 +546,10 @@ const NAMED_ENTITIES: Record<string, string> = {
   yen: "¥", euro: "€", larr: "←", rarr: "→", uarr: "↑", darr: "↓", harr: "↔", lArr: "⇐", rArr: "⇒",
   hArr: "⇔", ne: "≠", le: "≤", ge: "≥", asymp: "≈", infin: "∞", minus: "−", radic: "√", sum: "∑",
   frac12: "½", frac14: "¼", frac34: "¾", sup1: "¹", sup2: "²", sup3: "³", check: "✓", hearts: "♥",
-  zwj: "\u200d", zwnj: "\u200c", shy: "\u00ad", ensp: "\u2002", emsp: "\u2003", thinsp: "\u2009",
+  ensp: "\u2002", emsp: "\u2003", thinsp: "\u2009", apos: "'",
+  alpha: "α", beta: "β", gamma: "γ", delta: "δ", epsilon: "ε", theta: "θ", lambda: "λ", mu: "μ",
+  pi: "π", sigma: "σ", tau: "τ", phi: "φ", omega: "ω", Gamma: "Γ", Delta: "Δ", Theta: "Θ",
+  Lambda: "Λ", Pi: "Π", Sigma: "Σ", Phi: "Φ", Omega: "Ω",
 };
 
 function decodeNamedEntities(text: string): string {
