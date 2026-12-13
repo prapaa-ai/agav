@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from "react";
-import { Box, Text, Spinner } from "../ink/index.js";
+import { Box, Text, Spinner, subscribeToAnimationClock } from "../ink/index.js";
 import { getRandomHint } from "../utils/hints.js";
 import { formatOutputSpeed } from "../utils/output-speed.js";
 import { terminalRelativePaths } from "../utils/display-path.js";
@@ -176,12 +176,34 @@ export default function StatusBar({
       setElapsed(frozenElapsedRef.current);
       return;
     }
-    setElapsed(Date.now() - turnStartTime);
-    const timer = setInterval(() => {
-      setElapsed(Date.now() - turnStartTime);
-    }, 100);
-    return () => clearInterval(timer);
-  }, [turnStartTime, isPaused]);
+    // The value is only shown while loading, so an idle session doesn't tick.
+    if (!isLoading) return;
+    // Under a minute, ride the spinners' clock (one update for both) and
+    // re-render only when the shown tenth changes. After that, tick once per
+    // shown unit (second, then minute after an hour) on its boundary.
+    let shown: number | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let unsubscribe: (() => void) | undefined;
+    const update = () => {
+      const elapsedMs = Date.now() - turnStartTime;
+      if (elapsedMs < 60_000) {
+        const next = elapsedMs < 1000 ? elapsedMs : elapsedMs - (elapsedMs % 100);
+        if (next !== shown) setElapsed((shown = next));
+        unsubscribe ??= subscribeToAnimationClock(update);
+        return;
+      }
+      unsubscribe?.();
+      unsubscribe = undefined;
+      setElapsed(elapsedMs);
+      const unit = elapsedMs < 3_600_000 ? 1000 : 60_000;
+      timer = setTimeout(update, unit - (elapsedMs % unit));
+    };
+    update();
+    return () => {
+      unsubscribe?.();
+      clearTimeout(timer);
+    };
+  }, [turnStartTime, isPaused, isLoading]);
 
   // The timer exists only while a loop is active; rendering re-reads the loop line.
   const loopLine = loopStatus?.();

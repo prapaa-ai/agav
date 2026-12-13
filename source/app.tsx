@@ -1,4 +1,5 @@
 import React, { useState, useRef, useCallback, useMemo, useEffect } from "react";
+import type { SessionExitSummary } from "./utils/turn-summary.js";
 import { Box, Text, ScrollBox, Spinner, useInput, useApp, useStdout, useStdin, measureElement } from "./ink/index.js";
 import type { DOMElement, MouseEventData, ScrollBoxControls, WheelEventData } from "./ink/index.js";
 import MessageList from "./components/message-list.js";
@@ -108,6 +109,7 @@ interface Props {
   /** Retained after unmount so the terminal host can await foreground settlement. */
   shutdownRef?: { current: (() => Promise<void>) | null };
   detachedSessionRef?: { current: string | null };
+  exitSummaryRef?: { current: (() => SessionExitSummary) | null };
   /** Window/tab title handle; absent when titles are off or stdout is not a terminal. */
   terminalTitle?: TerminalTitle;
 }
@@ -148,7 +150,7 @@ function unrestoredTileNotice(ids: number[]): string {
 }
 
 /** Render the interactive terminal UI and coordinate command, tool, and subagent views. */
-export default function App({ config: initialConfig, keybindings, resumeMessages, resumeSessionId, resumeTokenUsage, resumeUsageAttribution, resumeCompacted, resumeExportContext, resumeSessionName, resumePermissionMode, resumeDraft, resumeRuntime, repoBranch, enhancedKeyboard = false, showChangelogOnLaunch = false, startupWarning, shutdownRef, detachedSessionRef, terminalTitle }: Props) {
+export default function App({ config: initialConfig, keybindings, resumeMessages, resumeSessionId, resumeTokenUsage, resumeUsageAttribution, resumeCompacted, resumeExportContext, resumeSessionName, resumePermissionMode, resumeDraft, resumeRuntime, repoBranch, enhancedKeyboard = false, showChangelogOnLaunch = false, startupWarning, shutdownRef, detachedSessionRef, exitSummaryRef, terminalTitle }: Props) {
 
   const [input, setInput] = useState("");
   // Hand a restored draft to the composer after mount: a value the prompt did not
@@ -173,6 +175,17 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     queueRef.current = requests;
     setQueuedRequests(requests);
   }, []);
+  // Swap a queued prompt with its neighbour. Only the order changes: nothing runs or cancels, and
+  // attachments travel with their request object.
+  const moveQueuedRequest = useCallback((id: number, delta: -1 | 1) => {
+    const queue = queueRef.current;
+    const from = queue.findIndex(request => request.id === id);
+    const to = from + delta;
+    if (from < 0 || to < 0 || to >= queue.length) return;
+    const next = [...queue];
+    [next[from], next[to]] = [next[to]!, next[from]!];
+    updateQueue(next);
+  }, [updateQueue]);
   const cancelQueuedRequest = useCallback((id: number) => {
     const remaining = queueRef.current.filter(request => request.id !== id);
     updateQueue(remaining);
@@ -199,6 +212,8 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     try { return createProvider(config); } catch { return null; }
   }, [config.provider, config.anthropicApiKey, config.openaiApiKey, config.openrouterApiKey, config.geminiApiKey, config.vertexAICredentialsPath, config.vertexAILocation, config.ollamaEndpoint, config.ollamaHost, config.ollamaPort, config.ollamaApiKey, config.errorRetries]);
   const [showToolDetail, setShowToolDetail] = useState(false);
+  // Set when a transcript tool row is clicked; null means "the most recent results".
+  const [focusedToolId, setFocusedToolId] = useState<string | null>(null);
   const [showPlanDetail, setShowPlanDetail] = useState(false);
   const [showThinking, setShowThinking] = useState(initialConfig.showThinking ?? false);
   const [, setAttachments] = useState<Attachment[]>([]);
@@ -394,6 +409,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     renameSession,
     sessionId,
     sessionName,
+    getExitSummary,
     turnStartTime,
     lastTurnDurationMs,
     outputTokensPerSecond,
@@ -614,8 +630,9 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
       await saveDraft(draftToSave);
       if (!detachedSessionRef?.current) await cancel();
       await settleWorkflow();
+      if (exitSummaryRef) exitSummaryRef.current = getExitSummary;
     };
-  }, [shutdownRef, detachedSessionRef, cancel, settleWorkflow, saveDraft]);
+  }, [shutdownRef, detachedSessionRef, exitSummaryRef, getExitSummary, cancel, settleWorkflow, saveDraft]);
 
   const detachCurrentSession = useCallback(async () => {
     const id = await detachSession();
@@ -1268,6 +1285,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     }
     if (match.action === "toggleToolDetail" && !pendingConfirmation) {
       if (messages.some((message) => message.role === "tool")) {
+        setFocusedToolId(null);
         setShowToolDetail((prev) => !prev);
         return;
       }
@@ -1661,6 +1679,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
             showStatus: (text: string) => {
               setSystemMessages([{ id: `sys-${++sysMessageId}`, role: "system", content: text }]);
             },
+            addDisplayMessage,
             clearMessages: () => {
               updateQueue([]);
               setQueueBlocked(false);
@@ -2004,6 +2023,20 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
   useEffect(() => { docControls.current?.scrollToBottom(); }, [userMessageCount]);
 
   const toolMessages = useMemo(() => messages.filter((m) => m.role === "tool"), [messages]);
+  const handleOpenToolDetail = useCallback((id: string) => {
+    setFocusedToolId(id);
+    setShowToolDetail(true);
+  }, []);
+
+  useEffect(() => {
+    if (showToolDetail) docControls.current?.scrollToBottom();
+  }, [focusedToolId, showToolDetail]);
+
+  useEffect(() => {
+    if (focusedToolId && !toolMessages.some(message => message.id === focusedToolId)) {
+      setFocusedToolId(null);
+    }
+  }, [focusedToolId, toolMessages]);
 
   // The home footer — the prompt or its confirmation dialog and the
   // status bar — is measured rather than guessed. It used to be a flat
@@ -2115,7 +2148,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
         put instead of drifting.
       */}
       <ScrollBox height={documentHeight} stickToBottom={false} controls={docControls}>
-        <MessageList messages={allMessages} toolDetailKey={formatKeybinding(keybindings, "toggleToolDetail")} columns={termCols} onOpenRef={handleOpenRef} onCopyCode={handleCopyCode} renderPlan={renderPlan} />
+        <MessageList messages={allMessages} toolDetailKey={formatKeybinding(keybindings, "toggleToolDetail")} columns={termCols} onOpenRef={handleOpenRef} onCopyCode={handleCopyCode} renderPlan={renderPlan} onOpenToolDetail={handleOpenToolDetail} />
 
         {systemMessages.length > 0 && (
           <Box marginBottom={1} flexDirection="column">
@@ -2247,6 +2280,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
         {showToolDetail && toolMessages.length > 0 && (
           <ToolDetailPanel
             tools={toolMessages}
+            focusedId={focusedToolId}
             closeKey={formatKeybinding(keybindings, "toggleToolDetail")}
           />
         )}
@@ -2279,6 +2313,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
           requests={queuedRequests.map(request => ({ id: request.id, text: request.text, attachmentCount: request.attachments.length }))}
           onCancel={cancelQueuedRequest}
           onEdit={editQueuedRequest}
+          onMove={moveQueuedRequest}
           active={queueActive && !pickerActive && !workflowConsent && !pendingConfirmation && !pendingContextWindowRequest}
           onClose={() => setQueueActive(false)} onActivate={() => setQueueActive(true)} columns={termCols}
         />

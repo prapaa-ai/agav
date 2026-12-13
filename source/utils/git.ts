@@ -1,11 +1,11 @@
 import { execFile } from "node:child_process";
 
-/** Run a short git command and return stdout without trailing whitespace. */
-function run(cmd: string, args: string[]): Promise<string> {
+/** Run a short git command, returning trimmed stdout or null on failure. */
+function run(cmd: string, args: string[]): Promise<string | null> {
   return new Promise((resolve) => {
     execFile(cmd, args, { timeout: 5000, cwd: process.cwd() }, (err, stdout) => {
       // git status uses a leading space for an unstaged-only change.
-      resolve(err ? "" : stdout.trimEnd());
+      resolve(err ? null : stdout.trimEnd());
     });
   });
 }
@@ -48,9 +48,9 @@ export async function getGitContext(): Promise<GitContext | null> {
   return {
     isRepo: true,
     branch,
-    status: status || "(clean)",
-    recentCommits: log,
-    remoteUrl: remote,
+    status: status === null ? "(status unavailable)" : status || "(clean)",
+    recentCommits: log ?? "",
+    remoteUrl: remote ?? "",
   };
 }
 
