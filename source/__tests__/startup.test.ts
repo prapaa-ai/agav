@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgavConfig } from "../config/config.js";
-import { listSessions } from "../config/history.js";
+import { findLatestSession } from "../config/history.js";
 import {
   isAuthFailure,
   noProviderCredentialsError,
@@ -24,7 +24,7 @@ const base: AgavConfig = {
 };
 
 vi.mock("../config/history.js", () => ({
-  listSessions: vi.fn(),
+  findLatestSession: vi.fn(),
 }));
 
 describe("parseArgs", () => {
@@ -587,22 +587,20 @@ describe("organization selection policy", () => {
   });
 });
 
-describe("listSessions and recent session startup resolution", () => {
+describe("findLatestSession and recent session startup resolution", () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
   it("falls back to the most recent session's model and provider on plain startup", async () => {
-    vi.mocked(listSessions).mockResolvedValue([
-      {
-        id: "session-1",
-        createdAt: "2025-01-01T00:00:00.000Z",
-        provider: "openai",
-        model: "gpt-4o",
-        title: "Saved Session",
-        messages: [],
-      },
-    ]);
+    vi.mocked(findLatestSession).mockResolvedValue({
+      id: "session-1",
+      createdAt: "2025-01-01T00:00:00.000Z",
+      provider: "openai",
+      model: "gpt-4o",
+      title: "Saved Session",
+      messages: [],
+    });
     const selection = await resolveStartupSelection(base, {});
     expect(selection).toMatchObject({
       provider: "openai",
@@ -611,16 +609,14 @@ describe("listSessions and recent session startup resolution", () => {
   });
 
   it("prefers explicit CLI provider over saved session history", async () => {
-    vi.mocked(listSessions).mockResolvedValue([
-      {
-        id: "session-1",
-        createdAt: "2025-01-01T00:00:00.000Z",
-        provider: "openai",
-        model: "gpt-4o",
-        title: "Saved Session",
-        messages: [],
-      },
-    ]);
+    vi.mocked(findLatestSession).mockResolvedValue({
+      id: "session-1",
+      createdAt: "2025-01-01T00:00:00.000Z",
+      provider: "openai",
+      model: "gpt-4o",
+      title: "Saved Session",
+      messages: [],
+    });
     const selection = await resolveStartupSelection(base, { cliProvider: "anthropic" });
     expect(selection).toMatchObject({
       provider: "anthropic",
@@ -628,32 +624,30 @@ describe("listSessions and recent session startup resolution", () => {
     });
   });
 
-  it("returns empty array if no history exists", async () => {
-    vi.mocked(listSessions).mockResolvedValue([]);
-    const sessions = await listSessions();
-    expect(sessions).toEqual([]);
+  it("keeps the configured selection when no history exists", async () => {
+    vi.mocked(findLatestSession).mockResolvedValue(null);
+    const selection = await resolveStartupSelection(base, {});
+    expect(selection).toMatchObject({ provider: "anthropic", model: "configured-claude" });
   });
 
   it("keeps managed pins authoritative over an implicit recent-session default", async () => {
     // Last session used Anthropic, but the org pins openai/gpt-5.4 and the user
     // gave no explicit override: the pin must win so startup is not then rejected.
-    vi.mocked(listSessions).mockResolvedValue([
-      {
-        id: "session-1",
-        createdAt: "2025-01-01T00:00:00.000Z",
-        provider: "anthropic",
-        model: "claude-sonnet-4-20250514",
-        title: "Saved Session",
-        messages: [],
-      },
-    ]);
+    vi.mocked(findLatestSession).mockResolvedValue({
+      id: "session-1",
+      createdAt: "2025-01-01T00:00:00.000Z",
+      provider: "anthropic",
+      model: "claude-sonnet-4-20250514",
+      title: "Saved Session",
+      messages: [],
+    });
     const pinned = { ...base, orgManagedProvider: "openai" as const, orgManagedModel: "gpt-5.4" };
     const selection = await resolveStartupSelection(pinned, {});
     expect(selection).toMatchObject({ provider: "openai", model: "gpt-5.4" });
   });
 
   it("does NOT silently correct an explicit out-of-policy CLI selection (left for policy rejection)", async () => {
-    vi.mocked(listSessions).mockResolvedValue([]);
+    vi.mocked(findLatestSession).mockResolvedValue(null);
     const pinned = { ...base, orgManagedProvider: "openai" as const, orgManagedModel: "gpt-5.4" };
     // An explicit --provider/--model stays as the user typed it so orgPolicyError
     // can reject it, rather than being quietly overridden by the pin.
@@ -665,16 +659,14 @@ describe("listSessions and recent session startup resolution", () => {
   it("keeps a compatible pair for a provider-only pin when the recent session conflicts", async () => {
     // Configured openai/gpt-5.4-mini, pin provider=openai only, latest session is
     // Anthropic. The Anthropic model must NOT be paired with the openai pin.
-    vi.mocked(listSessions).mockResolvedValue([
-      {
-        id: "s1",
-        createdAt: "2025-01-01T00:00:00.000Z",
-        provider: "anthropic",
-        model: "claude-sonnet-4-20250514",
-        title: "Saved",
-        messages: [],
-      },
-    ]);
+    vi.mocked(findLatestSession).mockResolvedValue({
+      id: "s1",
+      createdAt: "2025-01-01T00:00:00.000Z",
+      provider: "anthropic",
+      model: "claude-sonnet-4-20250514",
+      title: "Saved",
+      messages: [],
+    });
     const cfg = { ...base, provider: "openai" as const, model: "gpt-5.4-mini", orgManagedProvider: "openai" as const };
     const selection = await resolveStartupSelection(cfg, {});
     expect(selection).toMatchObject({ provider: "openai", model: "gpt-5.4-mini" });
@@ -683,16 +675,14 @@ describe("listSessions and recent session startup resolution", () => {
   it("keeps a compatible pair for a model-only pin when the recent session conflicts", async () => {
     // Configured openai/gpt-5.4-mini, pin model=gpt-5.4-mini only, latest session
     // is Anthropic. The pinned model must NOT be paired with the Anthropic provider.
-    vi.mocked(listSessions).mockResolvedValue([
-      {
-        id: "s1",
-        createdAt: "2025-01-01T00:00:00.000Z",
-        provider: "anthropic",
-        model: "claude-sonnet-4-20250514",
-        title: "Saved",
-        messages: [],
-      },
-    ]);
+    vi.mocked(findLatestSession).mockResolvedValue({
+      id: "s1",
+      createdAt: "2025-01-01T00:00:00.000Z",
+      provider: "anthropic",
+      model: "claude-sonnet-4-20250514",
+      title: "Saved",
+      messages: [],
+    });
     const cfg = { ...base, provider: "openai" as const, model: "gpt-5.4-mini", orgManagedModel: "gpt-5.4-mini" };
     const selection = await resolveStartupSelection(cfg, {});
     expect(selection).toMatchObject({ provider: "openai", model: "gpt-5.4-mini" });
@@ -700,16 +690,14 @@ describe("listSessions and recent session startup resolution", () => {
 
   it("still uses recent-session history when it is compatible with a partial pin", async () => {
     // Pin provider=openai; the latest session is also openai, so its model is fine.
-    vi.mocked(listSessions).mockResolvedValue([
-      {
-        id: "s1",
-        createdAt: "2025-01-01T00:00:00.000Z",
-        provider: "openai",
-        model: "gpt-4o",
-        title: "Saved",
-        messages: [],
-      },
-    ]);
+    vi.mocked(findLatestSession).mockResolvedValue({
+      id: "s1",
+      createdAt: "2025-01-01T00:00:00.000Z",
+      provider: "openai",
+      model: "gpt-4o",
+      title: "Saved",
+      messages: [],
+    });
     const cfg = { ...base, provider: "openai" as const, model: "gpt-5.4-mini", orgManagedProvider: "openai" as const };
     const selection = await resolveStartupSelection(cfg, {});
     expect(selection).toMatchObject({ provider: "openai", model: "gpt-4o" });
@@ -719,7 +707,7 @@ describe("listSessions and recent session startup resolution", () => {
 describe("partial managed pins produce a compatible pair (applyOrgConfig -> resolveStartupSelection)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(listSessions).mockResolvedValue([]);
+    vi.mocked(findLatestSession).mockResolvedValue(null);
   });
 
   const anthropicConfig = (): AgavConfig => ({ ...base, provider: "anthropic", model: "claude-sonnet-4-20250514" });
@@ -741,7 +729,7 @@ describe("partial managed pins produce a compatible pair (applyOrgConfig -> reso
   });
 
   it("provider-only pin, plain start with conflicting history → compatible pair", async () => {
-    vi.mocked(listSessions).mockResolvedValue([anthropicSession]);
+    vi.mocked(findLatestSession).mockResolvedValue(anthropicSession);
     const cfg = applyOrgConfig(anthropicConfig(), { provider: "openai" });
     const selection = await resolveStartupSelection(cfg, {});
     expect(selection.provider).toBe("openai");
@@ -770,7 +758,7 @@ describe("partial managed pins produce a compatible pair (applyOrgConfig -> reso
   });
 
   it("model-only pin, plain start with conflicting history → compatible configured provider", async () => {
-    vi.mocked(listSessions).mockResolvedValue([anthropicSession]);
+    vi.mocked(findLatestSession).mockResolvedValue(anthropicSession);
     const cfg = applyOrgConfig(
       { ...base, provider: "openai", model: "gpt-5.4-mini" },
       { model: "gpt-5.4-mini" },

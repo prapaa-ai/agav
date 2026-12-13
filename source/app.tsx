@@ -136,6 +136,19 @@ function confirmationKey(confirmation: object): number {
   return key;
 }
 
+/**
+ * Status line for tiles that undo/redo put back in the composer after their
+ * attachment left the registry. Enter would send only the `<<Pasted #N …>>`
+ * label, so the user needs to know the content is gone. Worded like
+ * `handleOpenAttachment` so an evicted and a never-registered id read the same
+ * wherever they surface.
+ */
+function unrestoredTileNotice(ids: number[]): string {
+  const reasons = ids.map((id) => `Attachment #${id} ${wasEvicted(id) ? "is no longer available" : "could not be found"}.`);
+  const tiles = ids.length === 1 ? "Its tile was" : "Their tiles were";
+  return `${reasons.join(" ")} ${tiles} restored as text only; paste the content again to attach it.`;
+}
+
 /** Render the interactive terminal UI and coordinate command, tool, and subagent views. */
 export default function App({ config: initialConfig, keybindings, resumeMessages, resumeSessionId, resumeTokenUsage, resumeUsageAttribution, resumeCompacted, resumeExportContext, resumeSessionName, resumePermissionMode, resumeDraft, resumeRuntime, repoBranch, enhancedKeyboard = false, showChangelogOnLaunch = false, startupWarning, shutdownRef, detachedSessionRef, exitSummaryRef, terminalTitle }: Props) {
 
@@ -1666,6 +1679,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
             showStatus: (text: string) => {
               setSystemMessages([{ id: `sys-${++sysMessageId}`, role: "system", content: text }]);
             },
+            addDisplayMessage,
             clearMessages: () => {
               updateQueue([]);
               setQueueBlocked(false);
@@ -2476,6 +2490,23 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
               composerEditVersionRef.current++;
               updateAttachments([]);
               lastPasteRef.current = null;
+            }}
+            onSyncAttachments={(ids) => {
+              composerEditVersionRef.current++;
+              const seen = new Set<number>();
+              const unrestored: number[] = [];
+              updateAttachments(ids.flatMap((id) => {
+                if (seen.has(id)) return [];
+                seen.add(id);
+                const attachment = getAttachment(id);
+                if (!attachment) {
+                  unrestored.push(id);
+                  return [];
+                }
+                return [attachment];
+              }));
+              lastPasteRef.current = null;
+              if (unrestored.length > 0) showStatusLine(unrestoredTileNotice(unrestored), true);
             }}
             onRegisterReplace={(replace) => { replaceVoicePromptRef.current = replace; }}
             onRegisterRead={(read) => { readPromptRef.current = read; }}
