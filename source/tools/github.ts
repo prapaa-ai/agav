@@ -27,18 +27,26 @@ function formatComments(kind: "issue" | "pr", number: number, stdout: string): T
   if (comments.length === 0) return { output: `No comments on ${kind} #${number}.`, isError: false };
 
   const blocks = comments.map((c) => `@${c.author?.login ?? "unknown"} at ${c.createdAt ?? "unknown time"}:\n${c.body ?? ""}`);
-  let output = "";
-  let shown = 0;
-  for (const block of blocks) {
-    const piece = (shown === 0 ? "" : "\n\n---\n\n") + block;
-    if (output.length + piece.length > MAX_COMMENT_OUTPUT_CHARS) break;
-    output += piece;
-    shown++;
+  // Keep the newest comments when the output must be cut: the latest feedback and decisions matter most.
+  const kept: string[] = [];
+  let length = 0;
+  for (let i = blocks.length - 1; i >= 0; i--) {
+    const separatorLength = kept.length === 0 ? 0 : "\n\n---\n\n".length;
+    if (length + separatorLength + blocks[i].length > MAX_COMMENT_OUTPUT_CHARS) break;
+    kept.unshift(blocks[i]);
+    length += separatorLength + blocks[i].length;
   }
-  if (shown === 0) output = blocks[0].slice(0, MAX_COMMENT_OUTPUT_CHARS);
-  if (shown < blocks.length) {
-    const count = shown === 0 ? "part of the first" : `${shown} of ${blocks.length}`;
-    output += `\n\n[Output truncated: showing ${count} comment(s) on ${kind} #${number}.]`;
+  if (kept.length === 0) {
+    // The newest comment alone exceeds the cap; show the start of it.
+    const truncated = blocks[blocks.length - 1].slice(0, MAX_COMMENT_OUTPUT_CHARS);
+    return {
+      output: `${truncated}\n\n[Output truncated: showing part of the latest comment on ${kind} #${number}.]`,
+      isError: false,
+    };
+  }
+  let output = kept.join("\n\n---\n\n");
+  if (kept.length < blocks.length) {
+    output += `\n\n[Output truncated: showing the last ${kept.length} of ${blocks.length} comment(s) on ${kind} #${number}.]`;
   }
   return { output, isError: false };
 }

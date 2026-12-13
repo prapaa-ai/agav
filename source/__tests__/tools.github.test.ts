@@ -381,7 +381,26 @@ describe("GitHub list comments", () => {
 
     expect(result.isError).toBe(false);
     expect(result.output.length).toBeLessThanOrEqual(20000 + 100);
-    expect(result.output).toContain("[Output truncated: showing 1 of 2 comment(s) on pr #7.]");
+    expect(result.output).toContain("[Output truncated: showing the last 1 of 2 comment(s) on pr #7.]");
+    expect(result.output.startsWith("@b at t2:")).toBe(true);
+  });
+
+  it("keeps the newest comments when older ones must be dropped", async () => {
+    const body = "y".repeat(9000);
+    mockGh(JSON.stringify({
+      comments: [
+        { author: { login: "old" }, createdAt: "t0", body: "OLDEST" + body },
+        { author: { login: "mid" }, createdAt: "t1", body },
+        { author: { login: "new" }, createdAt: "t2", body: "NEWEST" + body },
+      ],
+    }));
+
+    const result = await githubTool.execute({ operation: "list_issue_comments", number: 7 });
+
+    expect(result.isError).toBe(false);
+    expect(result.output).toContain("@new at t2:\nNEWEST");
+    expect(result.output).not.toContain("OLDEST");
+    expect(result.output).toContain("[Output truncated: showing the last 2 of 3 comment(s) on issue #7.]");
   });
 
   it("passes GitHub errors through as tool errors", async () => {
