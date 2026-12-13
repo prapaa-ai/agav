@@ -5,6 +5,7 @@ import stringWidth from "string-width";
 import chalk from "chalk";
 import render from "../ink/render.js";
 import { ResourceManager } from "../components/resource-manager.js";
+import type { ResourceAction } from "../components/resource-manager.js";
 import type { ResourceAdapter, ResourceItem } from "../resources/types.js";
 import { filterResources, resourcePage } from "../resources/types.js";
 import { setKeyLabelStyle } from "../utils/key-labels.js";
@@ -21,7 +22,7 @@ vi.mock("../ink/termio/clipboard.js", () => ({
   },
 }));
 
-async function mount(overrides: Partial<ResourceAdapter> = {}, props: { refreshIntervalMs?: number; height?: number } = {}) {
+async function mount(overrides: Partial<ResourceAdapter> = {}, props: { refreshIntervalMs?: number; height?: number; actions?: ResourceAction[]; prompt?: string; promptDetails?: { lines: string[]; controls: string } } = {}) {
   let items: ResourceItem[] = Array.from({ length: 12 }, (_, i) => ({ id: String(i), title: `Item ${i}`, description: `Description ${i}`, detail: `Full detail ${i}`, enabled: true, removable: true }));
   const adapter: ResourceAdapter = {
     title: "Test resources",
@@ -247,6 +248,66 @@ describe("shared resource manager", () => {
       await ui.key("\r");
       expect(frame()).toContain("DETAIL HEADER");
       expect(frame()).not.toContain("DETAIL END");
+    } finally { ui.instance.unmount(); }
+  });
+
+  it("pages long inspect views with Page Up and Page Down and clamps at both ends", async () => {
+    const entry = { id: "paged", title: "Paged", description: "desc", detail: ["PAGE HEADER", ...Array.from({ length: 80 }, (_, i) => `Paged row ${i}`), "PAGE END"].join("\n") };
+    const ui = await mount({ list: vi.fn(async () => [entry]), get: vi.fn(async () => entry) });
+    // A key that does not move the viewport repaints nothing, so keep the last painted inspect view.
+    let shown = "";
+    const press = async (text: string) => {
+      await ui.key(text);
+      const out = ui.output().replaceAll(/\x1b\[[0-9;?]*[a-zA-Z]/g, "");
+      if (out.trim()) shown = out.split("Test resources · Inspect").at(-1) ?? "";
+    };
+    const frame = () => shown;
+    const pageDown = "\x1b[6~";
+    const pageUp = "\x1b[5~";
+    try {
+      await press("\r");
+      expect(frame()).toContain("PAGE HEADER");
+      expect(frame()).not.toContain("PAGE END");
+      await press(pageDown);
+      expect(frame()).not.toContain("PAGE HEADER");
+      expect(frame()).toContain("Paged row 13");
+      expect(frame()).not.toContain("PAGE END");
+      expect(frame()).toContain("PgUp/PgDn Page");
+      await press(pageUp);
+      expect(frame()).toContain("PAGE HEADER");
+      // Page Up at the top stays at the header.
+      await press(pageUp);
+      expect(frame()).toContain("PAGE HEADER");
+      expect(frame()).not.toContain("PAGE END");
+      // Page Down past the end clamps at the last row.
+      for (let i = 0; i < 20; i++) await press(pageDown);
+      expect(frame()).toContain("PAGE END");
+      expect(frame()).not.toContain("PAGE HEADER");
+      // Page Up from the bottom moves back toward the header, not past it.
+      await press(pageUp);
+      expect(frame()).not.toContain("PAGE END");
+      expect(frame()).toContain("Paged row");
+    } finally { ui.instance.unmount(); }
+  });
+
+  it("pages long action prompt details with one row of overlap", async () => {
+    const lines = Array.from({ length: 40 }, (_, i) => `Prompt row ${i}`);
+    const ui = await mount({}, {
+      actions: [{ key: "w", label: "Wait", run: () => new Promise<void>(() => {}) }],
+      prompt: "Waiting for approval",
+      promptDetails: { lines, controls: "Approve or reject" },
+    });
+    const pageDown = "\x1b[6~";
+    const pageUp = "\x1b[5~";
+    try {
+      await ui.key("w");
+      expect(ui.frame()).toContain("Prompt row 0");
+      expect(ui.frame()).toContain("PgUp/PgDn Scroll details");
+      await ui.key(pageDown);
+      expect(ui.frame()).not.toContain("Prompt row 0");
+      expect(ui.frame()).toContain("Prompt row 5");
+      await ui.key(pageUp);
+      expect(ui.frame()).toContain("Prompt row 0");
     } finally { ui.instance.unmount(); }
   });
 
