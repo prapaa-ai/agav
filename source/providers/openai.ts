@@ -20,11 +20,39 @@ type FunctionTool = OpenAI.Responses.FunctionTool;
 type ResponseStreamEvent = OpenAI.Responses.ResponseStreamEvent;
 
 export type OpenAIApiMode = "responses" | "chat";
+export type ChatOutputLimitField = "max_tokens" | "max_completion_tokens";
+
+function defaultGatewayOutputLimitField(baseURL: string | undefined): ChatOutputLimitField | undefined {
+  if (!baseURL) return undefined;
+  try {
+    const { hostname, pathname } = new URL(baseURL);
+    if (hostname === "api.openai.com") return undefined;
+    const isAzureOpenAI = hostname.endsWith(".openai.azure.com");
+    const isFoundryOpenAI = hostname.endsWith(".services.ai.azure.com") && /\/openai\/v1\/?$/.test(pathname);
+    const isCognitiveOpenAI = hostname.endsWith(".cognitiveservices.azure.com") && /^\/openai(?:\/|$)/.test(pathname);
+    return isAzureOpenAI || isFoundryOpenAI || isCognitiveOpenAI ? "max_completion_tokens" : "max_tokens";
+  } catch {
+    return undefined;
+  }
+}
+
+function rejectsOutputLimitField(error: unknown, field: ChatOutputLimitField): boolean {
+  if (!(error instanceof Error)) return false;
+  const { status, param, code } = error as Error & { status?: number; param?: string; code?: string };
+  if ((status !== 400 && status !== 422) || (param != null && param !== field)) return false;
+  if (param === field && (code === "unsupported_parameter" || code === "unknown_parameter")) return true;
+  const name = String.raw`["']?\b${field}\b["']?`;
+  return new RegExp(
+    String.raw`(?:unsupported|unknown|unrecognized) (?:request )?(?:parameter|argument|field)s?(?: supplied)?\s*:?\s*${name}|${name}\s+(?:is )?not (?:supported|recognized|allowed)`,
+    "i",
+  ).test(error.message);
+}
 
 export interface OpenAIProviderOptions {
   name?: string;
   baseURL?: string;
   defaultHeaders?: Record<string, string>;
+  chatOutputLimitField?: ChatOutputLimitField;
 }
 
 export class OpenAIProvider implements LLMProvider {
@@ -32,6 +60,9 @@ export class OpenAIProvider implements LLMProvider {
   private client: OpenAI;
   private apiMode: OpenAIApiMode;
   private toolEffortUnsupportedModels = new Set<string>();
+  private readonly gatewayDefaultField?: ChatOutputLimitField;
+  private readonly configuredOutputLimitField?: ChatOutputLimitField;
+  private readonly gatewayOutputLimitFields = new Map<string, ChatOutputLimitField>();
 
   constructor(apiKey: string, apiMode: OpenAIApiMode = "responses", options: OpenAIProviderOptions = {}) {
     this.name = options.name ?? "openai";
@@ -41,6 +72,13 @@ export class OpenAIProvider implements LLMProvider {
       defaultHeaders: options.defaultHeaders,
     });
     this.apiMode = apiMode;
+    this.gatewayDefaultField = this.name === "openai"
+      ? defaultGatewayOutputLimitField(options.baseURL ?? process.env["OPENAI_BASE_URL"])
+      : undefined;
+    const field = options.chatOutputLimitField;
+    this.configuredOutputLimitField = field === "max_tokens" || field === "max_completion_tokens"
+      ? field
+      : undefined;
   }
 
   async *stream(params: StreamParams): AsyncIterable<StreamEvent> {
@@ -184,10 +222,17 @@ export class OpenAIProvider implements LLMProvider {
       ? params.systemPrompt
       : applyEffortPrompt(params.systemPrompt, params.effort ?? "medium");
 
+    let outputLimitField: ChatOutputLimitField | undefined = this.gatewayDefaultField
+      ? this.configuredOutputLimitField ?? this.gatewayOutputLimitFields.get(params.model) ?? this.gatewayDefaultField
+      : undefined;
+    let retriedOutputLimit = false;
+
     const createStream = (effort: typeof nativeEffort, prompt: string | undefined) =>
       this.client.chat.completions.create({
         model: params.model,
-        ...this.getMaxTokensParam(params.maxTokens),
+        ...(outputLimitField
+          ? { [outputLimitField]: params.maxTokens ?? 16384 }
+          : this.getMaxTokensParam(params.maxTokens)),
         messages: this.toChatMessages(params.messages, prompt),
         ...(effort ? { reasoning_effort: effort } : {}),
         tools: params.tools?.length ? params.tools.map((t) => this.toChatTool(t)) : undefined,
@@ -196,19 +241,31 @@ export class OpenAIProvider implements LLMProvider {
       }, { signal: params.signal });
 
     let stream;
-    try {
-      stream = await createStream(nativeEffort, systemPrompt);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      const unsupportedCombination = !lunaToolMode && nativeEffort
-        && hasFunctionTools
-        && /function tools with reasoning_effort are not supported/i.test(message);
-      if (!unsupportedCombination) throw error;
+    while (true) {
+      try {
+        stream = await createStream(nativeEffort, systemPrompt);
+        if (retriedOutputLimit && outputLimitField) {
+          this.gatewayOutputLimitFields.set(params.model, outputLimitField);
+        }
+        break;
+      } catch (error) {
+        if (outputLimitField && !this.configuredOutputLimitField && !retriedOutputLimit
+          && !params.signal?.aborted && rejectsOutputLimitField(error, outputLimitField)) {
+          retriedOutputLimit = true;
+          outputLimitField = outputLimitField === "max_tokens" ? "max_completion_tokens" : "max_tokens";
+          continue;
+        }
 
-      this.toolEffortUnsupportedModels.add(normalizedModel);
-      nativeEffort = undefined;
-      systemPrompt = applyEffortPrompt(params.systemPrompt, params.effort ?? "medium");
-      stream = await createStream(undefined, systemPrompt);
+        const message = error instanceof Error ? error.message : String(error);
+        const unsupportedCombination = !lunaToolMode && nativeEffort
+          && hasFunctionTools
+          && /function tools with reasoning_effort are not supported/i.test(message);
+        if (!unsupportedCombination) throw error;
+
+        this.toolEffortUnsupportedModels.add(normalizedModel);
+        nativeEffort = undefined;
+        systemPrompt = applyEffortPrompt(params.systemPrompt, params.effort ?? "medium");
+      }
     }
 
     const activeCalls = new Map<
