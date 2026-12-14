@@ -387,6 +387,24 @@ function protectedRanges(text: string): Array<[number, number]> {
   return merged;
 }
 
+/** Whether `text` contains a math opener outside code and link destinations. */
+export function hasUnprotectedMathDelimiter(text: string): boolean {
+  const ranges = protectedRanges(text);
+  let rangeIndex = 0;
+  for (let i = 0; i < text.length; i++) {
+    while (rangeIndex < ranges.length && ranges[rangeIndex]![1] <= i) rangeIndex++;
+    const range = ranges[rangeIndex];
+    if (range && i >= range[0]) {
+      i = range[1] - 1;
+      continue;
+    }
+    if (!isEscaped(text, i) && (text[i] === "$" || text.startsWith("\\(", i) || text.startsWith("\\[", i))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 const DELIMS: Array<{ open: string; close: string; display: boolean }> = [
   { open: "$$", close: "$$", display: true },
   { open: "\\[", close: "\\]", display: true },

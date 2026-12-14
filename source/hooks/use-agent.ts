@@ -269,10 +269,10 @@ interface UseAgentReturn {
 }
 
 /**
- * Wrap a setter so `queue` delivers only the latest value, once per animation
- * frame. Calling the setter itself applies at once and drops a queued value.
+ * Wrap a setter so `queue` delivers only the latest value, once per shared
+ * animation-clock tick. Calling the setter itself applies at once and drops a queued value.
  */
-function framePaced<T>(apply: (value: T) => void) {
+function clockPaced<T>(apply: (value: T) => void) {
   let queued: { value: T } | undefined;
   let unsubscribe: (() => void) | undefined;
   const cancel = () => {
@@ -308,7 +308,7 @@ export function useAgent(
   const { resetDisplay } = useApp();
   const [messages, setMessages] = useState<DisplayMessage[]>([]);
   const [streamingText, applyStreamingText] = useState("");
-  const [setStreamingText] = useState(() => framePaced(applyStreamingText));
+  const [setStreamingText] = useState(() => clockPaced(applyStreamingText));
   useEffect(() => setStreamingText.cancel, [setStreamingText]);
   const [thinkingText, setThinkingText] = useState("");
   const [isLoading, setIsLoading] = useState(false);

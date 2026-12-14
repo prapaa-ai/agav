@@ -4,7 +4,7 @@ import { Marked, type Token } from "marked";
 import { markedTerminal } from "marked-terminal";
 import chalk from "chalk";
 import stringWidth from "string-width";
-import { renderMathInMarkdown } from "./markdown-math.js";
+import { hasUnprotectedMathDelimiter, renderMathInMarkdown } from "./markdown-math.js";
 
 /** Usable width for rendered markdown, read fresh so terminal resizes are honoured. */
 function currentWidth(): number {
@@ -532,6 +532,29 @@ function getMarked(): Marked {
   return instance;
 }
 
+// marked keeps character references as written and marked-terminal decodes only
+// numeric ones and &amp; &lt; &gt; &quot; &#39;, so decode common named references
+// in prose while keeping code, unknown names and invisible references literal.
+const NAMED_ENTITIES: Record<string, string> = {
+  nbsp: "\u00a0", copy: "©", reg: "®", trade: "™", deg: "°", plusmn: "±", times: "×", divide: "÷",
+  micro: "µ", para: "¶", sect: "§", middot: "·", bull: "•", hellip: "…", prime: "′", Prime: "″",
+  ndash: "–", mdash: "—", lsquo: "‘", rsquo: "’", sbquo: "‚", ldquo: "“", rdquo: "”", bdquo: "„",
+  laquo: "«", raquo: "»", lsaquo: "‹", rsaquo: "›", iexcl: "¡", iquest: "¿", cent: "¢", pound: "£",
+  yen: "¥", euro: "€", larr: "←", rarr: "→", uarr: "↑", darr: "↓", harr: "↔", lArr: "⇐", rArr: "⇒",
+  hArr: "⇔", ne: "≠", le: "≤", ge: "≥", asymp: "≈", infin: "∞", minus: "−", radic: "√", sum: "∑",
+  frac12: "½", frac14: "¼", frac34: "¾", sup1: "¹", sup2: "²", sup3: "³", check: "✓", hearts: "♥",
+  ensp: "\u2002", emsp: "\u2003", thinsp: "\u2009", apos: "'",
+  alpha: "α", beta: "β", gamma: "γ", delta: "δ", epsilon: "ε", theta: "θ", lambda: "λ", mu: "μ",
+  pi: "π", sigma: "σ", tau: "τ", phi: "φ", omega: "ω", Gamma: "Γ", Delta: "Δ", Theta: "Θ",
+  Lambda: "Λ", Pi: "Π", Sigma: "Σ", Phi: "Φ", Omega: "Ω",
+};
+
+function decodeNamedEntities(text: string): string {
+  return text.replace(/&([A-Za-z][A-Za-z0-9]*);/g, (match, name: string) =>
+    Object.hasOwn(NAMED_ENTITIES, name) ? NAMED_ENTITIES[name]! : match,
+  );
+}
+
 // Box-drawing characters used by the table renderer that must survive post-processing.
 const BOX_DRAWING_RE = /[┌┐└┘├┤┬┴┼─│╔╗╚╝╠╣╦╩╬═║]/;
 
@@ -543,7 +566,7 @@ const MARKDOWN_CACHE_TEXT_MAX = 2000;
 
 // Math delimiters pair up across blocks, and placeholders must avoid every
 // private-use character of the whole text, so neither can be rendered in parts.
-const WHOLE_TEXT_ONLY_RE = /[$\uE000-\uF8FF]|\\[([]/;
+const PRIVATE_USE_RE = /[\uE000-\uF8FF]/;
 
 /**
  * Start of the last top-level block that follows a blank line and has a complete
@@ -575,7 +598,7 @@ interface RenderedPart {
 
 /** As a `part` the output keeps its trailing newlines; `null` when the text must be rendered whole. */
 function renderText(text: string, part: boolean): RenderedPart | null {
-  if (part && WHOLE_TEXT_ONLY_RE.test(text)) return null;
+  if (part && (PRIVATE_USE_RE.test(text) || hasUnprotectedMathDelimiter(text))) return null;
   // Hide ASCII punctuation in converted math and inline code until *all* Markdown passes
   // finish, including the legacy emphasis cleanup below. Each placeholder
   // has the same terminal width as its character, so table sizing stays exact.
@@ -604,6 +627,7 @@ function renderText(text: string, part: boolean): RenderedPart | null {
   const settled = part ? settledLength(text, lexed, tokens) : 0;
   marked.walkTokens(tokens, (token) => {
     if (token.type === "codespan") token.text = protectLiteral(token.text);
+    if (token.type === "text" && !("tokens" in token && token.tokens)) token.text = decodeNamedEntities(token.text);
     // A backslash escape (`\*`, `\_`, `` \` ``) is literal text: keep the
     // emphasis cleanup below from reading it as a marker.
     if (token.type === "escape") token.text = protectLiteral(token.text);

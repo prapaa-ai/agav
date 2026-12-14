@@ -41,7 +41,7 @@ function mount(provider: LLMProvider) {
   return { instance, agent: () => agent!, shown };
 }
 
-it("shows streamed text about once per frame and drops nothing", async () => {
+it("shows streamed text about once per animation-clock tick and drops nothing", async () => {
   let streamStart = 0;
   let streamEnd = 0;
   const provider: LLMProvider = {
@@ -79,7 +79,7 @@ it("shows streamed text about once per frame and drops nothing", async () => {
   }
 });
 
-it("clears a queued update when the turn ends within the same frame", async () => {
+it("clears a queued update when the turn ends within the same clock tick", async () => {
   const provider: LLMProvider = {
     name: "mock",
     stream: () => (async function* (): AsyncGenerator<StreamEvent> {
