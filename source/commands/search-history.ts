@@ -5,6 +5,9 @@ import { resolveUseColor } from "../utils/color.js"
 import { openResourceManager } from "./resource-manager.js"
 
 const MIN_PREFIX_LENGTH = 8
+const DEFAULT_LIMIT = 10
+const MAX_LIMIT = 100
+const SEARCH_ARGS = `[--limit 1-${MAX_LIMIT}] <query>`
 
 /** Return the shortest ID prefix (at least `minLength`) unique among `allIds`. */
 function uniqueIdPrefix(id: string, allIds: readonly string[], minLength = MIN_PREFIX_LENGTH): string {
@@ -35,14 +38,24 @@ function highlightSnippet(text: string, query: string, useColor: boolean): strin
 export const searchCommand: SlashCommand = {
   name: "search",
   description: "Search past sessions by keyword, name, or title",
-  argumentHint: "<query>",
-  usage: "Usage: /search <query>\n\n  /search OAuth\n  /search provider bug\n\nSearches saved session messages, names, and titles for the given keyword.\nResults show matching sessions with context.",
+  argumentHint: SEARCH_ARGS,
+  usage: `Usage: /search ${SEARCH_ARGS}\n\n  /search OAuth\n  /search --limit 25 provider bug\n\nSearches saved session messages, names, and titles for the given keyword.\nResults show up to ${DEFAULT_LIMIT} matching sessions by default.`,
   async execute(args: string, context): Promise<CommandResult> {
     if (!args.trim()) {
       const interactive = openResourceManager("search-history", context);
       if (interactive) return interactive;
     }
-    const query = args.trim().toLowerCase()
+    let query = args.trim()
+    let limit = DEFAULT_LIMIT
+    if (/^--limit(?:\s|=|$)/.test(query)) {
+      const match = /^--limit(?:\s+|=)(\d+)\s+([\s\S]+)$/.exec(query)
+      limit = Number(match?.[1])
+      if (!match || limit < 1 || limit > MAX_LIMIT) {
+        return { type: "message", text: `Usage: /search ${SEARCH_ARGS}` }
+      }
+      query = match[2]!
+    }
+    query = query.toLowerCase()
     if (!query) {
       return { type: "message", text: "Usage: /search <keyword>" }
     }
@@ -60,6 +73,7 @@ export const searchCommand: SlashCommand = {
 
     const useColor = resolveUseColor(process.env, process.stderr.isTTY)
 
+    let truncated = false
     for (const session of sessions) {
       let matchCount = 0
       const snippets: string[] = []
@@ -99,6 +113,10 @@ export const searchCommand: SlashCommand = {
       const metaMatch = metaParts.length > 0 ? `matched ${metaParts.join(" and ")}` : ""
 
       if (matchCount > 0 || metaMatch) {
+        if (matches.length === limit) {
+          truncated = true
+          break
+        }
         matches.push({
           id: session.id,
           title: session.title,
@@ -109,8 +127,6 @@ export const searchCommand: SlashCommand = {
           metaMatch,
         })
       }
-
-      if (matches.length >= 10) break
     }
 
     if (matches.length === 0) {
@@ -136,6 +152,11 @@ export const searchCommand: SlashCommand = {
     const summary = matches.length === 1
       ? `1 session matches "${query}":`
       : `${matches.length} sessions match "${query}":`
+
+    if (truncated) {
+      const hint = limit < MAX_LIMIT ? "Increase --limit or narrow your search." : "Narrow your search."
+      lines.push(`More matches available. ${hint}`)
+    }
 
     return {
       type: "message",
