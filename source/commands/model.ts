@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { statSync } from "node:fs";
 import { stripVTControlCharacters } from "node:util";
 import sliceAnsi from "slice-ansi";
 import { visualLen } from "../utils/wrap-text.js";
@@ -267,6 +268,7 @@ interface FetchAllResult {
 }
 
 const CATALOG_TTL_MS = 10 * 60 * 1000;
+const OLLAMA_CATALOG_TTL_MS = 30 * 1000;
 
 /** One catalog per provider. `key` digests the settings it was fetched with, so new credentials never match. */
 const catalogCache = new Map<string, { key: string; fetchedAt: number; models: FetchedModel[] }>();
@@ -297,10 +299,15 @@ export async function fetchAvailableModels(
   let cached = false;
 
   // `settings`: everything the provider's listing depends on.
-  const list = (provider: string, settings: unknown[], fetchModels: (state: ListingState) => Promise<FetchedModel[]>) => {
+  const list = (
+    provider: string,
+    settings: unknown[],
+    fetchModels: (state: ListingState) => Promise<FetchedModel[]>,
+    ttlMs = CATALOG_TTL_MS,
+  ) => {
     const key = createHash("sha256").update(JSON.stringify(settings)).digest("hex");
     const hit = catalogCache.get(provider);
-    if (!refresh && hit?.key === key && Date.now() - hit.fetchedAt < CATALOG_TTL_MS) {
+    if (!refresh && hit?.key === key && Date.now() - hit.fetchedAt < ttlMs) {
       cached = true;
       fetches.push(Promise.resolve(hit.models));
       return;
@@ -329,13 +336,15 @@ export async function fetchAvailableModels(
   if (deepseekApiKey) list("deepseek", [deepseekApiKey], () => fetchDeepSeekModels(deepseekApiKey));
   if (geminiApiKey) list("gemini", [geminiApiKey], (state) => fetchGeminiModels(geminiApiKey, state));
   if (vertexAICredentialsPath) {
-    list("vertex-ai", [vertexAICredentialsPath, vertexAILocation],
+    let credentialsMtime = 0;
+    try { credentialsMtime = statSync(vertexAICredentialsPath).mtimeMs; } catch { /* Listing reports file errors. */ }
+    list("vertex-ai", [vertexAICredentialsPath, vertexAILocation, credentialsMtime],
       () => fetchVertexModels(vertexAICredentialsPath, vertexAILocation, warnings));
   }
 
   const ollamaBase = config.ollamaEndpoint ??
     `http://${config.ollamaHost ?? "localhost"}:${config.ollamaPort ?? 11434}`;
-  list("ollama", [ollamaBase], () => fetchOllamaModels(ollamaBase));
+  list("ollama", [ollamaBase], () => fetchOllamaModels(ollamaBase), OLLAMA_CATALOG_TTL_MS);
 
   const results = await Promise.all(fetches);
   return { models: results.flat(), warnings, cached };

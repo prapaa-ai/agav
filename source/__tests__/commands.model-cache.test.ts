@@ -1,8 +1,10 @@
 import { EventEmitter } from "node:events";
+import { statSync } from "node:fs";
 import { stripVTControlCharacters } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../providers/vertex-ai.js", () => ({ fetchVertexAIModels: vi.fn() }));
+vi.mock("node:fs", () => ({ statSync: vi.fn() }));
 vi.mock("../ink/termio/clipboard.js", () => ({ writeClipboard: vi.fn() }));
 // Keep these tests away from the home directory; commands.model-recent.test.ts covers the store.
 vi.mock("../config/recent-models.js", () => ({ loadRecentModels: vi.fn(async () => []), recordRecentModel: async () => {} }));
@@ -95,6 +97,7 @@ beforeEach(() => {
   listings = { anthropic: ["claude-a"], openrouter: ["vendor/coder"] };
   requests = [];
   vi.mocked(fetchVertexAIModels).mockReset();
+  vi.mocked(statSync).mockReset().mockReturnValue({ mtimeMs: 1 } as ReturnType<typeof statSync>);
   vi.mocked(loadRecentModels).mockReset().mockResolvedValue([]);
   // Ollama is unreachable unless a test lists it, so nothing touches the network.
   globalThis.fetch = vi.fn(async (input: any, init: any) => {
@@ -138,6 +141,20 @@ describe("model catalog cache", () => {
     const third = await fetchAvailableModels(config());
     expect(third.models.map((m) => m.id)).toEqual(["claude-a", "claude-b", "vendor/coder"]);
     expect([fetched("anthropic"), fetched("openrouter")]).toEqual([2, 2]);
+  });
+
+  it("refreshes the local Ollama catalog after 30 seconds without refetching remote providers", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    listings.ollama = ["llama3.2"];
+
+    await fetchAvailableModels(config());
+    vi.advanceTimersByTime(30_000 - 1);
+    await fetchAvailableModels(config());
+    expect([fetched("anthropic"), fetched("openrouter"), fetched("ollama")]).toEqual([1, 1, 1]);
+
+    vi.advanceTimersByTime(1);
+    await fetchAvailableModels(config());
+    expect([fetched("anthropic"), fetched("openrouter"), fetched("ollama")]).toEqual([1, 1, 2]);
   });
 
   it("opens the picker a second time without a request to a cached provider", async () => {
@@ -250,8 +267,12 @@ describe("model catalog cache", () => {
     await fetchAvailableModels(vertex);
     expect(fetchVertexAIModels).toHaveBeenCalledTimes(2);
 
-    await fetchAvailableModels(config({ vertexAICredentialsPath: "/tmp/sa.json", vertexAILocation: "us-east5" }));
+    vi.mocked(statSync).mockReturnValue({ mtimeMs: 2 } as ReturnType<typeof statSync>);
+    await fetchAvailableModels(vertex);
     expect(fetchVertexAIModels).toHaveBeenCalledTimes(3);
+
+    await fetchAvailableModels(config({ vertexAICredentialsPath: "/tmp/sa.json", vertexAILocation: "us-east5" }));
+    expect(fetchVertexAIModels).toHaveBeenCalledTimes(4);
   });
 });
 
