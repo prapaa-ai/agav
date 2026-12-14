@@ -63,7 +63,7 @@ export class ConversationState {
   private markContextRewrite(): void {
     this.diverged = true;
     if (!this.transcript) this.complete = false;
-    this.reportedInputTokens = undefined;
+    this.clearReportedInputTokens();
   }
 
   getTranscriptState(): TranscriptState {
@@ -119,6 +119,7 @@ export class ConversationState {
   private _lastCompactionSummary = "";
   private _cachedTokenCount: number | undefined;
   private reportedInputTokens?: number;
+  private reportedAtEstimatedTokens?: number;
   /**
    * User-supplied context windows for models no catalog can report — OpenRouter
    * stealth models are the motivating case, deliberately excluded from the
@@ -142,7 +143,10 @@ export class ConversationState {
   setModel(model: string): void {
     // A window resolved for the previous model says nothing about the new one,
     // so drop it and let the provider re-report.
-    if (model !== this.model) this.contextWindow = undefined;
+    if (model !== this.model) {
+      this.contextWindow = undefined;
+      this.clearReportedInputTokens();
+    }
     this.model = model;
   }
 
@@ -163,10 +167,22 @@ export class ConversationState {
   /** Input size the provider reported for the latest request; dropped when the messages are rewritten. */
   setReportedInputTokens(tokens: number | undefined): void {
     this.reportedInputTokens = tokens !== undefined && tokens > 0 ? tokens : undefined;
+    this.reportedAtEstimatedTokens = this.reportedInputTokens === undefined ? undefined : this.tokenCount;
   }
 
   getReportedInputTokens(): number | undefined {
     return this.reportedInputTokens;
+  }
+
+  /** Latest provider count plus messages added since that request was measured. */
+  getReportedContextTokens(): number | undefined {
+    if (this.reportedInputTokens === undefined || this.reportedAtEstimatedTokens === undefined) return undefined;
+    return this.reportedInputTokens + Math.max(0, this.tokenCount - this.reportedAtEstimatedTokens);
+  }
+
+  private clearReportedInputTokens(): void {
+    this.reportedInputTokens = undefined;
+    this.reportedAtEstimatedTokens = undefined;
   }
 
   /** A previously recorded manual context window for `model`, if the user supplied one. */
@@ -313,7 +329,7 @@ export class ConversationState {
     this._lastCompactionSummary = "";
     this.complete = true;
     this.diverged = false;
-    this.reportedInputTokens = undefined;
+    this.clearReportedInputTokens();
     this.invalidateTokenCache();
   }
 
@@ -366,7 +382,7 @@ export class ConversationState {
         for (const message of recorded ? messages : this.messages) this.recordMessage(message);
       }
     } else if (this.diverged) this.complete = false;
-    this.reportedInputTokens = undefined;
+    this.clearReportedInputTokens();
     this.invalidateTokenCache();
   }
 

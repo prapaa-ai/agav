@@ -120,4 +120,21 @@ describe("provider-reported input tokens of the latest request", () => {
     conversation.clear();
     expect(conversation.getReportedInputTokens()).toBeUndefined();
   });
+
+  it("includes messages added after the latest report and resets when the model changes", () => {
+    const conversation = new ConversationState();
+    conversation.setModel("model-a");
+    conversation.addUserMessage("question");
+    conversation.setReportedInputTokens(5_000);
+    expect(conversation.getReportedContextTokens()).toBe(5_000);
+
+    conversation.addAssistantMessage([{ type: "text", text: "answer ".repeat(400) }]);
+    conversation.addUserMessage("follow up ".repeat(100));
+    expect(conversation.getReportedContextTokens()).toBeGreaterThan(5_000);
+    expect(conversation.getReportedInputTokens()).toBe(5_000);
+
+    conversation.setModel("model-b");
+    expect(conversation.getReportedInputTokens()).toBeUndefined();
+    expect(conversation.getReportedContextTokens()).toBeUndefined();
+  });
 });

@@ -2104,11 +2104,11 @@ export function useAgent(
     [cancel, submit]
   );
 
-  // Footer context fill: the provider's count for the latest request, else the
-  // /context estimate, refreshed only when the conversation or tool set changes.
+  // Footer context fill: the provider's latest count plus locally estimated
+  // growth since that request, else the /context estimate.
   const conversation = conversationRef.current;
-  const reportedInputTokens = conversation.getReportedInputTokens();
-  const estimateKey = reportedInputTokens === undefined ? conversation.tokenCount : undefined;
+  const reportedContextTokens = conversation.getReportedContextTokens();
+  const estimateKey = reportedContextTokens === undefined ? conversation.tokenCount : undefined;
   const [estimatedContextTokens, setEstimatedContextTokens] = useState<number>();
   useEffect(() => {
     if (estimateKey === undefined) {
@@ -2243,7 +2243,7 @@ export function useAgent(
     turnStartTime,
     lastTurnDurationMs,
     outputTokensPerSecond: outputSpeed,
-    contextPercent: contextFillPercent(reportedInputTokens ?? estimatedContextTokens, config.model, conversation),
+    contextPercent: contextFillPercent(reportedContextTokens ?? estimatedContextTokens, config.model, conversation),
     iterationsBudget: currentIterationsBudgetRef.current ?? undefined,
   };
 }
