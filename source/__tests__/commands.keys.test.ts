@@ -56,12 +56,13 @@ describe("/keys", () => {
 
     const marked = rows(text).filter((row) => row.description.endsWith(" (customized)"));
     expect(marked.map((row) => [row.action, row.keyLabels])).toEqual([["scrollTop", "unbound"], ["exit", "Ctrl+X"]]);
-    expect(text.split("\n").at(-1)).toContain(agavHomePath("keybindings.json"));
-    expect(text.split("\n").at(-1)).toContain("./.agav/keybindings.json");
+    const footer = text.split("\n\n").at(-1)!;
+    expect(footer).toContain(agavHomePath("keybindings.json"));
+    expect(footer).toContain("./.agav/keybindings.json");
 
     const defaults = await keys();
     expect(defaults).not.toContain("(customized)");
-    expect(defaults.split("\n").at(-1)).toContain(agavHomePath("keybindings.json"));
+    expect(defaults.split("\n\n").at(-1)).toContain(agavHomePath("keybindings.json"));
   });
 
   it("filters by action name, description and keys, ignoring case", async () => {
@@ -74,6 +75,10 @@ describe("/keys", () => {
     expect(actions(await keys("command palette"))).toEqual(["openCommandPalette"]);
     expect(actions(await keys("Ctrl+K"))).toEqual(["openCommandPalette", "toggleToolDetail", "showKeybindings"]);
     expect(actions(await keys("ctrl+x", { ...DEFAULT_KEYBINDINGS, exit: ["ctrl+x"] }))).toEqual(["editExternal", "exit"]);
+    expect(rows(await keys("undo"))).toMatchObject([
+      { action: "undo", keyLabels: "Ctrl+_, Ctrl+Shift+-" },
+      { action: "redo", keyLabels: "Ctrl+Shift+_, Ctrl+Y" },
+    ]);
 
     expect(await keys("no-such-shortcut")).toBe('No keyboard shortcuts match "no-such-shortcut".');
   });

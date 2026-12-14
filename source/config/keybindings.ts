@@ -138,6 +138,8 @@ export const KEYBINDING_INFO: Record<KeybindingAction, { group: KeybindingGroup;
   historyDown: { group: "Composer", description: "Recall the next prompt" },
   clearInput: { group: "Composer", description: "Clear the prompt" },
   deleteWordBackward: { group: "Composer", description: "Delete the previous word" },
+  undo: { group: "Composer", description: "Undo the last edit" },
+  redo: { group: "Composer", description: "Redo the last undone edit" },
   editLastPrompt: { group: "Composer", description: "Edit the last prompt" },
   editExternal: { group: "Composer", description: "Edit the prompt in $VISUAL or $EDITOR" },
   openCommandPalette: { group: "Composer", description: "Open the command palette" },
@@ -146,7 +148,7 @@ export const KEYBINDING_INFO: Record<KeybindingAction, { group: KeybindingGroup;
   scrollTop: { group: "Transcript and scrolling", description: "Jump to the top of the transcript" },
   scrollBottom: { group: "Transcript and scrolling", description: "Jump to the bottom of the transcript" },
   clearScreen: { group: "Transcript and scrolling", description: "Clear the screen" },
-  cancel: { group: "Turn control", description: "Cancel the turn or dismiss the active UI" },
+  cancel: { group: "Turn control", description: "Cancel or dismiss the active UI" },
   interrupt: { group: "Turn control", description: "Exit, or copy an active selection" },
   togglePause: { group: "Turn control", description: "Pause or resume generation" },
   retryLastTurn: { group: "Turn control", description: "Retry the last turn" },
@@ -486,6 +488,7 @@ export function formatKeybindings(bindings: Keybindings, filter = ""): string {
   return [
     needle ? `Keyboard shortcuts matching "${filter.trim()}"` : "Keyboard shortcuts",
     ...sections,
-    `  Change them in ${agavHomePath("keybindings.json")}, or ./.agav/keybindings.json for one project.`,
+    `  Change them in ${agavHomePath("keybindings.json")}, or\n` +
+      "    ./.agav/keybindings.json for one project.",
   ].join("\n\n");
 }
