@@ -63,6 +63,7 @@ it.each([
 	{ entries: ["anthropicApiKey=session-account"], expected: { anthropicApiKey: "session-account" } },
 	{ entries: ["backgroundJobsEnabled=true"], saved: { backgroundJobsEnabled: false }, expected: { backgroundJobsEnabled: true } },
 	{ entries: ["openaiBaseURL=https://session.example/v1"], saved: { provider: "openai", openaiApiKey: "test", openaiBaseURL: "https://saved.example/v1" }, expected: { openaiBaseURL: "https://session.example/v1" } },
+	{ entries: ["openaiChatOutputLimitField=max_completion_tokens"], saved: { provider: "openai", openaiApiKey: "test", openaiChatOutputLimitField: "max_tokens" }, expected: { openaiChatOutputLimitField: "max_completion_tokens" } },
 	{ entries: ["errorRetries=0", 'mcpServers={"temporary":{"command":"echo"}}'], expected: { errorRetries: 0, mcpServers: { temporary: { command: "echo" } } } },
 	{ entries: ["ollamaHost=session", "ollamaPort=12345"], saved: { provider: "ollama" }, expected: { ollamaHost: "session", ollamaPort: 12345 } },
 	{ entries: ["openaiBaseURL=https://override.example/v1"], saved: { provider: "openai", openaiApiKey: "test" }, dedicated: { openaiBaseURL: "https://dedicated.example/v1" }, expected: { openaiBaseURL: "https://dedicated.example/v1" } },
