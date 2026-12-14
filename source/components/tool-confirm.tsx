@@ -642,8 +642,10 @@ export default function ToolConfirm({ toolName, input, diffLines, mcpServerName,
         <Text dimColor>Subagent "{subagentTask}" requests:</Text>
       )}
       <Text bold color="yellow" wrap="truncate-end">
-        Allow {label}?{mcpServer ? <Text dimColor bold={false}>{` (MCP: ${mcpServer})`}</Text> : null}
+        Allow {label}?
+        {/* Before the MCP server name, so a header cut to one row drops the server name first. */}
         {queuePosition && queuePosition.total > 1 ? <Text dimColor bold={false}>{` (${queuePosition.position} of ${queuePosition.total})`}</Text> : null}
+        {mcpServer ? <Text dimColor bold={false}>{` (MCP: ${mcpServer})`}</Text> : null}
       </Text>
       {summary && <Text dimColor>  {summary}</Text>}
       {shellCommand === undefined ? (

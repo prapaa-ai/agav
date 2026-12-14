@@ -1481,12 +1481,12 @@ describe("ToolConfirm queue position", () => {
   });
 
   it("keeps a long header to one row in a narrow terminal", async () => {
-    const toolName = "a_long_server_name_for_this_test__run_a_long_tool_name";
+    const toolName = "a_long_server_name_for_this_test__run_a_tool";
     const single = await mount({ toolName, input: {} }, { columns: 40 });
     const queued = await mount({ toolName, input: {}, queuePosition: { position: 12, total: 14 } }, { columns: 40 });
     try {
       expect(queued.getFrame().split("\n")).toHaveLength(single.getFrame().split("\n").length);
-      expect(headerLine(queued.getFrame())).toContain("Allow ");
+      expect(headerLine(queued.getFrame())).toContain("Allow Run a tool? (12 of 14) (MCP: ");
     } finally {
       single.instance.unmount();
       queued.instance.unmount();
