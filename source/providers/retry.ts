@@ -1,19 +1,40 @@
 import type { LLMProvider, StreamParams, StreamEvent } from "./types.js";
 import { setTimeout as delayWithSignal } from "node:timers/promises";
+import { APIConnectionError as AnthropicConnectionError } from "@anthropic-ai/sdk/core/error";
+import { APIConnectionError as OpenAIConnectionError } from "openai/core/error";
 
 const DEFAULT_MAX_RETRIES = 5;
-const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 529]);
+const RETRYABLE_STATUS = new Set([408, 429, 500, 502, 503, 504, 529]);
+const MAX_RETRY_AFTER_MS = 120_000;
+
+export function providerHttpError(provider: string, { status, headers }: Response, detail: string): Error {
+  return Object.assign(new Error(`${provider} API error ${status}: ${detail}`), { status, headers });
+}
+
+function retryAfterMs(headers: unknown): number | undefined {
+  if (!headers || typeof headers !== "object") return;
+  const get = (name: string) => {
+    const value = headers instanceof Headers ? headers.get(name) : (headers as Record<string, unknown>)[name];
+    return typeof value === "string" ? value.trim() : undefined;
+  };
+  const ms = get("retry-after-ms");
+  if (ms && /^\d+(\.\d+)?$/.test(ms)) return Number(ms);
+
+  const after = get("retry-after");
+  if (!after) return;
+  if (/^\d+(\.\d+)?$/.test(after)) return Number(after) * 1000;
+  // Date.parse also accepts bare numbers (including negative delays) as dates.
+  if (/^[a-z]+[,\s]/i.test(after)) {
+    const date = Date.parse(after);
+    if (Number.isFinite(date)) return Math.max(0, date - Date.now());
+  }
+}
 
 // Respect provider hints when possible, then fall back to a small exponential backoff.
 function getRetryDelay(attempt: number, err: unknown): number {
-  // Check for Retry-After header in API errors
   if (err && typeof err === "object" && "headers" in err) {
-    const headers = (err as any).headers;
-    const retryAfter = headers?.["retry-after"];
-    if (retryAfter) {
-      const seconds = parseInt(retryAfter, 10);
-      if (!isNaN(seconds)) return seconds * 1000;
-    }
+    const hinted = retryAfterMs(err.headers);
+    if (hinted !== undefined) return Math.min(hinted, MAX_RETRY_AFTER_MS);
   }
   // Use bounded exponential backoff so transient outages cool down without hanging forever.
   return Math.min(1000 * Math.pow(2, attempt), 8000);
@@ -22,11 +43,9 @@ function getRetryDelay(attempt: number, err: unknown): number {
 function isRetryable(err: unknown): boolean {
   if (!err || typeof err !== "object") return false;
 
-  // Check for status code on API errors
-  if ("status" in err) {
-    const status = (err as any).status;
-    if (typeof status === "number" && RETRYABLE_STATUS.has(status)) return true;
-  }
+  // An HTTP rejection is authoritative even if its body mentions a network error.
+  if ("status" in err && typeof err.status === "number") return RETRYABLE_STATUS.has(err.status);
+  if (err instanceof OpenAIConnectionError || err instanceof AnthropicConnectionError) return true;
 
   // Network errors
   if (err instanceof Error) {

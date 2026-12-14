@@ -19,6 +19,7 @@ import {
   toInteractionTools,
   type InteractionStep,
 } from "./gemini-interactions.js";
+import { providerHttpError } from "./retry.js";
 import type { ContentBlock, LLMProvider, Message, StreamEvent, StreamParams, ToolSchema } from "./types.js";
 
 const CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform";
@@ -351,14 +352,14 @@ export class VertexAIProvider implements LLMProvider {
     }
     if (!response.ok && response.status === 400) {
       const detail = await response.text().catch(() => "");
-      if (!isMissingThoughtSignatureError(detail)) throw new Error(`Vertex AI API error ${response.status}: ${detail}`);
+      if (!isMissingThoughtSignatureError(detail)) throw providerHttpError("Vertex AI", response, detail);
       const repaired = addThoughtSignatureSentinels(input);
-      if (repaired.length === input.length) throw new Error(`Vertex AI API error ${response.status}: ${detail}`);
+      if (repaired.length === input.length) throw providerHttpError("Vertex AI", response, detail);
       response = await send(repaired);
     }
     if (!response.ok) {
       const detail = await response.text().catch(() => "");
-      throw new Error(`Vertex AI API error ${response.status}: ${detail}`);
+      throw providerHttpError("Vertex AI", response, detail);
     }
     if (!response.body) throw new Error("Vertex AI response did not include a body");
 
@@ -409,12 +410,12 @@ export class VertexAIProvider implements LLMProvider {
       if (/missing a thought_signature|thought signature.*required/i.test(detail)) {
         response = await send(addMissingThoughtSignatureSentinels(body));
       } else {
-        throw new Error(`Vertex AI API error ${response.status}: ${detail}`);
+        throw providerHttpError("Vertex AI", response, detail);
       }
     }
     if (!response.ok) {
       const detail = await response.text().catch(() => "");
-      throw new Error(`Vertex AI API error ${response.status}: ${detail}`);
+      throw providerHttpError("Vertex AI", response, detail);
     }
     if (!response.body) throw new Error("Vertex AI response did not include a body");
 
@@ -554,7 +555,7 @@ export class VertexAIProvider implements LLMProvider {
     });
     if (!response.ok) {
       const detail = await response.text().catch(() => "");
-      throw new Error(`Vertex AI Claude API error ${response.status}: ${detail}`);
+      throw providerHttpError("Vertex AI Claude", response, detail);
     }
     if (!response.body) throw new Error("Vertex AI Claude response did not include a body");
 

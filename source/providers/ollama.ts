@@ -236,7 +236,11 @@ export class OllamaProvider implements LLMProvider {
         throw e;
       }
       const detail = e instanceof Error ? e.message : String(e);
-      throw new Error(`Ollama request failed (${params.model}): ${detail}`, { cause: e });
+      const error = new Error(`Ollama request failed (${params.model}): ${detail}`, { cause: e });
+      if (e instanceof Error && "status_code" in e && typeof e.status_code === "number") {
+        throw Object.assign(error, { status: e.status_code });
+      }
+      throw error;
     }
   }
 
