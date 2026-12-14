@@ -4,6 +4,7 @@ import type { LLMProvider } from "../providers/types.js"
 import type { ToolRegistry } from "../tools/registry.js"
 import type { SessionRecord } from "../config/history.js"
 import type { InvocationReason } from "../providers/types.js"
+import type { DisplayMessage } from "../components/message-list.js"
 
 /** Token accounting tracked for command-level debug output. */
 export interface TokenUsage {
@@ -47,6 +48,8 @@ export interface CommandContext {
   /** Open local dictation in the interactive composer; absent in headless mode. */
   startVoiceInput?: () => void
   showStatus: (text: string) => void
+  /** Append an entry to the transcript without sending it to the model; absent in headless mode. */
+  addDisplayMessage?: (message: DisplayMessage) => void
   saveSession: () => void
   refreshDisplay: () => void
   loadSession: (session: SessionRecord) => void

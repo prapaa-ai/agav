@@ -27,6 +27,8 @@ Agav loads defaults, then `~/.agav/keybindings.json`, then `./.agav/keybindings.
 | Exit, or copy an active Agav selection | `Ctrl+C` |
 | Clear input | `Ctrl+U` |
 | Delete previous word | `Ctrl+W` |
+| Undo | `Ctrl+_`, or `Ctrl+Shift+-` |
+| Redo | `Ctrl+Shift+_`, or `Ctrl+Y` |
 | Edit last prompt | `Ctrl+P` |
 | Edit prompt in `$VISUAL` / `$EDITOR` (`editExternal`) | `Ctrl+X Ctrl+E` |
 | Retry last turn | `Ctrl+R` |

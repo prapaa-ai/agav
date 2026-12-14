@@ -3,7 +3,7 @@ import { main, parseArgs } from "../main.js";
 import { loadConfig, type AgavConfig } from "../config/config.js";
 import { loadOrgPolicy } from "../config/org-config.js";
 import { createProvider } from "../providers/registry.js";
-import { listSessions, loadSession } from "../config/history.js";
+import { findLatestSession, listSessions, loadSession } from "../config/history.js";
 import {
   applyConfigOverrides,
   parseConfigOverride,
@@ -24,7 +24,7 @@ vi.mock("../sessions/history.js", () => ({
 }));
 vi.mock("../config/keybindings.js", () => ({ setKeyHintCapabilities: () => {}, loadKeybindings: vi.fn(async () => ({})) }));
 vi.mock("../config/theme.js", () => ({ loadTheme: vi.fn() }));
-vi.mock("../config/history.js", () => ({ listSessions: vi.fn(async () => []), loadSession: vi.fn() }));
+vi.mock("../config/history.js", () => ({ listSessions: vi.fn(async () => []), findLatestSession: vi.fn(async () => null), loadSession: vi.fn() }));
 vi.mock("../providers/registry.js", () => ({ createProvider: vi.fn() }));
 vi.mock("../utils/auto-update.js", () => ({ checkAndUpdate: vi.fn() }));
 vi.mock("../utils/temp-output.js", () => ({ tempOutputManager: { pruneStale: vi.fn() } }));
@@ -158,6 +158,40 @@ describe("-c/--config flag parsing", () => {
   it("parses dotted paths and coerces obvious scalars under them", () => {
     expect(parseConfigOverride("theme.promptColor=blue"))
       .toEqual({ path: ["theme", "promptColor"], value: "blue" });
+  });
+
+  it.each([
+    ['theme.promptColor="false"', "false"],
+    ['theme.promptColor="42"', "42"],
+    ['theme.promptColor=""', ""],
+    ['theme.promptColor="say \\"hi\\""', 'say "hi"'],
+    ['statusBar.0.label="[x]"', "[x]"],
+  ])("parses the JSON string literal in %s as a string", (entry, expected) => {
+    expect(parseConfigOverride(entry).value).toBe(expected);
+  });
+
+  it("keeps unquoted scalars, objects, and arrays under dotted paths unchanged", () => {
+    expect(parseConfigOverride("theme.promptColor=false").value).toBe(false);
+    expect(parseConfigOverride("theme.promptColor=42").value).toBe(42);
+    expect(parseConfigOverride('theme.x={"a":"b"}').value).toEqual({ a: "b" });
+    expect(parseConfigOverride('theme.x=["a"]').value).toEqual(["a"]);
+    expect(parseConfigOverride("theme.x=it's").value).toBe("it's");
+  });
+
+  it.each(['theme.promptColor="false', 'theme.promptColor="a"b', 'theme.promptColor="bad \\q"'])(
+    "rejects the malformed quoted value in %s", (entry) => {
+      expect(() => parseConfigOverride(entry)).toThrow(exitError);
+      expect(process.stderr.write).toHaveBeenCalledWith(expect.stringContaining("malformed quoted value"));
+    },
+  );
+
+  it("suggests the JSON-encoded value for a command starting with a quoted path", () => {
+    const entry = 'hooks.afterEdit="/opt/my tools/lint" --fix';
+    expect(() => parseConfigOverride(entry)).toThrow(exitError);
+    expect(process.stderr.write).toHaveBeenCalledWith(expect.stringContaining("malformed quoted value"));
+    expect(process.stderr.write).toHaveBeenCalledWith(
+      expect.stringContaining(`-c 'hooks.afterEdit="\\"/opt/my tools/lint\\" --fix"'`),
+    );
   });
 
   it.each(["maxTokens.foo=1", "effort.low=1", "provider.name=x"])(
@@ -357,7 +391,7 @@ describe("-c/--config production CLI behavior", () => {
   });
 
   it("pins provider and model against the last-session restore", async () => {
-    vi.mocked(listSessions).mockResolvedValue([{ provider: "anthropic", model: "session-model" }] as never);
+    vi.mocked(findLatestSession).mockResolvedValue({ provider: "anthropic", model: "session-model" } as never);
     process.argv = [process.execPath, "agav", "-P", "hello", "-c", "provider=ollama", "-c", "model=llama3.2"];
     await expect(main()).rejects.toThrow(providerReached);
     expect(createProvider).toHaveBeenLastCalledWith(expect.objectContaining({ provider: "ollama", model: "llama3.2" }));
@@ -396,7 +430,7 @@ describe("-c/--config production CLI behavior", () => {
   });
 
   it("control: without -c the last-session restore still adopts its model", async () => {
-    vi.mocked(listSessions).mockResolvedValue([{ provider: "anthropic", model: "session-model" }] as never);
+    vi.mocked(findLatestSession).mockResolvedValue({ provider: "anthropic", model: "session-model" } as never);
     process.argv = [process.execPath, "agav", "-P", "hello"];
     await expect(main()).rejects.toThrow(providerReached);
     expect(createProvider).toHaveBeenLastCalledWith(expect.objectContaining({ provider: "anthropic", model: "session-model" }));
