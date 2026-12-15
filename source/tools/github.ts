@@ -128,8 +128,7 @@ export const githubTool: ToolDefinition = {
   schema: {
     name: "github",
     description:
-      "Interact with GitHub via the gh CLI. Supports creating/viewing PRs and issues, listing their comments (PR listings include review summaries and inline review comments), and commenting on them. " +
-      "Requires the gh CLI to be installed and authenticated.",
+      "Use the gh CLI to create/view PRs and issues, list their comments (PR listings include reviews and inline review comments), and comment.",
     // Not marked destructive — loop.ts handles non-SAFE_TOOLS confirmation.
     // This avoids blocking read-only operations like view_pr and list_prs.
     inputSchema: {
