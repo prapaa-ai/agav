@@ -37,6 +37,16 @@ it("does not record a run when the submission is rejected", async () => {
   expect(result).toMatchObject({ text: expect.stringMatching(/not started/) });
 });
 
+it("reports the started task even when recording the run fails after acceptance", async () => {
+  vi.mocked(markTaskRun).mockRejectedValue(new Error("config lock timeout"));
+  const result = await scheduleCommand.execute("run abcd1234", context);
+  expect(submit).toHaveBeenCalledTimes(1);
+  expect(result).toEqual({
+    type: "message",
+    text: "Started task abcd1234 once: run checks\n(Could not record the run: config lock timeout)",
+  });
+});
+
 it("returns usage for a missing ID and not-found for an unknown ID without submitting", async () => {
   expect(await scheduleCommand.execute("run", context)).toMatchObject({ text: expect.stringMatching(/^Usage: \/schedule run <id>/) });
   vi.mocked(getScheduledTask).mockResolvedValue(undefined);

@@ -188,7 +188,13 @@ export const scheduleCommand: SlashCommand = {
         if (accepted !== true) {
           return { type: "message", text: `Task ${task.id} was not started: the agent is busy or rejected the prompt.` }
         }
-        await markTaskRun(task.id)
+        // The prompt is already running; a failure to record the run must not read as a failed run.
+        try {
+          await markTaskRun(task.id)
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error)
+          return { type: "message", text: `Started task ${task.id} once: ${task.prompt}\n(Could not record the run: ${reason})` }
+        }
         return { type: "message", text: `Started task ${task.id} once: ${task.prompt}` }
       } catch (error) {
         return { type: "message", text: error instanceof Error ? error.message : String(error) }
