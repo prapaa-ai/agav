@@ -17,26 +17,70 @@ const MAX_COMMENT_OUTPUT_CHARS = 20000;
 
 /** Render `gh ... view --json comments` output as bounded, readable text. */
 type Discussion = { author?: { login?: string } | null; createdAt?: string; submittedAt?: string; body?: string; state?: string };
+type InlineComment = {
+  user?: { login?: string } | null;
+  created_at?: string;
+  path?: string;
+  line?: number | null;
+  original_line?: number | null;
+  body?: string;
+};
 
-function formatComments(kind: "issue" | "pr", number: number, stdout: string): ToolResult {
+/** Quote each body line so that only our own headers and separators start at column 0. */
+function quoteBody(body: string): string {
+  return body.split("\n").map((line) => `> ${line}`).join("\n");
+}
+
+/** A header line followed by the quoted body. An empty body adds no lines. */
+function renderEntry(header: string, body: string | undefined): string {
+  return body?.trim() ? `${header}:\n${quoteBody(body)}` : `${header}:`;
+}
+
+/**
+ * Inline review comments are not part of `gh pr view --json`; fetch them from the REST API.
+ * `--slurp` returns one array per page. The explicit repo's host is passed through as `--hostname`.
+ */
+function inlineCommentArgs(repo: string | undefined, number: number): string[] {
+  if (repo === undefined) return ["api", `repos/{owner}/{repo}/pulls/${number}/comments`, "--paginate", "--slurp"];
+  const parts = repo.split("/");
+  const host = parts.length === 3 ? parts[0] : undefined;
+  const path = `repos/${parts.slice(-2).join("/")}/pulls/${number}/comments`;
+  return ["api", path, "--paginate", "--slurp", ...(host ? ["--hostname", host] : [])];
+}
+
+function formatComments(kind: "issue" | "pr", number: number, stdout: string, inlineStdout = "[]"): ToolResult {
   let entries: Array<{ at: number; block: string }>;
   try {
     const parsed = JSON.parse(stdout) as { comments?: unknown; reviews?: unknown };
     const comments = (Array.isArray(parsed.comments) ? parsed.comments : []) as Discussion[];
     // PR review bodies and states carry most review feedback; merge them with conversation comments by time.
     const reviews = (Array.isArray(parsed.reviews) ? parsed.reviews : []) as Discussion[];
+    const inline = (JSON.parse(inlineStdout) as unknown[][]).flat() as InlineComment[];
     entries = [
       ...comments.map((c) => ({
         at: Date.parse(c.createdAt ?? "") || 0,
-        block: `@${c.author?.login ?? "unknown"} at ${c.createdAt ?? "unknown time"}:\n${c.body ?? ""}`,
+        block: renderEntry(`@${c.author?.login ?? "unknown"} at ${c.createdAt ?? "unknown time"}`, c.body),
       })),
-      // Skip reviews with no body and no state worth showing (plain COMMENTED with empty body).
+      // Skip drafts (PENDING) and reviews with no body and no state worth showing (plain COMMENTED with empty body).
       ...reviews
+        .filter((r) => r.state !== "PENDING")
         .filter((r) => (r.body ?? "").trim() !== "" || (r.state !== undefined && r.state !== "COMMENTED"))
         .map((r) => ({
           at: Date.parse(r.submittedAt ?? "") || 0,
-          block: `@${r.author?.login ?? "unknown"} reviewed${r.state ? ` (${r.state})` : ""} at ${r.submittedAt ?? "unknown time"}:\n${r.body ?? ""}`,
+          block: renderEntry(
+            `@${r.author?.login ?? "unknown"} reviewed${r.state ? ` (${r.state})` : ""} at ${r.submittedAt ?? "unknown time"}`,
+            r.body,
+          ),
         })),
+      ...inline.map((c) => {
+        // JSON-encode the path so a file name containing a newline cannot start a fake header.
+        const line = c.line ?? c.original_line;
+        const where = `${JSON.stringify(c.path ?? "unknown file")}${line != null ? `:${line}` : ""}`;
+        return {
+          at: Date.parse(c.created_at ?? "") || 0,
+          block: renderEntry(`@${c.user?.login ?? "unknown"} on ${where} at ${c.created_at ?? "unknown time"}`, c.body),
+        };
+      }),
     ];
   } catch {
     return { output: `Could not parse comments for ${kind} #${number}.`, isError: true };
@@ -84,7 +128,7 @@ export const githubTool: ToolDefinition = {
   schema: {
     name: "github",
     description:
-      "Interact with GitHub via the gh CLI. Supports creating/viewing PRs and issues, listing their comments, and commenting on them. " +
+      "Interact with GitHub via the gh CLI. Supports creating/viewing PRs and issues, listing their comments (PR listings include review summaries and inline review comments), and commenting on them. " +
       "Requires the gh CLI to be installed and authenticated.",
     // Not marked destructive — loop.ts handles non-SAFE_TOOLS confirmation.
     // This avoids blocking read-only operations like view_pr and list_prs.
@@ -291,7 +335,10 @@ export const githubTool: ToolDefinition = {
         const fields = kind === "pr" ? "comments,reviews" : "comments";
         const result = await runInRepo([kind, "view", String(number), "--json", fields]);
         if (result.exitCode !== 0) return { output: result.stderr || result.stdout, isError: true };
-        return formatComments(kind, number as number, result.stdout);
+        if (kind === "issue") return formatComments(kind, number as number, result.stdout);
+        const inline = await run(inlineCommentArgs(typeof repo === "string" ? repo : undefined, number as number));
+        if (inline.exitCode !== 0) return { output: inline.stderr || inline.stdout, isError: true };
+        return formatComments(kind, number as number, result.stdout, inline.stdout);
       }
 
       case "comment_issue":
