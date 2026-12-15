@@ -3,16 +3,27 @@ import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { getProjectFileIndex, invalidateProjectFileIndex, rankProjectFiles } from "../utils/project-files.js";
+import {
+  getProjectFileIndex,
+  indexProjectFiles,
+  invalidateProjectFileIndex,
+  peekProjectFileIndex,
+  rankProjectFiles,
+} from "../utils/project-files.js";
+
+/** Paths currently returned by the index, for assertions that only care about file paths. */
+async function indexedPaths(root: string): Promise<string[]> {
+  return (await getProjectFileIndex(root)).map((file) => file.path);
+}
 
 describe("rankProjectFiles", () => {
-  const files = [
+  const files = indexProjectFiles([
     "source/components/status-bar.tsx",
     "docs/status.md",
     "status.ts",
     "source/status-bar-helpers.tsx",
     "source/components/other.tsx",
-  ];
+  ]);
 
   it("ranks prefix matches on the file name first, then shorter paths", () => {
     expect(rankProjectFiles(files, "status", 10)).toEqual([
@@ -37,7 +48,7 @@ describe("rankProjectFiles", () => {
   });
 
   it("respects the limit and hides dotfiles unless the query starts with a dot", () => {
-    const withHidden = [".env.example", "config/.eslintrc", "config/env.ts"];
+    const withHidden = indexProjectFiles([".env.example", "config/.eslintrc", "config/env.ts"]);
     expect(rankProjectFiles(withHidden, "env", 10)).toEqual(["config/env.ts"]);
     expect(rankProjectFiles(withHidden, ".env", 10)).toEqual([".env.example"]);
     expect(rankProjectFiles(files, "s", 2)).toHaveLength(2);
@@ -67,20 +78,32 @@ describe("getProjectFileIndex", () => {
   });
 
   it("indexes nested files and skips excluded directories when git is unavailable", async () => {
-    const files = await getProjectFileIndex(root);
+    const files = await indexedPaths(root);
     expect(files).toContain("source/components/status-bar.tsx");
     expect(files.some((path) => path.startsWith("node_modules/"))).toBe(false);
   });
 
   it("refreshes immediately after the cached index is invalidated", async () => {
-    const initial = await getProjectFileIndex(root);
+    const initial = await indexedPaths(root);
     expect(initial).not.toContain("new-file.ts");
 
     writeFileSync(join(root, "new-file.ts"), "");
-    expect(await getProjectFileIndex(root)).not.toContain("new-file.ts");
+    expect(await indexedPaths(root)).not.toContain("new-file.ts");
 
     invalidateProjectFileIndex(root);
-    expect(await getProjectFileIndex(root)).toContain("new-file.ts");
+    expect(await indexedPaths(root)).toContain("new-file.ts");
+  });
+
+  it("keeps the previous list readable while an invalidated index rebuilds", async () => {
+    await indexedPaths(root);
+    writeFileSync(join(root, "fresh-file.ts"), "");
+
+    invalidateProjectFileIndex(root);
+    expect(peekProjectFileIndex(root).map((file) => file.path)).toContain("source/components/status-bar.tsx");
+    expect(peekProjectFileIndex(root).map((file) => file.path)).not.toContain("fresh-file.ts");
+
+    expect(await indexedPaths(root)).toContain("fresh-file.ts");
+    expect(peekProjectFileIndex(root).map((file) => file.path)).toContain("fresh-file.ts");
   });
 
   it("never suggests a tracked symlink that points outside the workspace", async () => {
@@ -92,7 +115,7 @@ describe("getProjectFileIndex", () => {
       execFileSync("git", ["init", "-q"], { cwd: root });
       execFileSync("git", ["add", "-A"], { cwd: root });
 
-      const files = await getProjectFileIndex(root);
+      const files = await indexedPaths(root);
       expect(files).toContain("status-notes.md");
       expect(files).not.toContain("secret-status.txt");
     } finally {

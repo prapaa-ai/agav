@@ -10,10 +10,23 @@ const INDEX_TTL_MS = 30_000;
 
 const MAX_LSTAT_CONCURRENCY = 64;
 
+/** An indexed path with the fields used for matching, computed once when the index is built. */
+export interface IndexedFile {
+  path: string;
+  /** Lower-cased last path segment. */
+  name: string;
+  /** True when any path segment starts with a dot. */
+  hidden: boolean;
+}
+
 interface IndexEntry {
-  files: string[];
+  files: IndexedFile[];
   builtAt: number;
-  building?: Promise<string[]>;
+  /** Set by invalidation. `files` stays readable until the rebuild lands. */
+  stale: boolean;
+  /** Bumped on each invalidation so a build that started earlier does not clear `stale`. */
+  generation: number;
+  building?: Promise<IndexedFile[]>;
 }
 
 const indexes = new Map<string, IndexEntry>();
@@ -89,42 +102,74 @@ async function buildIndex(root: string): Promise<string[]> {
   return listed.slice(0, MAX_INDEXED_FILES);
 }
 
-/** Invalidates cached project paths after tools that may change the workspace. */
+/** Computes the matching fields for each path so ranking does not re-parse paths on every keystroke. */
+export function indexProjectFiles(paths: readonly string[]): IndexedFile[] {
+  return paths.map((path) => ({
+    path,
+    name: path.slice(path.lastIndexOf("/") + 1).toLowerCase(),
+    // Same as checking every segment for a leading dot.
+    hidden: path.startsWith(".") || path.includes("/."),
+  }));
+}
+
+function refreshIndex(root: string, entry: IndexEntry): Promise<IndexedFile[]> {
+  if (entry.building) return entry.building;
+  const generation = entry.generation;
+  const build = buildIndex(root).then(
+    (paths) => {
+      entry.files = indexProjectFiles(paths);
+      entry.builtAt = Date.now();
+      if (entry.generation === generation) entry.stale = false;
+      entry.building = undefined;
+      return entry.files;
+    },
+    () => {
+      entry.building = undefined;
+      return entry.files;
+    },
+  );
+  entry.building = build;
+  return build;
+}
+
+/**
+ * Marks the cached project paths stale after tools that may change the workspace.
+ * The previous list stays readable (see `peekProjectFileIndex`) until the rebuild lands.
+ */
 export function invalidateProjectFileIndex(root = process.cwd()): void {
-  indexes.delete(root);
+  const entry = indexes.get(root);
+  if (!entry) return;
+  entry.stale = true;
+  entry.generation++;
 }
 
 /**
  * Returns the project's file index (paths relative to `root`).
  *
- * The first call builds the index and waits for it. Later calls return the cached list
- * immediately and, once it is older than the TTL, rebuild it in the background so file
- * changes show up without scanning the disk on every keystroke.
+ * The first call builds the index and waits for it. After an invalidation the caller waits
+ * for the rebuild so it sees new files. Otherwise the cached list is returned immediately and,
+ * once it is older than the TTL, rebuilt in the background.
  */
-export function getProjectFileIndex(root: string): Promise<string[]> {
+export function getProjectFileIndex(root: string): Promise<IndexedFile[]> {
   let entry = indexes.get(root);
   if (!entry) {
-    entry = { files: [], builtAt: 0 };
+    entry = { files: [], builtAt: 0, stale: false, generation: 0 };
     indexes.set(root, entry);
   }
-  const target = entry;
-  const stale = Date.now() - target.builtAt > INDEX_TTL_MS;
-  if (!target.building && (target.builtAt === 0 || stale)) {
-    target.building = buildIndex(root).then(
-      (files) => {
-        target.files = files;
-        target.builtAt = Date.now();
-        target.building = undefined;
-        return files;
-      },
-      () => {
-        target.building = undefined;
-        return target.files;
-      },
-    );
+  const mustWait = entry.builtAt === 0 || entry.stale;
+  if (mustWait || Date.now() - entry.builtAt > INDEX_TTL_MS) {
+    const build = refreshIndex(root, entry);
+    if (mustWait) return build;
   }
-  if (target.builtAt === 0 && target.building) return target.building;
-  return Promise.resolve(target.files);
+  return Promise.resolve(entry.files);
+}
+
+/**
+ * Synchronously returns the last built index, which may be stale, or an empty list before the
+ * first build finishes. Lets callers show matches right away while `getProjectFileIndex` resolves.
+ */
+export function peekProjectFileIndex(root: string): readonly IndexedFile[] {
+  return indexes.get(root)?.files ?? [];
 }
 
 /**
@@ -133,17 +178,15 @@ export function getProjectFileIndex(root: string): Promise<string[]> {
  * shorter path, then alphabetically. Returns nothing for an empty query or one with `/`,
  * since those are handled by the directory-by-directory listing.
  */
-export function rankProjectFiles(files: readonly string[], query: string, limit: number): string[] {
+export function rankProjectFiles(files: readonly IndexedFile[], query: string, limit: number): string[] {
   const needle = query.toLowerCase();
   if (!needle || needle.includes("/")) return [];
   const includeHidden = needle.startsWith(".");
   const ranked: Array<{ path: string; tier: number }> = [];
-  for (const path of files) {
-    const segments = path.split("/");
-    if (!includeHidden && segments.some((segment) => segment.startsWith("."))) continue;
-    const name = segments[segments.length - 1].toLowerCase();
-    const tier = name.startsWith(needle) ? 0 : name.includes(needle) ? 1 : -1;
-    if (tier >= 0) ranked.push({ path, tier });
+  for (const file of files) {
+    if (!includeHidden && file.hidden) continue;
+    const tier = file.name.startsWith(needle) ? 0 : file.name.includes(needle) ? 1 : -1;
+    if (tier >= 0) ranked.push({ path: file.path, tier });
   }
   ranked.sort((a, b) =>
     a.tier - b.tier

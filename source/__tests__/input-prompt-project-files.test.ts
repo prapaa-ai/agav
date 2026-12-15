@@ -10,11 +10,14 @@ import { DEFAULT_KEYBINDINGS } from "../config/keybindings.js";
 
 const projectFiles = vi.hoisted(() => ({
   getProjectFileIndex: vi.fn(),
-  rankProjectFiles: vi.fn((files: readonly string[], query: string, limit: number) => {
+  peekProjectFileIndex: vi.fn(() => []),
+  rankProjectFiles: vi.fn((files: readonly { path: string; name: string }[], query: string, limit: number) => {
     const needle = query.toLowerCase();
-    return files.filter(path => path.split("/").at(-1)!.toLowerCase().startsWith(needle)).slice(0, limit);
+    return files.filter(file => file.name.startsWith(needle)).map(file => file.path).slice(0, limit);
   }),
 }));
+
+const indexed = (path: string) => ({ path, name: path.split("/").at(-1)!.toLowerCase(), hidden: false });
 
 vi.mock("../utils/project-files.js", () => projectFiles);
 vi.mock("../config/prompt-history.js", () => ({ loadPromptHistory: async () => [], savePromptHistory: async () => {} }));
@@ -28,9 +31,10 @@ describe("InputPrompt project-file suggestions", () => {
     writeFileSync(join(root, "src", "s-project.ts"), "");
     process.chdir(root);
 
-    let resolveIndex!: (files: string[]) => void;
-    const pendingIndex = new Promise<string[]>(resolve => { resolveIndex = resolve; });
+    let resolveIndex!: (files: ReturnType<typeof indexed>[]) => void;
+    const pendingIndex = new Promise<ReturnType<typeof indexed>[]>(resolve => { resolveIndex = resolve; });
     projectFiles.getProjectFileIndex.mockReset().mockReturnValue(pendingIndex);
+    projectFiles.peekProjectFileIndex.mockReturnValue([]);
     projectFiles.rankProjectFiles.mockClear();
 
     let value = "";
@@ -68,7 +72,7 @@ describe("InputPrompt project-file suggestions", () => {
       });
       expect(output()).not.toContain("@src/s-project.ts");
 
-      resolveIndex([...Array.from({ length: 12 }, (_, index) => `s${index}-local.ts`), "src/s-project.ts"]);
+      resolveIndex([...Array.from({ length: 12 }, (_, index) => `s${index}-local.ts`), "src/s-project.ts"].map(indexed));
       await vi.waitFor(async () => {
         await settle();
         expect(output()).toContain("@src/s-project.ts");

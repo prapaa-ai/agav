@@ -7,7 +7,7 @@ import { loadPromptHistory, savePromptHistory } from "../config/prompt-history.j
 import { writeClipboard } from "../ink/termio/clipboard.js";
 import { readdir, realpath } from "node:fs/promises";
 import { basename, relative, resolve, sep } from "node:path";
-import { getProjectFileIndex, rankProjectFiles } from "../utils/project-files.js";
+import { getProjectFileIndex, peekProjectFileIndex, rankProjectFiles, type IndexedFile } from "../utils/project-files.js";
 import { FILE_SCAN_SKIP_DIRS } from "../utils/file-scan-directories.js";
 import { ATTACHMENT_TILE_RE, attachmentTileScanner, attachmentTileForId } from "../utils/attachments.js";
 import { submissionCarriesApiKey } from "../account/credential-input.js";
@@ -745,7 +745,7 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
           .slice(0, 10);
         if (cancelled) return;
 
-        const mergeSuggestions = (projectFiles: readonly string[] = []): FileSuggestion[] => {
+        const mergeSuggestions = (projectFiles: readonly IndexedFile[] = []): FileSuggestion[] => {
           const seen = new Set(directoryMatches.map((suggestion) => suggestion.path));
           const projectMatches = rankProjectFiles(projectFiles, query, 10 + directoryMatches.length)
             .filter((path) => !seen.has(path))
@@ -758,8 +758,9 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
           return [...local, ...projectMatches.slice(0, 10 - local.length), ...directoryMatches.slice(local.length)].slice(0, 10);
         };
 
-        // Show the fast directory matches immediately, then merge in the project index when ready.
-        setFileSuggestions(mergeSuggestions());
+        // Show the fast directory matches and the cached project index (possibly stale) right away,
+        // then merge in the refreshed project index when ready.
+        setFileSuggestions(mergeSuggestions(peekProjectFileIndex(process.cwd())));
         setSelectedSuggestion(0);
         if (slash < 0) {
           try {
