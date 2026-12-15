@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createInterface } from "node:readline";
+import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ToolDefinition, ToolResult } from "./types.js";
@@ -8,6 +9,8 @@ interface LSPServer {
   process: ChildProcess;
   nextId: number;
   pending: Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>;
+  // Open diagnostics waits, keyed by document URI.
+  diagnostics: Map<string, DiagnosticsWait>;
   failure?: Error;
   fail: (error: Error) => void;
 }
@@ -57,6 +60,7 @@ function getOrStartServer(lang: string): LSPServer | null {
     };
     const rejectPending = () => {
       for (const p of server.pending.values()) p.reject(server.failure!);
+      for (const wait of server.diagnostics.values()) wait.fail(server.failure!);
     };
     // Failed spawn can leave a handle without a PID; never signal it.
     const hasPid = () => typeof proc.pid === "number" && Number.isInteger(proc.pid) && proc.pid > 0;
@@ -93,7 +97,7 @@ function getOrStartServer(lang: string): LSPServer | null {
       proc.unref?.();
     };
     const server: LSPServer = {
-      process: proc, nextId: 1, pending: new Map(),
+      process: proc, nextId: 1, pending: new Map(), diagnostics: new Map(),
       fail(error) {
         // Exit is not a transport failure: stdout may still contain responses.
         if (disposed || finished || exited) return;
@@ -141,6 +145,9 @@ function getOrStartServer(lang: string): LSPServer | null {
             const p = server.pending.get(msg.id)!;
             if (msg.error) p.reject(new Error(msg.error.message));
             else p.resolve(msg.result);
+          } else if (msg.id == null && msg.method === "textDocument/publishDiagnostics") {
+            const diagnostics = Array.isArray(msg.params?.diagnostics) ? msg.params.diagnostics : [];
+            server.diagnostics.get(String(msg.params?.uri))?.publish(diagnostics);
           }
         } catch {}
       }
@@ -161,13 +168,109 @@ function getOrStartServer(lang: string): LSPServer | null {
     sendRequest(server, "initialize", {
       processId: process.pid,
       rootUri: pathToFileURL(process.cwd()).href,
-      capabilities: {},
+      // Servers only send publishDiagnostics to clients that declare support for it.
+      capabilities: { textDocument: { publishDiagnostics: {} } },
     }).catch(() => {});
 
     return server;
   } catch {
     return null;
   }
+}
+
+const DIAGNOSTICS_WAIT_MS = 5000;
+// Quiet period after the latest publish: servers may publish syntax errors first, then semantic ones.
+const DIAGNOSTICS_SETTLE_MS = 500;
+const MAX_DIAGNOSTICS = 100;
+const MAX_MESSAGE_CHARS = 500;
+const SEVERITY_NAMES = ["error", "warning", "info", "hint"];
+
+interface LSPPosition { line: number; character: number }
+interface LSPDiagnostic {
+  range?: { start: LSPPosition; end: LSPPosition };
+  severity?: number;
+  message?: unknown;
+}
+interface DiagnosticsWait {
+  publish: (diagnostics: LSPDiagnostic[]) => void;
+  fail: (error: Error) => void;
+}
+
+/** Send a JSON-RPC notification (no response expected). */
+function sendNotification(server: LSPServer, method: string, params: unknown): void {
+  if (server.failure || !server.process.stdin?.writable) return;
+  const body = JSON.stringify({ jsonrpc: "2.0", method, params });
+  server.process.stdin.write(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`, error => {
+    if (error) server.fail(error);
+  });
+}
+
+/**
+ * Open the document with its current text, collect publishDiagnostics for it
+ * until the server has been quiet for DIAGNOSTICS_SETTLE_MS, then close it again.
+ * Resolves with the latest set. Rejects if nothing arrives within DIAGNOSTICS_WAIT_MS.
+ * Never writes to disk.
+ */
+async function queryDiagnostics(server: LSPServer, lang: string, uri: string, text: string): Promise<LSPDiagnostic[]> {
+  if (server.failure) throw server.failure;
+  if (!server.process.stdin?.writable) {
+    server.fail(new Error("LSP server is not running"));
+    throw server.failure;
+  }
+  if (server.diagnostics.has(uri)) throw new Error("Diagnostics already in progress for this file");
+  try {
+    return await new Promise<LSPDiagnostic[]>((resolve, reject) => {
+      let latest: LSPDiagnostic[] | undefined;
+      let quiet: ReturnType<typeof setTimeout> | undefined;
+      let cap: ReturnType<typeof setTimeout> | undefined;
+      const wait: DiagnosticsWait = {
+        publish: diagnostics => {
+          latest = diagnostics;
+          clearTimeout(quiet);
+          quiet = setTimeout(() => done(), DIAGNOSTICS_SETTLE_MS);
+        },
+        fail: error => done(error),
+      };
+      const done = (error?: Error) => {
+        if (server.diagnostics.get(uri) !== wait) return;
+        server.diagnostics.delete(uri);
+        clearTimeout(quiet);
+        clearTimeout(cap);
+        if (error) reject(error);
+        else if (latest) resolve(latest);
+        else reject(new Error(`Timed out after ${DIAGNOSTICS_WAIT_MS}ms waiting for diagnostics from the language server`));
+      };
+      cap = setTimeout(() => done(), DIAGNOSTICS_WAIT_MS);
+      server.diagnostics.set(uri, wait);
+      sendNotification(server, "textDocument/didOpen", {
+        textDocument: { uri, languageId: lang, version: 1, text },
+      });
+    });
+  } finally {
+    sendNotification(server, "textDocument/didClose", { textDocument: { uri } });
+  }
+}
+
+function formatPosition(position: LSPPosition | undefined): string {
+  return `${Number(position?.line ?? 0) + 1}:${Number(position?.character ?? 0) + 1}`;
+}
+
+/** One-based, bounded rendering of diagnostics for the model. */
+function formatDiagnostics(path: string, diagnostics: LSPDiagnostic[]): string {
+  if (diagnostics.length === 0) return `No diagnostics reported for ${path}.`;
+  const lines = diagnostics.slice(0, MAX_DIAGNOSTICS).map(diagnostic => {
+    const severity = SEVERITY_NAMES[(diagnostic.severity ?? 0) - 1] ?? "diagnostic";
+    const range = diagnostic.range
+      ? `${formatPosition(diagnostic.range.start)}-${formatPosition(diagnostic.range.end)}`
+      : "unknown range";
+    const raw = String(diagnostic.message ?? "");
+    const message = raw.length > MAX_MESSAGE_CHARS ? `${raw.slice(0, MAX_MESSAGE_CHARS)}…` : raw;
+    return `${severity} ${range}: ${message}`;
+  });
+  if (diagnostics.length > MAX_DIAGNOSTICS) {
+    lines.push(`... ${diagnostics.length - MAX_DIAGNOSTICS} more diagnostics omitted`);
+  }
+  return [`${diagnostics.length} diagnostic(s) in ${path}:`, ...lines].join("\n");
 }
 
 /** Send a JSON-RPC request and resolve when the matching response id arrives. */
@@ -257,12 +360,11 @@ export const lspTool: ToolDefinition = {
       let result: unknown;
 
       switch (operation) {
-        case "diagnostics":
-          // Open document to trigger diagnostics
-          sendRequest(server, "textDocument/didOpen", {
-            textDocument: { uri, languageId: lang, version: 1, text: "" },
-          }).catch(() => {});
-          return { output: "Diagnostics requested. Results come via notifications (not yet captured).", isError: false };
+        case "diagnostics": {
+          const text = await readFile(filePath, "utf8");
+          const diagnostics = await queryDiagnostics(server, lang, uri, text);
+          return { output: formatDiagnostics(filePath, diagnostics), isError: false };
+        }
 
         case "definition":
           result = await sendRequest(server, "textDocument/definition", {
