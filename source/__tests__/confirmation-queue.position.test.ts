@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { ConfirmationQueue, type QueuePosition } from "../agent/confirmation-queue.js";
+import { ConversationState } from "../agent/conversation.js";
+import { runAgentLoop } from "../agent/loop.js";
+import type { LLMProvider, StreamEvent } from "../providers/types.js";
+import { ToolRegistry } from "../tools/registry.js";
 
 function watchedQueue(): { queue: ConfirmationQueue; position: () => QueuePosition | null } {
   const queue = new ConfirmationQueue();
@@ -66,5 +70,45 @@ describe("confirmation queue position", () => {
 
     queue.clear();
     expect(position()).toBeNull();
+  });
+});
+
+describe("ConfirmationQueue position through runAgentLoop", () => {
+  it("reports no queue for one response's tool calls, which are asked one at a time", async () => {
+    const calls: StreamEvent[] = [];
+    for (let i = 1; i <= 4; i++) {
+      calls.push({ type: "tool_call_start", toolCallId: `w-${i}`, toolName: "my_write" });
+      calls.push({ type: "tool_call_delta", toolCallId: `w-${i}`, argsJson: JSON.stringify({ n: i }) });
+    }
+    calls.push({ type: "message_end", stopReason: "tool_use" });
+    const streams: StreamEvent[][] = [
+      calls,
+      [{ type: "text_delta", text: "done" }, { type: "message_end", stopReason: "end_turn" }],
+    ];
+    const provider: LLMProvider = {
+      name: "mock",
+      stream: () => (async function* () { for (const event of streams.shift() ?? []) yield event; })(),
+    };
+    const toolRegistry = new ToolRegistry();
+    toolRegistry.register({
+      schema: { name: "my_write", description: "w", inputSchema: { type: "object", properties: {} } },
+      execute: async () => ({ output: "ok", isError: false }),
+    });
+
+    const queue = new ConfirmationQueue();
+    const seen: (QueuePosition | null)[] = [];
+    queue.bind(
+      (pending) => { if (pending) setTimeout(() => queue.resolve("yes"), 0); },
+      (position) => seen.push(position),
+    );
+    const conversation = new ConversationState();
+    conversation.addUserMessage("go");
+    for await (const _ of runAgentLoop({
+      provider, conversation, toolRegistry, model: "m", permissionMode: "ask",
+      confirmTool: (toolName, input) => queue.enqueue({ toolName, input }),
+      iterationsBudget: { remaining: 3, total: 3 },
+    })) { /* drain */ }
+
+    expect(seen.filter(Boolean)).toEqual(Array(4).fill({ position: 1, total: 1 }));
   });
 });

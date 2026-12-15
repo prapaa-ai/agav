@@ -17,7 +17,11 @@ export interface QueuedConfirmation {
 
 type SetPendingFn = (confirmation: QueuedConfirmation | null) => void;
 
-/** Where the shown prompt stands among those asked since the queue was last empty. */
+/**
+ * Where the shown prompt stands among those asked since the queue was last empty.
+ * Only prompts waiting at the same time count, such as those of parallel subagents.
+ * The agent loop asks for one response's tool calls one by one, so each is 1 of 1.
+ */
 export interface QueuePosition {
   position: number;
   total: number;
