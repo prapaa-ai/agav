@@ -447,7 +447,7 @@ describe("GitHub list comments", () => {
     expect(result).toEqual({ output: "No comments on pr #7.", isError: false });
   });
 
-  it("reports a failed inline comment fetch as a tool error", async () => {
+  it("keeps fetched comments and notes a failed inline comment fetch", async () => {
     vi.mocked(execFile).mockReset();
     vi.mocked(execFile).mockImplementation((...args: unknown[]) => {
       const ghArgs = args[1] as string[];
@@ -460,7 +460,10 @@ describe("GitHub list comments", () => {
 
     const result = await githubTool.execute({ operation: "list_pr_comments", number: 7, repo: "owner/repo" });
 
-    expect(result).toEqual({ output: "HTTP 404: Not Found\n", isError: true });
+    expect(result).toEqual({
+      output: "No comments on pr #7.\n\n[Inline review comments unavailable: HTTP 404: Not Found]",
+      isError: false,
+    });
   });
 
   it("includes PR review bodies and states merged with comments by time", async () => {

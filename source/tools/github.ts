@@ -337,7 +337,13 @@ export const githubTool: ToolDefinition = {
         if (result.exitCode !== 0) return { output: result.stderr || result.stdout, isError: true };
         if (kind === "issue") return formatComments(kind, number as number, result.stdout);
         const inline = await run(inlineCommentArgs(typeof repo === "string" ? repo : undefined, number as number));
-        if (inline.exitCode !== 0) return { output: inline.stderr || inline.stdout, isError: true };
+        if (inline.exitCode !== 0) {
+          // Inline comments are supplementary: keep the comments and reviews already fetched if this call fails.
+          const reason = (inline.stderr || inline.stdout).trim().split("\n")[0] || `exit code ${inline.exitCode}`;
+          const listed = formatComments(kind, number as number, result.stdout);
+          if (listed.isError) return listed;
+          return { output: `${listed.output}\n\n[Inline review comments unavailable: ${reason}]`, isError: false };
+        }
         return formatComments(kind, number as number, result.stdout, inline.stdout);
       }
 
