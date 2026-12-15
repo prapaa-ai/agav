@@ -49,6 +49,7 @@ import { makeAgentProgressTracker } from "../agent/subagent-progress.js";
 import { createSkillSlashCommand } from "../skills/commands.js";
 import { maybeRunBackgroundImprovement } from "../skills/improvement.js";
 import { drainSteers, queueSteer, queueSubagentSteer } from "../commands/steer.js";
+import { computeContextOccupancy, contextFillPercent } from "../commands/context-usage.js";
 import { useSessionAttachment } from "./use-session-attachment.js";
 import type { PendingSessionApproval } from "../sessions/approvals.js";
 
@@ -267,6 +268,8 @@ interface UseAgentReturn {
   turnStartTime: number | null;
   lastTurnDurationMs: number | null;
   outputTokensPerSecond: number | null;
+  /** Context window fill as a whole percentage; undefined when the window or the usage is unknown. */
+  contextPercent: number | undefined;
   iterationsBudget?: { remaining: number; total: number };
 }
 
@@ -2104,6 +2107,25 @@ export function useAgent(
     [cancel, submit]
   );
 
+  // Footer context fill: the provider's latest count plus locally estimated
+  // growth since that request, else the /context estimate.
+  const conversation = conversationRef.current;
+  const reportedContextTokens = conversation.getReportedContextTokens();
+  const estimateKey = reportedContextTokens === undefined ? conversation.tokenCount : undefined;
+  const [estimatedContextTokens, setEstimatedContextTokens] = useState<number>();
+  useEffect(() => {
+    if (estimateKey === undefined) {
+      setEstimatedContextTokens(undefined);
+      return;
+    }
+    let current = true;
+    computeContextOccupancy({ conversation, config, toolRegistry: toolRegistryRef.current }).then(
+      (occupancy) => { if (current) setEstimatedContextTokens(occupancy.usedTokens); },
+      () => { if (current) setEstimatedContextTokens(undefined); },
+    );
+    return () => { current = false; };
+  }, [estimateKey, conversation, config.systemPrompt, mcpServers, loadedPlugins, skillCommands]);
+
   return {
     messages,
     streamingText,
@@ -2225,6 +2247,7 @@ export function useAgent(
     turnStartTime,
     lastTurnDurationMs,
     outputTokensPerSecond: outputSpeed,
+    contextPercent: contextFillPercent(reportedContextTokens ?? estimatedContextTokens, config.model, conversation),
     iterationsBudget: currentIterationsBudgetRef.current ?? undefined,
   };
 }
