@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { PassThrough, Writable } from "node:stream";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { ToolDefinition } from "../tools/types.js";
@@ -253,10 +254,87 @@ describe("lsp result formatting", () => {
     expect(await tool.execute({ ...input, operation })).toEqual({ output: rpcError, isError: true });
   });
 
-  it("leaves the diagnostics placeholder unchanged", async () => {
-    expect(await tool.execute({ ...input, operation: "diagnostics" })).toEqual({
-      output: "Diagnostics requested. Results come via notifications (not yet captured).", isError: false,
+  it("returns one-based diagnostics for the file text and closes the document", async () => {
+    autoReply = false;
+    const path = "source/tools/types.ts";
+    const uri = pathToFileURL(resolve(path)).href;
+    const result = tool.execute({ path, operation: "diagnostics" });
+    await vi.waitFor(() => expect(requests.map((request) => request.method)).toContain("textDocument/didOpen"));
+    child.stdout.write(encodeFrame({
+      jsonrpc: "2.0",
+      method: "textDocument/publishDiagnostics",
+      params: {
+        uri,
+        diagnostics: [
+          { range: { start: { line: 0, character: 6 }, end: { line: 0, character: 9 } }, severity: 1, message: "Type 'x' is not assignable" },
+          { range: { start: { line: 2, character: 0 }, end: { line: 2, character: 1 } }, severity: 2, message: "unused" },
+        ],
+      },
+    }));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await result).toEqual({
+      output: `2 diagnostic(s) in ${resolve(path)}:\nerror 1:7-1:10: Type 'x' is not assignable\nwarning 3:1-3:2: unused`,
+      isError: false,
     });
-    expect(requests.map((request) => request.method)).toEqual(["initialize", "textDocument/didOpen"]);
+    const didOpen = requests.find((request) => request.method === "textDocument/didOpen")!;
+    expect(didOpen.params).toEqual({
+      textDocument: { uri, languageId: "typescript", version: 1, text: readFileSync(resolve(path), "utf8") },
+    });
+    expect(requests.map((request) => request.method)).toEqual(["initialize", "textDocument/didOpen", "textDocument/didClose"]);
+  });
+
+  it("declares publishDiagnostics support in initialize so real servers publish", async () => {
+    autoReply = false;
+    const path = "source/tools/types.ts";
+    const result = tool.execute({ path, operation: "diagnostics" });
+    await vi.waitFor(() => expect(requests.map((request) => request.method)).toContain("textDocument/didOpen"));
+    const { capabilities } = requests[0]!.params as { capabilities: { textDocument?: { publishDiagnostics?: unknown } } };
+    expect(capabilities.textDocument?.publishDiagnostics).toEqual({});
+    await vi.advanceTimersByTimeAsync(5000);
+    await result;
+  });
+
+  it("reports no diagnostics only after an empty publish has settled", async () => {
+    autoReply = false;
+    const path = "source/tools/types.ts";
+    const uri = pathToFileURL(resolve(path)).href;
+    const result = tool.execute({ path, operation: "diagnostics" });
+    await vi.waitFor(() => expect(requests.map((request) => request.method)).toContain("textDocument/didOpen"));
+    child.stdout.write(encodeFrame({ jsonrpc: "2.0", method: "textDocument/publishDiagnostics", params: { uri, diagnostics: [] } }));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await result).toEqual({ output: `No diagnostics reported for ${resolve(path)}.`, isError: false });
+    expect(requests.map((request) => request.method).at(-1)).toBe("textDocument/didClose");
+  });
+
+  it("reports a timeout error, not a clean result, when the server publishes nothing", async () => {
+    autoReply = false;
+    const path = "source/tools/types.ts";
+    const result = tool.execute({ path, operation: "diagnostics" });
+    await vi.waitFor(() => expect(requests.map((request) => request.method)).toContain("textDocument/didOpen"));
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(await result).toEqual({
+      output: "Timed out after 5000ms waiting for diagnostics from the language server",
+      isError: true,
+    });
+    expect(requests.map((request) => request.method).at(-1)).toBe("textDocument/didClose");
+  });
+
+  it("uses the settled full set after a partial syntax-only publish", async () => {
+    autoReply = false;
+    const path = "source/tools/types.ts";
+    const uri = pathToFileURL(resolve(path)).href;
+    const result = tool.execute({ path, operation: "diagnostics" });
+    await vi.waitFor(() => expect(requests.map((request) => request.method)).toContain("textDocument/didOpen"));
+    const publish = (diagnostics: unknown[]) => child.stdout.write(encodeFrame({
+      jsonrpc: "2.0", method: "textDocument/publishDiagnostics", params: { uri, diagnostics },
+    }));
+    publish([]);
+    await vi.advanceTimersByTimeAsync(100);
+    publish([{ range: { start: { line: 4, character: 2 }, end: { line: 4, character: 5 } }, severity: 1, message: "Cannot find name 'foo'" }]);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await result).toEqual({
+      output: `1 diagnostic(s) in ${resolve(path)}:\nerror 5:3-5:6: Cannot find name 'foo'`,
+      isError: false,
+    });
   });
 });
