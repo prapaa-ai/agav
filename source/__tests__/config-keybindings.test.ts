@@ -325,4 +325,32 @@ describe("newline keybinding", () => {
     expect(formatted).toContain("Ctrl+B");
     expect(formatted).toContain(process.platform === "darwin" ? "Option+P" : "Alt+P");
   });
+
+  it("resolves undo/redo terminal sequences and omits Cmd hints for '-' and '_' on macOS", async () => {
+    const originalPlatform = process.platform;
+    Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
+    vi.resetModules();
+    try {
+      const mod = await import("../config/keybindings.js");
+      mod.setKeyHintCapabilities({ enhancedKeyboard: true });
+
+      expect(mod.DEFAULT_KEYBINDINGS.undo).toEqual(["ctrl+_", "ctrl+shift+-"]);
+      expect(mod.DEFAULT_KEYBINDINGS.redo).toEqual(["ctrl+shift+_", "ctrl+y"]);
+
+      const resolver = new mod.KeybindingResolver(mod.DEFAULT_KEYBINDINGS, mod.PROMPT_ACTIONS);
+      const legacyUndo = mod.normalizeKeyEvent("\x1f", NO_KEY);
+      expect(resolver.feed(legacyUndo.input, legacyUndo.key)).toMatchObject({ action: "undo" });
+      expect(resolver.feed("-", { ...NO_KEY, ctrl: true, shift: true })).toMatchObject({ action: "undo" });
+      expect(resolver.feed("-", { ...NO_KEY, ctrl: true })).toMatchObject({ action: null });
+      expect(resolver.feed("y", { ...NO_KEY, ctrl: true })).toMatchObject({ action: "redo" });
+      expect(resolver.feed("_", { ...NO_KEY, ctrl: true, shift: true })).toMatchObject({ action: "redo" });
+
+      expect(mod.formatKeybinding(mod.DEFAULT_KEYBINDINGS, "undo")).toBe("Ctrl+_ / Ctrl+Shift+-");
+      expect(mod.formatKeybinding(mod.DEFAULT_KEYBINDINGS, "redo")).toBe("Ctrl+Shift+_ / Ctrl+Y / Cmd+Y");
+      expect(mod.formatKeyStroke("ctrl+-")).toBe("Ctrl+-");
+      expect(mod.formatKeyStroke("ctrl+_")).toBe("Ctrl+_");
+    } finally {
+      Object.defineProperty(process, "platform", { value: originalPlatform, configurable: true });
+    }
+  });
 });

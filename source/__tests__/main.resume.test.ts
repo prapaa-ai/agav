@@ -8,7 +8,7 @@ import { listResumableSessions, loadResumableSession } from "../sessions/history
 import { render } from "../ink/index.js";
 vi.mock("../config/config.js", async original => ({ ...await original<typeof import("../config/config.js")>(), loadConfig: async () => ({ provider: "ollama", model: "test", effort: "low", maxTokens: 1000, maxIterations: 5, errorRetries: 0, permissionMode: "ask" }) }));
 vi.mock("../config/keybindings.js", () => ({ setKeyHintCapabilities: () => {}, loadKeybindings: async () => ({}) }));
-vi.mock("../config/history.js", () => ({ listSessions: async () => [] }));
+vi.mock("../config/history.js", () => ({ findLatestSession: async () => null }));
 vi.mock("../sessions/history.js", () => ({ listResumableSessions: vi.fn(), loadResumableSession: vi.fn() }));
 vi.mock("../ink/index.js", () => ({ render: vi.fn(() => ({ waitUntilExit: async () => {} })) }));
 vi.mock("../utils/auto-update.js", () => ({ checkAndUpdate: async () => {} }));
