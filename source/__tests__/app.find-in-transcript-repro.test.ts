@@ -106,8 +106,8 @@ const agentState = {
   isGenerationPaused: false, togglePause: () => {}, interveneWhilePaused: async () => true, iterationsBudget: 0,
 } as unknown as ReturnType<typeof useAgent>;
 
-async function mount() {
-  vi.mocked(useAgent).mockReturnValue(agentState);
+async function mount(messages: DisplayMessage[] = transcript()) {
+  vi.mocked(useAgent).mockReturnValue({ ...agentState, messages } as unknown as ReturnType<typeof useAgent>);
   const chunks: string[] = [];
   const stdout = new EventEmitter() as NodeJS.WriteStream;
   Object.assign(stdout, { isTTY: true, columns: 100, rows: 40, write: (text: string) => { chunks.push(text); return true; } });
@@ -194,6 +194,38 @@ describe("find in transcript", () => {
       expect(ui.rowWith("needle alpha")).toBe("");
       // The query belonged to the search bar, not the composer.
       expect(ui.frame()).toContain("Type a message...");
+    } finally {
+      ui.instance.unmount();
+    }
+  });
+
+  it("counts matching rows once when a row has multiple occurrences so stepping visibly moves the highlight", async () => {
+    const messages: DisplayMessage[] = [
+      { id: "u1", role: "user", content: "find needle one and needle two on row one" },
+      { id: "a1", role: "assistant", content: "find needle three on row two" },
+    ];
+    const ui = await mount(messages);
+    try {
+      const plainRow1 = ui.rowWith("needle one");
+      const plainRow2 = ui.rowWith("needle three");
+      expect(plainRow1).not.toBe("");
+      expect(plainRow2).not.toBe("");
+
+      await ui.key("\x06"); // ctrl+f
+      await ui.key("needle");
+      expect(ui.count()).toBe("1 of 2");
+      expect(ui.rowWith("needle one")).not.toBe(plainRow1);
+      expect(ui.rowWith("needle three")).toBe(plainRow2);
+
+      await ui.key("\r"); // Enter → next row
+      expect(ui.count()).toBe("2 of 2");
+      expect(ui.rowWith("needle one")).toBe(plainRow1);
+      expect(ui.rowWith("needle three")).not.toBe(plainRow2);
+
+      await ui.key("\x1b[13;2u"); // Shift+Enter → previous row
+      expect(ui.count()).toBe("1 of 2");
+      expect(ui.rowWith("needle one")).not.toBe(plainRow1);
+      expect(ui.rowWith("needle three")).toBe(plainRow2);
     } finally {
       ui.instance.unmount();
     }

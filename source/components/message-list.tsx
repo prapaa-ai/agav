@@ -78,20 +78,6 @@ function invertAnsi(text: string): string {
     .join("");
 }
 
-function countMatches(text: string, lowerQuery: string): number {
-  if (!lowerQuery) return 0;
-  const lower = text.toLowerCase();
-  let count = 0;
-  let pos = 0;
-  while (pos <= lower.length - lowerQuery.length) {
-    const idx = lower.indexOf(lowerQuery, pos);
-    if (idx === -1) break;
-    count++;
-    pos = idx + lowerQuery.length;
-  }
-  return count;
-}
-
 function getToolVisibleLines(message: DisplayMessage, columns: number): string[] {
   const isMemoryTool = message.toolName === "save_memory";
   const label = message.toolDisplayName ?? (isMemoryTool && message.isError ? "Memory" : message.toolName ? getToolLabel(message.toolName) : "Tool");
@@ -688,35 +674,37 @@ const MessageList = React.memo(function MessageList({ messages, toolDetailKey, c
   const listRef = React.useRef<DOMElement | null>(null);
   const activeMessageRef = React.useRef<DOMElement | null>(null);
 
-  const searchLayout = React.useMemo(() => {
-    const query = highlight?.query ? highlight.query.toLowerCase() : "";
-    if (!query) {
-      return {
-        totalCount: 0,
-        entries: [] as Array<{ messageIndex: number; rowInMessage: number; rowOffset: number; cumulativeEnd: number }>,
-      };
-    }
-    const entries: Array<{ messageIndex: number; rowInMessage: number; rowOffset: number; cumulativeEnd: number }> = [];
-    let totalCount = 0;
-    for (let messageIndex = 0; messageIndex < messages.length; messageIndex++) {
-      const message = messages[messageIndex]!;
+  // Build each message's visible lines once per search session, not per keystroke:
+  // renderMarkdown does not cache long replies, so redoing this on every query change is costly.
+  const searching = Boolean(highlight?.query);
+  const searchLines = React.useMemo(() => {
+    if (!searching) return [] as Array<{ lines: string[]; rowOffset: number }>;
+    return messages.map((message, messageIndex) => {
       const prevMessage = messageIndex > 0 ? messages[messageIndex - 1] : undefined;
       const { lines, rowOffset } = getVisibleSearchLines(message, prevMessage, toolDetailKey, columns, expandedIds.has(message.id));
+      return { lines: lines.map((line) => line.toLowerCase()), rowOffset };
+    });
+  }, [searching, messages, columns, toolDetailKey, expandedIds]);
+
+  // Count matching rows (one entry per row) so every step visibly moves the row highlight.
+  const searchLayout = React.useMemo(() => {
+    const query = highlight?.query ? highlight.query.toLowerCase() : "";
+    const entries: Array<{ messageIndex: number; rowInMessage: number; rowOffset: number }> = [];
+    if (!query) return { totalCount: 0, entries };
+    searchLines.forEach(({ lines, rowOffset }, messageIndex) => {
       for (let rowInMessage = 0; rowInMessage < lines.length; rowInMessage++) {
-        const hits = countMatches(lines[rowInMessage]!, query);
-        if (hits > 0) {
-          totalCount += hits;
-          entries.push({ messageIndex, rowInMessage, rowOffset, cumulativeEnd: totalCount });
+        if (lines[rowInMessage]!.includes(query)) {
+          entries.push({ messageIndex, rowInMessage, rowOffset });
         }
       }
-    }
-    return { totalCount, entries };
-  }, [messages, columns, toolDetailKey, expandedIds, highlight?.query]);
+    });
+    return { totalCount: entries.length, entries };
+  }, [searchLines, highlight?.query]);
 
   const activeMatch = React.useMemo(() => {
     if (searchLayout.totalCount === 0 || highlight === undefined) return null;
     const target = Math.max(0, Math.min(highlight.occurrence, searchLayout.totalCount - 1));
-    return searchLayout.entries.find((entry) => entry.cumulativeEnd > target) ?? null;
+    return searchLayout.entries[target] ?? null;
   }, [searchLayout, highlight?.occurrence]);
 
   React.useEffect(() => {
