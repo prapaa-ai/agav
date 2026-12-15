@@ -45,6 +45,10 @@ export class AnthropicProvider implements LLMProvider {
     return claudeThinkingPrefix(this.name, params.model, params);
   }
 
+  reportsCachedInputSeparately(): boolean {
+    return true;
+  }
+
   // Translate Anthropic's streaming event model into the provider-agnostic event stream used by the app.
   async *stream(params: StreamParams): AsyncIterable<StreamEvent> {
     const nativeEffort = params.effort && supportsNativeEffort(this.name, params.model)

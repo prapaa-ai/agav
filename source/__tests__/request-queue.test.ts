@@ -123,4 +123,20 @@ describe("queue controls", () => {
       expect(ui.cancel).not.toHaveBeenCalled();
     } finally { ui.instance.unmount(); }
   });
+  it("applies navigation before Delete or Backspace when both arrive in one terminal read", async () => {
+    const ui = await mount();
+    try {
+      await ui.key("\x1b[B\x1b[3~");
+      expect(ui.cancel).toHaveBeenCalledExactlyOnceWith(11);
+      await ui.key("\x1b[B\x1b[A\x7f");
+      expect(ui.cancel).toHaveBeenLastCalledWith(12);
+      await ui.key("\x1b[A\x7f");
+      expect(ui.cancel).toHaveBeenLastCalledWith(10);
+      expect(ui.cancel).toHaveBeenCalledTimes(3);
+      await ui.key("\x1b[B");
+      await ui.removeExternally(13);
+      await ui.key("\x7f");
+      expect(ui.cancel).toHaveBeenLastCalledWith(14);
+    } finally { ui.instance.unmount(); }
+  });
 });

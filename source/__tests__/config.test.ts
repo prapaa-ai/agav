@@ -91,6 +91,26 @@ describe("config", () => {
     expect(result.permissionMode).toBe("ask");
   });
 
+  it("documents exitSummary in the template and leaves it off by default", async () => {
+    readFile.mockImplementation(async () => {
+      throw Object.assign(new Error("missing"), { code: "ENOENT" });
+    });
+
+    const mod = await import("../config/config.js");
+    expect(mod.PROJECT_CONFIG_TEMPLATE.exitSummary).toMatchObject({ type: "boolean", eg: false });
+    expect((await mod.loadConfig()).exitSummary).toBeUndefined();
+  });
+
+  it("loads exitSummary from config file", async () => {
+    readFile.mockImplementation(async (path: any) => {
+      if (String(path).endsWith("config.json")) return JSON.stringify({ exitSummary: true });
+      throw Object.assign(new Error("missing"), { code: "ENOENT" });
+    });
+
+    const mod = await import("../config/config.js");
+    expect((await mod.loadConfig()).exitSummary).toBe(true);
+  });
+
   it("loads minimal effort from config file and rejects invalid effort", async () => {
     const mod = await import("../config/config.js");
 

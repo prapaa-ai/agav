@@ -82,6 +82,7 @@ Because the key fields are removed from project config, a value like `openaiApiK
 | `hideAbsolutePath` | When `true`, hide absolute paths in terminal output, showing relative paths instead |
 | `showThinking` | When `true`, stream the model's reasoning text (toggle at runtime with Ctrl+T by default; Cmd+T also works on macOS in terminals that report Cmd) |
 | `terminalTitle` | Default `true`: set the terminal window/tab title to `Agav · <session name or project directory>`, prefixed with `…` while a turn runs and `!` while a confirmation waits. The previous title is saved on the terminal's title stack and restored on exit. Never set when stdout is not a TTY or `TERM=dumb`. Set to `false` to leave the title alone |
+| `exitSummary` | Default `false`: print a one-line summary of the session (duration, turns, files edited, token usage) above the resume hint when an interactive session exits |
 | `effort` | `minimal`, `low`, `medium`, `high`, or `max`; invalid values fall back to `medium` |
 | `maxTokens` | Maximum output tokens per model response |
 | `maxIterations` | Maximum agent/tool iterations per prompt; must be a positive integer; can be overridden at startup with `--max-turns` or `-c maxIterations` for the current session |
