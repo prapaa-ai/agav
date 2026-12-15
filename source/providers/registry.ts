@@ -43,6 +43,7 @@ export function createProvider(config: AgavConfig): LLMProvider {
         : required(config.openaiApiKey, "OpenAI API key");
       provider = new OpenAIProvider(key, config.openaiApi ?? "responses", {
         baseURL: config.openaiBaseURL,
+        chatOutputLimitField: config.openaiChatOutputLimitField,
         defaultHeaders: config.openaiHeaders,
       });
       break;
