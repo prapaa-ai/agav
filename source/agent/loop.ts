@@ -9,6 +9,7 @@ import type { ConversationState } from "./conversation.js";
 import type { ToolRegistry } from "../tools/registry.js";
 import { clampPermissionMode } from "../config/org-config.js";
 import { isMutatingFetchCall } from "../utils/http-method.js";
+import { invalidateProjectFileIndex } from "../utils/project-files.js";
 import { attributeRequest, type PromptSegment, type TextClaim, type UsageComponents } from "../utils/usage-attribution.js";
 import {
   MAX_STEPS_PROMPT,
@@ -654,6 +655,7 @@ export async function* runAgentLoop(
       { name: string; argsJson: string; providerMetadata?: Record<string, unknown> }
     >();
     let stopReason = "";
+    let requestInputTokens = 0;
 
     const dispatchContext = seededCall ? conversation.getMessages() : undefined;
     if (seededCall) {
@@ -774,6 +776,9 @@ export async function* runAgentLoop(
             }
 
             case "usage":
+              requestInputTokens += event.inputTokens + (provider.reportsCachedInputSeparately?.(model)
+                ? (event.cacheReadTokens ?? 0) + (event.cacheWriteTokens ?? 0) : 0);
+              if (requestInputTokens > 0) conversation.setReportedInputTokens?.(requestInputTokens);
               yield { type: "usage", inputTokens: event.inputTokens, outputTokens: event.outputTokens, cacheReadTokens: event.cacheReadTokens, cacheWriteTokens: event.cacheWriteTokens };
               break;
 
@@ -787,6 +792,8 @@ export async function* runAgentLoop(
                 return match ? parseInt(match[1], 10) * 1000 : 0;
               })();
               watchdog.suspendForBackoff(backoffMs);
+              // The retried attempt reports its input again.
+              requestInputTokens = 0;
               yield event;
               break;
             }
@@ -1112,6 +1119,9 @@ export async function* runAgentLoop(
       const batchEdited = execResults.some(({ name, result }) =>
         (name === "edit_file" || name === "write_file") && !result.isError,
       );
+      if (execResults.some(({ name, result }) => (WRITE_TOOLS.has(name) && !result.isError) || name === "run_command")) {
+        invalidateProjectFileIndex(process.cwd());
+      }
       if (batchEdited) {
         madeEdits = true;
         ranShellAfterEdit = false;
