@@ -29,7 +29,7 @@ export interface RetryStatus {
  * comes last so a long provider error is what gets cut in a narrow terminal.
  */
 export function formatRetryStatus(retry: RetryStatus, now: number): string {
-  const reason = retry.reason.split("\n")[0]!.trim();
+  const reason = retry.reason.split("\n").map(line => line.trim()).find(Boolean) ?? "Unknown error";
   const seconds = Math.max(0, Math.ceil((retry.retryAt - now) / 1000));
   const wait = seconds > 0 ? `Retrying in ${seconds}s...` : "Retrying...";
   return `${wait} (attempt ${retry.attempt}/${retry.maxAttempts}) · Request failed: ${reason}`;

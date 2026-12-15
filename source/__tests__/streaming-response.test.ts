@@ -41,6 +41,14 @@ it("formats a retry as one line with the seconds left", () => {
   expect(formatRetryStatus(retry, 12_000)).toBe("Retrying... (attempt 2/6) · Request failed: Overloaded");
 });
 
+it.each([
+  ["", "Unknown error"],
+  ["\n  \nService Unavailable\ndetails", "Service Unavailable"],
+])("uses the first non-empty line of the reason %j", (reason, shown) => {
+  const retry = { reason, attempt: 2, maxAttempts: 6, retryAt: 10_000 };
+  expect(formatRetryStatus(retry, 10_000)).toBe(`Retrying... (attempt 2/6) · Request failed: ${shown}`);
+});
+
 it("counts the retry down on one line in place of the thinking line", async () => {
   const stdout = Object.assign(new PassThrough(), { columns: 100, rows: 24, isTTY: true });
   const stdin = Object.assign(new EventEmitter(), { isTTY: true, setRawMode: vi.fn(), resume: vi.fn(), pause: vi.fn(), read: () => null }) as unknown as NodeJS.ReadStream;

@@ -31,7 +31,7 @@ export interface SteerDrainOptions {
 const budgetReservations = new WeakMap<object, { count: number; waiters: Set<() => void> }>();
 
 export type AgentEvent =
-  | { type: "retry"; message: string; delayMs?: number; reason?: string; attempt?: number; maxRetries?: number }
+  | Extract<StreamEvent, { type: "retry" }>
   | { type: "planning"; plan: string }
   | { type: "thinking"; text: string }
   | { type: "streaming_text"; text: string }

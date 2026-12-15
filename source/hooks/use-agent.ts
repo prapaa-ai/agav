@@ -7,7 +7,7 @@ import type { RetryStatus } from "../components/streaming-response.js";
 import type { LLMProvider, ContentBlock, InvocationReason, Message, ToolSchema } from "../providers/types.js";
 import type { AgavConfig } from "../config/config.js";
 import { ConversationState, type SessionExportContext } from "../agent/conversation.js";
-import { runAgentLoop } from "../agent/loop.js";
+import { runAgentLoop, type AgentEvent } from "../agent/loop.js";
 import { clampPermissionMode } from "../config/org-config.js";
 import { isAuthFailure, rejectedKeyHint } from "../config/startup.js";
 import { isInternalUserMessage } from "../agent/internal-prompts.js";
@@ -52,6 +52,37 @@ import { maybeRunBackgroundImprovement } from "../skills/improvement.js";
 import { drainSteers, queueSteer, queueSubagentSteer } from "../commands/steer.js";
 import { useSessionAttachment } from "./use-session-attachment.js";
 import type { PendingSessionApproval } from "../sessions/approvals.js";
+
+/**
+ * Whether an event is output from the request being retried, which ends the retry line.
+ * A failed attempt can report usage or an empty text delta before its retry event, so those
+ * don't count. The switch is exhaustive: a new event type must be classified here.
+ */
+function endsRetry(event: AgentEvent): boolean {
+  switch (event.type) {
+    case "streaming_text":
+    case "thinking":
+      return event.text.length > 0;
+    case "retry":
+    case "usage":
+    case "error":
+      return false;
+    case "planning":
+    case "compacted":
+    case "tool_call_start":
+    case "tool_call_input_delta":
+    case "tool_confirmation_request":
+    case "tool_result":
+    case "assistant_message_complete":
+    case "turn_complete":
+    case "steer_applied":
+      return true;
+    default: {
+      const unhandled: never = event;
+      return unhandled;
+    }
+  }
+}
 
 function stepLimitNotice(limit: number): string {
   return `Stopped at the ${limit}-step limit. Reply "continue" to keep going, or raise maxIterations.`;
@@ -1557,12 +1588,7 @@ export function useAgent(
             if (abortController.signal.aborted && event.type === "tool_result") continue;
             abortController.signal.throwIfAborted();
             if (requestEpoch !== requestEpochRef.current) throw new Error("Stale request");
-            // Only output from the retried request ends the retry. A failed attempt can report
-            // usage or an empty text delta before its retry event.
-            const carriesOutput = event.type === "streaming_text" || event.type === "thinking"
-              ? event.text.length > 0
-              : event.type !== "retry" && event.type !== "usage" && event.type !== "error";
-            if (lastRetryAttempt > 0 && carriesOutput) {
+            if (lastRetryAttempt > 0 && endsRetry(event)) {
               lastRetryAttempt = 0;
               setRetryStatus(null);
             }
