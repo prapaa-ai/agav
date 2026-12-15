@@ -20,6 +20,7 @@ export type StatusBarItemId =
   | "effort"
   | "messages"
   | "usage"
+  | "context"
   | "duration"
   | "speed"
   | "permission"
@@ -33,7 +34,7 @@ export type StatusBarItemId =
  * visibility, not its position among the inline segments.
  */
 export const INLINE_STATUS_BAR_ITEMS: readonly StatusBarItemId[] = [
-  "model", "effort", "messages", "usage", "duration", "speed", "permission", "sandbox", "session", "workspace",
+  "model", "effort", "messages", "usage", "context", "duration", "speed", "permission", "sandbox", "session", "workspace",
 ];
 
 /** One segment's on/off state within an ordered layout. */
@@ -68,6 +69,7 @@ export const STATUS_BAR_ITEMS: readonly StatusBarItemMeta[] = [
   { id: "effort", label: "Reasoning effort", description: "Current reasoning effort level" },
   { id: "messages", label: "Message count", description: "Number of user messages this session" },
   { id: "usage", label: "Token usage", description: "Input/output/cache token counters" },
+  { id: "context", label: "Context window", description: "How full the context window is (e.g. ctx 62%)", defaultEnabled: false },
   { id: "duration", label: "Turn duration", description: "Elapsed or last turn time" },
   { id: "speed", label: "Output speed", description: "Output tokens per second for the last response (e.g. 42 tok/s)", defaultEnabled: false },
   { id: "permission", label: "Permission mode", description: "Effective permission mode, shown unless it is ask (e.g. auto-accept)" },
