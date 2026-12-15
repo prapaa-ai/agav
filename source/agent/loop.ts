@@ -310,8 +310,11 @@ function isAllowed(
   options: { requirePattern?: boolean } = {},
 ): boolean {
   if (!allowedTools || allowedTools.length === 0) return false;
-  // Rules are written for the workspace; a run_command elsewhere always needs its own decision.
-  if (toolName === "run_command" && typeof input.cwd === "string" && resolveShellCwd(input.cwd).outside) return false;
+  // Rules are written for the workspace; a run_command elsewhere, or in a directory that does not exist yet, always needs its own decision.
+  if (toolName === "run_command" && typeof input.cwd === "string") {
+    const start = resolveShellCwd(input.cwd);
+    if (start.outside || !start.exists) return false;
+  }
 
   const primaryInput =
     toolName === "run_command" ? String(input.command ?? "")

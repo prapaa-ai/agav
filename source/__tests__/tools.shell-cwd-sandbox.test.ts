@@ -8,7 +8,7 @@ vi.mock("node:child_process", async (importOriginal) => ({
   execFile: execFileMock,
 }));
 
-import { bubblewrapArgv, runInSandbox, seatbeltArgv } from "../utils/sandbox.js";
+import { bubblewrapArgv, bubblewrapHiddenScratch, runInSandbox, seatbeltArgv } from "../utils/sandbox.js";
 
 const workspace = realpathSync(process.cwd());
 const sibling = realpathSync(join(workspace, ".."));
@@ -66,5 +66,29 @@ describe("sandbox writable root is independent of the start directory", () => {
     const args = run![1] as string[];
     expect(args[args.indexOf("-v") + 1]).toBe(`${workspace}:/workspace`);
     expect(args[args.indexOf("-w") + 1]).toBe("/workspace/source");
+  });
+});
+
+describe("bubblewrap start directories hidden by scratch mounts", () => {
+  beforeEach(() => {
+    execFileMock.mockReset();
+    execFileMock.mockImplementation((_file: string, _args: string[], _options: unknown, callback: (...a: unknown[]) => void) => {
+      callback(null, "", "");
+    });
+  });
+
+  it("finds the scratch mount that hides an outside start directory only", async () => {
+    expect(bubblewrapHiddenScratch(workspace, "/tmp/repro-778")).toBe("/tmp");
+    expect(bubblewrapHiddenScratch(workspace, sibling)).toBeNull();
+    expect(bubblewrapHiddenScratch(workspace, workspace)).toBeNull();
+    expect(bubblewrapHiddenScratch(workspace, join(workspace, "src"))).toBeNull();
+  });
+
+  it("refuses before launching bwrap when the start directory is under /tmp outside the workspace", async () => {
+    const result = await runInSandbox({
+      command: "true", cwd: workspace, workdir: "/tmp/repro-778", timeout: 5000, maxBuffer: 1 << 20, forceBackend: "bubblewrap",
+    });
+    expect(result.error?.message).toMatch(/not visible inside the bubblewrap sandbox/);
+    expect(execFileMock.mock.calls.some(([file]) => file === "bwrap")).toBe(false);
   });
 });

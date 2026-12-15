@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runAgentLoop, MAX_FEEDBACK_LENGTH, countGraphemes } from "../agent/loop.js";
@@ -810,9 +810,17 @@ describe("runAgentLoop", () => {
 
     it("auto-approves a matching rule for a command in a workspace subdirectory", async () => {
       const confirmTool = vi.fn(async () => "no" as const);
+      await mkdir(join(cwd, "source"));
       const { execute } = await runEcho("source", confirmTool);
       expect(confirmTool).not.toHaveBeenCalled();
       expect(execute).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not auto-approve a matching rule for a cwd that does not exist yet", async () => {
+      const confirmTool = vi.fn(async () => "no" as const);
+      const { execute } = await runEcho("not-created-yet", confirmTool);
+      expect(confirmTool).not.toHaveBeenCalled();
+      expect(execute).not.toHaveBeenCalled();
     });
 
     it("does not auto-approve a matching rule for a command outside the workspace", async () => {

@@ -425,9 +425,30 @@ export function seatbeltArgv(profilePath: string, cwd: string, inner: string[], 
  * `cwd` is the writable workspace root; `workdir` is only the start directory
  * and may be read-only (outside the workspace) without changing write access.
  */
+/** Scratch directories that bubblewrap replaces with empty tmpfs mounts outside the workspace. */
+function bubblewrapScratchPaths(): string[] {
+  const home = process.env.HOME ?? "/tmp";
+  return ["/tmp", ...[".cache", ".config", ".npm", ".cargo"].map(dir => home + "/" + dir)];
+}
+
+/**
+ * The scratch directory that hides `workdir` inside the bubblewrap namespace, or
+ * null when the start directory stays visible. Scratch paths outside the
+ * workspace are mounted before the workspace bind, and scratch paths inside it
+ * after, so a workdir outside the workspace is hidden by any scratch path that
+ * contains it, while a workdir inside the workspace is hidden only by a scratch
+ * path inside the workspace.
+ */
+export function bubblewrapHiddenScratch(cwd: string, workdir: string): string | null {
+  // The default start directory is the workspace itself; its mounts are unchanged.
+  if (workdir === cwd) return null;
+  const workdirInside = isWithinRoot(cwd, workdir);
+  return bubblewrapScratchPaths().find(path => isWithinRoot(path, workdir) && (isWithinRoot(cwd, path) || !workdirInside)) ?? null;
+}
+
 export function bubblewrapArgv(cwd: string, inner: string[], network: SandboxNetwork, workspace: string, metadata: Array<{ source: string; target: string }> = [], workdir: string = cwd): { file: string; args: string[] } {
   const home = process.env.HOME ?? "/tmp";
-  const scratch = ["/tmp", ...[".cache", ".config", ".npm", ".cargo"].map(dir => home + "/" + dir)];
+  const scratch = bubblewrapScratchPaths();
   const scratchMounts = (paths: string[]) => paths.flatMap(path => [
     "--tmpfs", path,
     // Restore only installed Cargo executables, never registry credentials.
@@ -514,6 +535,13 @@ function runBubblewrap(
   onOutput?: OutputCallback,
   signal?: AbortSignal,
 ): Promise<{ stdout: string; stderr: string; error: Error | null }> {
+  const hidden = bubblewrapHiddenScratch(cwd, workdir);
+  if (hidden) {
+    return Promise.resolve({
+      stdout: "", stderr: "",
+      error: new Error(`Invalid cwd: ${workdir} is not visible inside the bubblewrap sandbox (${hidden} is replaced by an empty directory). Use a directory outside it or another sandbox backend.`),
+    });
+  }
   let workspace: ReturnType<typeof prepareSandboxWorkspace>;
   try { workspace = prepareSandboxWorkspace(cwd, true); }
   catch (cause) { return Promise.resolve({ stdout: "", stderr: "", error: cause instanceof Error ? cause : new Error(String(cause)) }); }
