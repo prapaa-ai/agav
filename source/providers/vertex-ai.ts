@@ -286,6 +286,10 @@ export class VertexAIProvider implements LLMProvider {
     return claudeThinkingPrefix(`${this.name}:${this.location}`, vertexClaudeModelName(params.model), params);
   }
 
+  reportsCachedInputSeparately(model: string): boolean {
+    return isClaudeModel(model);
+  }
+
   async *stream(params: StreamParams): AsyncIterable<StreamEvent> {
     if (isClaudeModel(params.model)) {
       yield* this.streamClaude(params);

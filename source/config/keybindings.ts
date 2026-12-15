@@ -30,6 +30,7 @@ export type KeybindingAction =
   | "scrollDown"
   | "scrollTop"
   | "scrollBottom"
+  | "findInTranscript"
   | "exit";
 
 export type Keybindings = Record<KeybindingAction, string[]>;
@@ -61,6 +62,7 @@ const ACTIONS: KeybindingAction[] = [
   "scrollDown",
   "scrollTop",
   "scrollBottom",
+  "findInTranscript",
   "exit",
 ];
 
@@ -73,7 +75,7 @@ export const GLOBAL_ACTIONS: KeybindingAction[] = [
   "detachSession",
   "cancel", "interrupt", "toggleToolDetail", "togglePlanDetail",
   "toggleThinking", "togglePause", "retryLastTurn", "showKeybindings", "clearScreen",
-  "suspend", "scrollUp", "scrollDown", "scrollTop", "scrollBottom", "exit",
+  "suspend", "scrollUp", "scrollDown", "scrollTop", "scrollBottom", "findInTranscript", "exit",
 ];
 
 export const PROMPT_ACTIONS: KeybindingAction[] = [
@@ -122,6 +124,7 @@ export const DEFAULT_KEYBINDINGS: Keybindings = {
   scrollDown: ["ctrl+down", "shift+down"],
   scrollTop: ["shift+meta+up"],
   scrollBottom: ["shift+meta+down"],
+  findInTranscript: ["ctrl+f"],
   exit: ["ctrl+q"],
 };
 
