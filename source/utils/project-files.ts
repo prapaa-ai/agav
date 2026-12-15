@@ -27,6 +27,8 @@ interface IndexEntry {
   /** Bumped on each invalidation so a build that started earlier does not clear `stale`. */
   generation: number;
   building?: Promise<IndexedFile[]>;
+  /** Generation the running `building` build was queued under. */
+  buildingGeneration?: number;
 }
 
 const indexes = new Map<string, IndexEntry>();
@@ -113,22 +115,27 @@ export function indexProjectFiles(paths: readonly string[]): IndexedFile[] {
 }
 
 function refreshIndex(root: string, entry: IndexEntry): Promise<IndexedFile[]> {
-  if (entry.building) return entry.building;
+  // Reuse a running build only if it was queued after the latest invalidation.
+  if (entry.building && entry.buildingGeneration === entry.generation) return entry.building;
   const generation = entry.generation;
-  const build = buildIndex(root).then(
+  // A build queued before an invalidation may have listed the directory before the change,
+  // so the new build starts after it rather than sharing its result.
+  const previous = entry.building ?? Promise.resolve();
+  const build: Promise<IndexedFile[]> = previous.then(() => buildIndex(root)).then(
     (paths) => {
       entry.files = indexProjectFiles(paths);
       entry.builtAt = Date.now();
       if (entry.generation === generation) entry.stale = false;
-      entry.building = undefined;
+      if (entry.building === build) entry.building = undefined;
       return entry.files;
     },
     () => {
-      entry.building = undefined;
+      if (entry.building === build) entry.building = undefined;
       return entry.files;
     },
   );
   entry.building = build;
+  entry.buildingGeneration = generation;
   return build;
 }
 

@@ -760,12 +760,14 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
 
         // Show the fast directory matches and the cached project index (possibly stale) right away,
         // then merge in the refreshed project index when ready.
-        setFileSuggestions(mergeSuggestions(peekProjectFileIndex(process.cwd())));
+        const peeked = peekProjectFileIndex(process.cwd());
+        setFileSuggestions(mergeSuggestions(peeked));
         setSelectedSuggestion(0);
         if (slash < 0) {
           try {
             const projectFiles = await getProjectFileIndex(process.cwd());
-            if (!cancelled) setFileSuggestions(mergeSuggestions(projectFiles));
+            // A fresh index resolves to the array already ranked above; skip the identical second pass.
+            if (!cancelled && projectFiles !== peeked) setFileSuggestions(mergeSuggestions(projectFiles));
           } catch {
             // Keep the directory matches if the project index is unavailable.
           }

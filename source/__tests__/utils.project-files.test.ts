@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   getProjectFileIndex,
   indexProjectFiles,
@@ -10,6 +10,26 @@ import {
   peekProjectFileIndex,
   rankProjectFiles,
 } from "../utils/project-files.js";
+
+/** Directory paths whose next `readdir` pauses until the test releases it. */
+const holds = vi.hoisted(() => new Map<string, { reached: () => void; released: Promise<void> }>());
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    readdir: async (...args: Parameters<typeof actual.readdir>) => {
+      const path = String(args[0]);
+      const hold = holds.get(path);
+      if (hold) {
+        holds.delete(path);
+        hold.reached();
+        await hold.released;
+      }
+      return actual.readdir(...args);
+    },
+  };
+});
 
 /** Paths currently returned by the index, for assertions that only care about file paths. */
 async function indexedPaths(root: string): Promise<string[]> {
@@ -104,6 +124,26 @@ describe("getProjectFileIndex", () => {
 
     expect(await indexedPaths(root)).toContain("fresh-file.ts");
     expect(peekProjectFileIndex(root).map((file) => file.path)).toContain("fresh-file.ts");
+  });
+
+  it("rebuilds after an invalidation that lands while an earlier build is still listing", async () => {
+    let reachedSource!: () => void;
+    const sourceReached = new Promise<void>((resolve) => { reachedSource = resolve; });
+    let releaseSource!: () => void;
+    const sourceReleased = new Promise<void>((resolve) => { releaseSource = resolve; });
+    holds.set(join(root, "source"), { reached: reachedSource, released: sourceReleased });
+
+    // The startup build lists the root, then pauses before listing source/.
+    const startupBuild = getProjectFileIndex(root);
+    await sourceReached;
+
+    invalidateProjectFileIndex(root);
+    writeFileSync(join(root, "late-file.ts"), "");
+    const afterChange = indexedPaths(root);
+
+    releaseSource();
+    expect(await afterChange).toContain("late-file.ts");
+    await startupBuild;
   });
 
   it("never suggests a tracked symlink that points outside the workspace", async () => {
