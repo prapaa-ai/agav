@@ -223,6 +223,27 @@ describe.each(transports)("$name retry budget", ({ make }) => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it("does not retry early when the provider asks for an hour", async () => {
+    fetchMock.mockResolvedValueOnce(Response.json(
+      { error: { message: "Rate limited" } }, { status: 429, headers: { "Retry-After": "3600" } },
+    ));
+    await expect(firstRetry(make())).rejects.toMatchObject({ status: 429 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [409, {}, 2],
+    [507, {}, 2],
+    [400, { "x-should-retry": "true" }, 2],
+    [503, { "x-should-retry": "false" }, 1],
+  ] as const)("applies the shared retry budget to HTTP %i with %j", async (status, headers, requests) => {
+    fetchMock.mockImplementation(async () => Response.json(
+      { error: { message: "Request failed" } }, { status, headers: { "retry-after-ms": "0", ...headers } },
+    ));
+    await expect(collect(new RetryProvider(make(), 1))).rejects.toMatchObject({ status });
+    expect(fetchMock).toHaveBeenCalledTimes(requests);
+  });
+
   it("leaves connection failures to the shared backoff", async () => {
     fetchMock.mockRejectedValueOnce(new TypeError("socket closed"));
     expect(await firstRetry(make())).toMatchObject({ delayMs: 1000 });

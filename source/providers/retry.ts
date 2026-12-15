@@ -4,23 +4,23 @@ import { APIConnectionError as AnthropicConnectionError } from "@anthropic-ai/sd
 import { APIConnectionError as OpenAIConnectionError } from "openai/core/error";
 
 const DEFAULT_MAX_RETRIES = 5;
-const RETRYABLE_STATUS = new Set([408, 429, 500, 502, 503, 504, 529]);
 const MAX_RETRY_AFTER_MS = 120_000;
 
 export function providerHttpError(provider: string, { status, headers }: Response, detail: string): Error {
   return Object.assign(new Error(`${provider} API error ${status}: ${detail}`), { status, headers });
 }
 
-function retryAfterMs(headers: unknown): number | undefined {
+function readHeader(headers: unknown, name: string): string | undefined {
   if (!headers || typeof headers !== "object") return;
-  const get = (name: string) => {
-    const value = headers instanceof Headers ? headers.get(name) : (headers as Record<string, unknown>)[name];
-    return typeof value === "string" ? value.trim() : undefined;
-  };
-  const ms = get("retry-after-ms");
+  const value = headers instanceof Headers ? headers.get(name) : (headers as Record<string, unknown>)[name];
+  return typeof value === "string" ? value.trim() : undefined;
+}
+
+function retryAfterMs(headers: unknown): number | undefined {
+  const ms = readHeader(headers, "retry-after-ms");
   if (ms && /^\d+(\.\d+)?$/.test(ms)) return Number(ms);
 
-  const after = get("retry-after");
+  const after = readHeader(headers, "retry-after");
   if (!after) return;
   if (/^\d+(\.\d+)?$/.test(after)) return Number(after) * 1000;
   // Date.parse also accepts bare numbers (including negative delays) as dates.
@@ -30,11 +30,11 @@ function retryAfterMs(headers: unknown): number | undefined {
   }
 }
 
-// Respect provider hints when possible, then fall back to a small exponential backoff.
-function getRetryDelay(attempt: number, err: unknown): number {
+// A provider's delay is a minimum. If we can't wait that long, don't retry early.
+function getRetryDelay(attempt: number, err: unknown): number | undefined {
   if (err && typeof err === "object" && "headers" in err) {
     const hinted = retryAfterMs(err.headers);
-    if (hinted !== undefined) return Math.min(hinted, MAX_RETRY_AFTER_MS);
+    if (hinted !== undefined) return hinted <= MAX_RETRY_AFTER_MS ? hinted : undefined;
   }
   // Use bounded exponential backoff so transient outages cool down without hanging forever.
   return Math.min(1000 * Math.pow(2, attempt), 8000);
@@ -43,8 +43,14 @@ function getRetryDelay(attempt: number, err: unknown): number {
 function isRetryable(err: unknown): boolean {
   if (!err || typeof err !== "object") return false;
 
-  // An HTTP rejection is authoritative even if its body mentions a network error.
-  if ("status" in err && typeof err.status === "number") return RETRYABLE_STATUS.has(err.status);
+  // Keep the SDKs' HTTP policy without stacking their retries on top of ours.
+  if ("status" in err && typeof err.status === "number") {
+    const hint = "headers" in err && readHeader(err.headers, "x-should-retry");
+    if (hint === "true") return true;
+    if (hint === "false") return false;
+    const { status } = err;
+    return status === 408 || status === 409 || status === 429 || (status >= 500 && status < 600);
+  }
   if (err instanceof OpenAIConnectionError || err instanceof AnthropicConnectionError) return true;
 
   // Network errors
@@ -121,6 +127,7 @@ export class RetryProvider implements LLMProvider {
 
         if (!emittedContent && !params.signal?.aborted && attempt < this.maxRetries && isRetryable(err)) {
           const delay = getRetryDelay(attempt, err);
+          if (delay === undefined) throw lastError;
           yield {
             type: "retry",
             message: `Request failed (${lastError.message}). Retrying in ${Math.ceil(delay / 1000)}s... (attempt ${attempt + 1}/${this.maxRetries})`,
