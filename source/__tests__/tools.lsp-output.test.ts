@@ -283,6 +283,17 @@ describe("lsp result formatting", () => {
     expect(requests.map((request) => request.method)).toEqual(["initialize", "textDocument/didOpen", "textDocument/didClose"]);
   });
 
+  it("declares publishDiagnostics support in initialize so real servers publish", async () => {
+    autoReply = false;
+    const path = "source/tools/types.ts";
+    const result = tool.execute({ path, operation: "diagnostics" });
+    await vi.waitFor(() => expect(requests.map((request) => request.method)).toContain("textDocument/didOpen"));
+    const { capabilities } = requests[0]!.params as { capabilities: { textDocument?: { publishDiagnostics?: unknown } } };
+    expect(capabilities.textDocument?.publishDiagnostics).toEqual({});
+    await vi.advanceTimersByTimeAsync(5000);
+    await result;
+  });
+
   it("reports no diagnostics only after an empty publish has settled", async () => {
     autoReply = false;
     const path = "source/tools/types.ts";

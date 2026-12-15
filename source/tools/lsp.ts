@@ -168,7 +168,8 @@ function getOrStartServer(lang: string): LSPServer | null {
     sendRequest(server, "initialize", {
       processId: process.pid,
       rootUri: pathToFileURL(process.cwd()).href,
-      capabilities: {},
+      // Servers only send publishDiagnostics to clients that declare support for it.
+      capabilities: { textDocument: { publishDiagnostics: {} } },
     }).catch(() => {});
 
     return server;
