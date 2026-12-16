@@ -1,13 +1,13 @@
 ---
 title: Cursor Embedded Terminal and Headless Agav
-description: Run interactive and headless Agav from Cursor's embedded terminal with verified checks
-guideLevel: intermediate
+description: Run interactive and headless Agav from Cursor's embedded terminal, with checks to verify
+guideLevel: advanced
 order: 13
 ---
 
 # Cursor Embedded Terminal and Headless Agav
 
-This guide documents a reproducible walkthrough for running Agav inside Cursor's embedded terminal pane, covering both the interactive terminal user interface (TUI) and headless CLI commands.
+This guide documents a reproducible walkthrough for running Agav inside Cursor's embedded terminal pane, covering both the interactive terminal user interface (TUI) and headless CLI commands. The live Cursor checks in this page have not been run, so each one is marked **UNVERIFIED**. No Cursor version, Agav version, or operating system was recorded.
 
 ## Scope and boundaries
 
@@ -47,53 +47,63 @@ Agav renders the Ink-based terminal user interface, including the banner, status
 
 ### Observable checks in Cursor
 
-| Check | Procedure | Expected behavior in Cursor |
-| --- | --- | --- |
-| **Input after idle** | Leave the terminal idle for 30â€“60 seconds, then type a prompt. | The terminal retains raw mode. Keystrokes register immediately without latency or duplicated characters. |
-| **Panel resize** | Drag the Cursor terminal pane boundary or toggle panel maximization. | Agav coalesces window resize events (`SIGWINCH`) and cleanly redraws the message list and input prompt to fit the new dimensions without overlapping lines. |
-| **Mouse selection** | Highlight text in Agav's transcript using the mouse. | Cursor captures the selection. Right-click or standard copy shortcuts copy the highlighted text to the clipboard. Terminal Markdown links display as `label (URL)`. |
-| **Turn cancellation** | While Agav is streaming a response or tool call, press <kbd>Esc</kbd>. | Agav cancels the active turn, preserves any applied changes, and restores the interactive input prompt without exiting the session. |
-| **Clean exit** | Type `/exit` and press <kbd>Enter</kbd> (or press <kbd>Ctrl</kbd> + <kbd>C</kbd> with no text selected). | Agav cleans up temporary session state, restores standard terminal settings (cursor visibility and raw mode), and returns you cleanly to Cursor's shell prompt. |
+These steps are what to perform and what to look for. None of them has a recorded Cursor result.
+
+| Check | Procedure | What to look for | Status |
+| --- | --- | --- | --- |
+| **Input after idle** | Leave the terminal idle for 30–60 seconds, then type a prompt. | The terminal retains raw mode. Keystrokes register immediately without latency or duplicated characters. | **UNVERIFIED** |
+| **Panel resize** | Drag the Cursor terminal pane boundary or toggle panel maximization. | Agav coalesces window resize events (`SIGWINCH`) and cleanly redraws the message list and input prompt to fit the new dimensions without overlapping lines. | **UNVERIFIED** |
+| **Mouse selection** | Try to select transcript text with the mouse, including after the host context menu. | Agav enables terminal mouse tracking, which can change how the host selects text (a plain drag may not become Cursor's own selection). Copy behavior in Cursor has not been recorded. | **UNVERIFIED** |
+| **Turn cancellation** | While Agav is streaming a response or tool call, press <kbd>Esc</kbd>. | Agav cancels the active turn, preserves any applied changes, and restores the interactive input prompt without exiting the session. | **UNVERIFIED** |
+| **Clean exit** | Type `/exit` and press <kbd>Enter</kbd> (or press <kbd>Ctrl</kbd> + <kbd>C</kbd> with no text selected). | Agav cleans up temporary session state, restores standard terminal settings (cursor visibility and raw mode), and returns you cleanly to Cursor's shell prompt. | **UNVERIFIED** |
 
 ---
 
 ## 3. Headless CLI walkthrough
 
-Cursor's integrated terminal can also run Agav headlessly for scripting, background tasks, or quick review queries without entering the full-screen interactive UI.
+Cursor's integrated terminal can also run Agav headlessly for scripting or background tasks without entering the full-screen interactive UI. Use the `agav run` allowlist below for a review-only command.
+
+**UNVERIFIED:** Neither headless command below has been run in Cursor for this guide. Working directory, provider, model, stdout, stderr, and exit status were not recorded.
 
 ### Review-only command (`agav run`)
 
 Run a read-only investigation with write operations blocked:
 
 ```bash
-agav run "review recent changes in the working directory" --deny-writes
+agav run --permission '{"*":"deny","read_file":"allow","list_directory":"allow","grep_search":"allow","find_files":"allow"}' "review recent changes in the working directory"
 ```
 
-- **Working directory:** Agav operates within the current directory where Cursor launched the shell.
-- **Permissions:** `--deny-writes` blocks file edits, deletions, and mutating commands.
+- **Working directory:** The headless process runs in the directory from which its shell was launched. The directory used for this guide's checks was not recorded.
+- **Permissions:** The `--permission` allowlist (`{"*":"deny","read_file":"allow","list_directory":"allow","grep_search":"allow","find_files":"allow"}`) blocks file edits and shell commands. `--deny-writes` is not currently applied in headless mode.
 
 ### Pipe mode with stdout / stderr separation (`agav -P`)
 
-Headless pipe mode cleanly separates output streams:
+Headless pipe mode is implemented to separate output streams. The example below has not been executed in Cursor:
 
 ```bash
 agav -P "summarize the README file in three bullet points" > summary.txt
 ```
 
-- **Standard output (`stdout`):** Contains only the model's textual response (clean for piping or file redirection).
-- **Standard error (`stderr`):** Displays execution progress, token usage, and diagnostic logs without contaminating `stdout`.
-- **Exit status:** Returns `0` on successful completion, or non-zero on execution error.
+**Not a review-only command.** `agav -P` does not enforce read-only permissions. Headless pipe mode automatically accepts tool calls by default, and it does not support `--permission` or `AGAV_PERMISSION`.
+
+The following points describe how `agav -P` is implemented. They are not output captured from a Cursor run. No stdout, stderr, or exit status has been recorded for the example above.
+
+- **Standard output (`stdout`):** The implementation writes only the model's textual response here, so it can be piped or redirected.
+- **Standard error (`stderr`):** The implementation writes tool progress, warnings, and errors here, separate from `stdout`. Token usage is written only when `--trajectory <path>` is set.
+- **Exit status:** The implementation returns `0` when the run completes successfully and a non-zero status on an execution error. That status has not been observed for this example.
 
 ### Headless execution characteristics
 
 Keep in mind the following when running headless commands in Cursor:
-- Headless mode constructs the built-in tool registry directly.
-- It intentionally skips interactive TUI-only components, such as the interactive model picker, session history browser, and visual background task switchers.
-- Any tool approvals requiring human confirmation must be pre-authorized via flags (such as `--auto-accept` or `--deny-writes`) or run non-interactively.
+- Headless mode constructs the built-in tool registry directly. It does not load the plugins, MCP servers, or named agents that interactive sessions load.
+- Headless mode has no interactive UI and no approval prompts (no model picker and no session browser).
+- Tool calls are automatically accepted by default. Restrict `agav run` with `--permission` or `AGAV_PERMISSION`. `agav -P` does not support these restrictions. `--deny-writes` is not currently applied in headless mode.
 
 ---
 
 ## 4. Troubleshooting in Cursor
 
-- **Terminal colors or glyphs:** Cursor's terminal supports 24-bit truecolor and UTF-8 by default. If icons or braille characters in the startup banner look irregular, ensure your Cursor terminal font (e.g. JetBrains Mono, Fira Code, Cascadia Code) supports Unicode symbols.
-- **Hyperlinks:** Cursor renders URLs as standard clickable links. As documented in [Troubleshooting](/reference/troubleshooting), Agav formats Markdown links as `label (URL)` to avoid garbled escape sequences across diverse terminal emulators. Click the visible URL directly.
+These host behaviors have not been recorded in Cursor. Check them while running the walkthrough; do not treat them as guaranteed.
+
+- **Terminal colors or glyphs:** **UNVERIFIED.** Confirm whether this Cursor terminal shows 24-bit color and UTF-8. If icons or braille characters in the startup banner look irregular, try a font with Unicode symbols (for example JetBrains Mono, Fira Code, or Cascadia Code).
+- **Hyperlinks:** **UNVERIFIED.** Confirm whether Cursor turns visible URLs into clickable links. Agav itself formats Markdown links as `label (URL)`, as documented in [Troubleshooting](/reference/troubleshooting), so the URL text is what to open if the host does not make it a link.
