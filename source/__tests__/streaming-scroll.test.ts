@@ -1,10 +1,10 @@
 import {EventEmitter} from "node:events";
-import {createElement as h} from "react";
-import {describe, it, expect} from "vitest";
+import {createElement as h, useCallback, useRef, useState} from "react";
+import {describe, it, expect, vi} from "vitest";
 import render from "../ink/render.js";
 import Box from "../ink/components/Box.js";
 import Text from "../ink/components/Text.js";
-import ScrollBox from "../ink/components/ScrollBox.js";
+import ScrollBox, {type ScrollBoxControls} from "../ink/components/ScrollBox.js";
 
 // A streamed response is rendered in full inside the app's single scrolling
 // document, so that document grows a line at a time while the user is looking
@@ -152,6 +152,136 @@ describe("document while streaming", () => {
 		instance.rerender(pane(30));
 		await settle(instance);
 		expect(visibleRows(stdout.chunks)).toEqual(parked);
+
+		instance.unmount();
+	});
+});
+
+const clickAt = (col: number, row: number) => [
+	`\x1b[<0;${col};${row}M`,
+	`\x1b[<0;${col};${row}m`,
+];
+
+describe("new output marker", () => {
+	it("shows when content grows while scrolled up and clears on scroll to bottom or click", async () => {
+		const stdout = makeStdout();
+		const stdin = makeStdin();
+		const controlsRef = {current: null as ScrollBoxControls | null};
+
+		const Harness = ({lines}: {lines: number}) => {
+			const [hasNewOutput, setHasNewOutput] = useState(false);
+			const controls = useRef<ScrollBoxControls | null>(null);
+			controlsRef.current = controls.current;
+			const onNewContent = useCallback(() => setHasNewOutput(true), []);
+			const onBottom = useCallback(() => setHasNewOutput(false), []);
+
+			return h(
+				Box,
+				{flexDirection: "column"},
+				h(ScrollBox, {
+					height: VIEWPORT,
+					stickToBottom: false,
+					controls,
+					onNewContentWhileScrolledUp: onNewContent,
+					onScrollToBottom: onBottom,
+					marker: hasNewOutput
+						? h(
+								Box,
+								{
+									flexGrow: 1,
+									justifyContent: "center",
+									onMouseDown: event => {
+										if (event.button === 0) event.stopPropagation?.();
+									},
+									onClick: () => {
+										controls.current?.scrollToBottom();
+									},
+								},
+								h(Text, null, "↓ New output"),
+						  )
+						: undefined,
+					children: Array.from({length: lines}, (_, i) =>
+						h(Text, {key: i}, `line ${i}`),
+					),
+				}),
+			);
+		};
+
+		const instance = render(h(Harness, {lines: 20}), {
+			stdout,
+			stdin,
+			patchConsole: false,
+			exitOnCtrlC: false,
+		});
+		await settle(instance);
+
+		// Growing while at the bottom must not trigger the marker.
+		instance.rerender(h(Harness, {lines: 22}));
+		await settle(instance);
+		expect(visibleRows(stdout.chunks).join("\n")).not.toContain("↓ New output");
+
+		// Scroll up and grow content: marker must appear at the bottom row.
+		stdin.emit("data", Buffer.from(wheelUp(2)));
+		await settle(instance);
+		instance.rerender(h(Harness, {lines: 26}));
+		await settle(instance);
+		const rowsWithMarker = visibleRows(stdout.chunks);
+		expect(rowsWithMarker).toHaveLength(VIEWPORT);
+		expect(rowsWithMarker.at(-1)).toContain("↓ New output");
+
+		// Clicking the marker row scrolls back to the newest line and clears it.
+		for (const packet of clickAt(10, VIEWPORT)) {
+			stdin.emit("data", Buffer.from(packet));
+		}
+		await settle(instance);
+		const rowsAfterClick = visibleRows(stdout.chunks);
+		expect(rowsAfterClick.at(-1)).toBe("line 25");
+		expect(rowsAfterClick.join("\n")).not.toContain("↓ New output");
+
+		instance.unmount();
+	});
+
+	it("clears when content shrinks to fit without needing a scroll event", async () => {
+		const stdout = makeStdout();
+		const stdin = makeStdin();
+		const onNewContent = vi.fn();
+		const onBottom = vi.fn();
+
+		const makeTree = (lines: number) =>
+			h(
+				Box,
+				{flexDirection: "column"},
+				h(ScrollBox, {
+					height: VIEWPORT,
+					stickToBottom: false,
+					onNewContentWhileScrolledUp: onNewContent,
+					onScrollToBottom: onBottom,
+					children: Array.from({length: lines}, (_, i) =>
+						h(Text, {key: i}, `line ${i}`),
+					),
+				}),
+			);
+
+		const instance = render(makeTree(20), {
+			stdout,
+			stdin,
+			patchConsole: false,
+			exitOnCtrlC: false,
+		});
+		await settle(instance);
+
+		stdin.emit("data", Buffer.from(wheelUp(2)));
+		await settle(instance);
+
+		instance.rerender(makeTree(25));
+		await settle(instance);
+		expect(onNewContent).toHaveBeenCalledTimes(1);
+		expect(onBottom).not.toHaveBeenCalled();
+
+		// Shrinking below viewport height puts the bottom back in view.
+		instance.rerender(makeTree(4));
+		await settle(instance);
+		expect(onBottom).toHaveBeenCalledTimes(1);
 
 		instance.unmount();
 	});

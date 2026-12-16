@@ -61,6 +61,7 @@ describe("OpenRouterProvider client configuration", () => {
     expect(provider.name).toBe("openrouter");
     expect(capturedClientOptions).toEqual({
       apiKey: "test-openrouter-key",
+      maxRetries: 0,
       baseURL: "https://openrouter.ai/api/v1",
       defaultHeaders: {
         "HTTP-Referer": "https://github.com/prapaa-ai/agav",

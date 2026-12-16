@@ -3,7 +3,7 @@ import type { ConversationState } from "../agent/conversation.js"
 import type { LLMProvider } from "../providers/types.js"
 import type { ToolRegistry } from "../tools/registry.js"
 import type { SessionRecord } from "../config/history.js"
-import type { InvocationReason } from "../providers/types.js"
+import type { ContentBlock, InvocationReason } from "../providers/types.js"
 import type { DisplayMessage } from "../components/message-list.js"
 
 /** Token accounting tracked for command-level debug output. */
@@ -89,7 +89,11 @@ export interface CommandContext {
   /** Restart a configured MCP server from the configuration Agav started with and return its tool count. */
   reconnectMCPServer?: (name: string) => Promise<number>
   getDebugState: () => DebugState
-  submit: (text: string) => void
+  /**
+   * Submit a prompt to the agent through the same path as scheduled runs.
+   * Resolves true when the invocation was accepted, false when it was rejected.
+   */
+  submit: (text: string, extraBlocks?: ContentBlock[], displayText?: string, followUpMessages?: DisplayMessage[], invocationReason?: InvocationReason) => Promise<boolean>
   handleSubmit: (text: string, invocationReason?: InvocationReason) => void
   toolRegistry: ToolRegistry
   addTokenUsage: (usage: TokenUsage) => void
