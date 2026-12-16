@@ -387,8 +387,8 @@ function protectedRanges(text: string): Array<[number, number]> {
   return merged;
 }
 
-/** Whether `text` contains a math opener outside code and link destinations. */
-export function hasUnprotectedMathDelimiter(text: string): boolean {
+/** Whether `text` contains a display-math opener outside code and link destinations. */
+export function hasUnprotectedDisplayMathDelimiter(text: string): boolean {
   const ranges = protectedRanges(text);
   let rangeIndex = 0;
   for (let i = 0; i < text.length; i++) {
@@ -398,7 +398,9 @@ export function hasUnprotectedMathDelimiter(text: string): boolean {
       i = range[1] - 1;
       continue;
     }
-    if (!isEscaped(text, i) && (text[i] === "$" || text.startsWith("\\(", i) || text.startsWith("\\[", i))) {
+    // Inline $…$ and \(…\) never span a newline, so they cannot pair across a
+    // settled block boundary. Only display delimiters require a whole render.
+    if (!isEscaped(text, i) && (text.startsWith("$$", i) || text.startsWith("\\[", i))) {
       return true;
     }
   }

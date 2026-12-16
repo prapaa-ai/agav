@@ -49,6 +49,7 @@ const DOCUMENTS: Record<string, string> = {
   "a fence inside a list": "- item\n\n  ```js\n  const a = 1;\n\n  const b = 2;\n  ```\n\n- next\n\nAfter\n\n- open\n  ```\n  never closed\n\nParagraph.\n",
   "reference links": "See [the docs][docs] and [other].\n\nMore text.\n\n[docs]: https://example.com/docs\n\nAnd [docs] again.\n\n> [other]: https://example.com/other\n\nEnd.\n",
   "math": "Inline $x^2$ and a price of $5.\n\n$$\n\\alpha + \\beta\n\n$$\n\nUse `$HOME` here.\n\n\\[ a \\le b \\]\n\nEnd.\n",
+  "inline math and prose dollars": "Inline $x^2$ and \\(a + b\\) stay inline.\n\nSet $HOME first; the plan costs $5.\n\nA dangling $ stays literal.\n\nNext block.\n",
   "entities and code dollars": "Prose uses &mdash; here, while `&copy;` and `$HOME` stay literal.\n\n```sh\necho $HOME\necho ${USER}\n```\n\nEnd.\n",
   "windows line endings": "One.\r\n\r\n- a\r\n- b\r\n\r\nTwo.\r\n",
   "escapes and stray markers": "A \\*literal\\* star and a stray ` backtick.\n\nSecond `one closes` here * and here *.\n\n2\n\n2. not the same list\n\n-\n\n- x\n",
@@ -90,7 +91,7 @@ describe("streaming Markdown rendering", () => {
 
   it("matches the one-shot render of all documents streamed as one reply", () => {
     const text = PREAMBLE + Object.entries(DOCUMENTS)
-      .filter(([name]) => !["reference links", "math", "windows line endings"].includes(name))
+      .filter(([name]) => !["reference links", "math", "inline math and prose dollars", "windows line endings"].includes(name))
       .map(([, body]) => body).join("\n");
     const render = createStreamingMarkdown();
     let last = "";
@@ -121,7 +122,7 @@ describe("streaming Markdown rendering", () => {
   it("does work that stays flat as the reply grows", () => {
     const section = (n: number) =>
       `## Step ${n}\n\n${paragraph(n)}\n\n- first point of ${n}\n- second point\n\n\`\`\`ts\nconst value${n} = ${n};\n\nconsole.log(value${n});\n\`\`\`\n\n`;
-    const text = "Set `$HOME` first; fenced shell examples use dollar signs too.\n\n```sh\necho $HOME\n```\n\n" +
+    const text = "Set $HOME first; the plan costs $5. Inline code uses `$PATH`.\n\n```sh\necho $HOME\n```\n\n" +
       Array.from({ length: 40 }, (_, i) => section(i)).join("");
     expect(text.length).toBeGreaterThan(12_500);
     const steps = prefixes(text, () => 20);

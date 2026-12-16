@@ -4,7 +4,7 @@ import { Marked, type Token } from "marked";
 import { markedTerminal } from "marked-terminal";
 import chalk from "chalk";
 import stringWidth from "string-width";
-import { hasUnprotectedMathDelimiter, renderMathInMarkdown } from "./markdown-math.js";
+import { hasUnprotectedDisplayMathDelimiter, renderMathInMarkdown } from "./markdown-math.js";
 
 /** Usable width for rendered markdown, read fresh so terminal resizes are honoured. */
 function currentWidth(): number {
@@ -598,7 +598,7 @@ interface RenderedPart {
 
 /** As a `part` the output keeps its trailing newlines; `null` when the text must be rendered whole. */
 function renderText(text: string, part: boolean): RenderedPart | null {
-  if (part && (PRIVATE_USE_RE.test(text) || hasUnprotectedMathDelimiter(text))) return null;
+  if (part && (PRIVATE_USE_RE.test(text) || hasUnprotectedDisplayMathDelimiter(text))) return null;
   // Hide ASCII punctuation in converted math and inline code until *all* Markdown passes
   // finish, including the legacy emphasis cleanup below. Each placeholder
   // has the same terminal width as its character, so table sizing stays exact.
