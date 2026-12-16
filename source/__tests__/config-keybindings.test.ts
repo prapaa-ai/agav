@@ -247,6 +247,15 @@ describe("keybindings", () => {
       }
     }
   });
+
+  it("resolves default scrollTop and scrollBottom shortcuts", async () => {
+    const mod = await import("../config/keybindings.js");
+    const bindings = await mod.loadKeybindings();
+    const resolver = new mod.KeybindingResolver(bindings, mod.GLOBAL_ACTIONS);
+
+    expect(resolver.feed("", { ...NO_KEY, upArrow: true, meta: true, shift: true })).toMatchObject({ action: "scrollTop" });
+    expect(resolver.feed("", { ...NO_KEY, downArrow: true, meta: true, shift: true })).toMatchObject({ action: "scrollBottom" });
+  });
 });
 
 /** A key event with nothing pressed, so each test only states the bits it cares about. */

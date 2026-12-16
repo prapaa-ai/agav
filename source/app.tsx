@@ -3,7 +3,7 @@ import type { SessionExitSummary } from "./utils/turn-summary.js";
 import { Box, Text, ScrollBox, Spinner, useInput, useApp, useStdout, useStdin, measureElement } from "./ink/index.js";
 import type { DOMElement, MouseEventData, ScrollBoxControls, WheelEventData } from "./ink/index.js";
 import MessageList from "./components/message-list.js";
-import type { DisplayMessage } from "./components/message-list.js";
+import type { DisplayMessage, TranscriptHighlight } from "./components/message-list.js";
 import StreamingResponse from "./components/streaming-response.js";
 import InputPrompt from "./components/input-prompt.js";
 import VoiceModelSetup from "./components/voice-model-setup.js";
@@ -15,7 +15,7 @@ import { renderMarkdown } from "./components/markdown-text.js";
 import ToolCallDisplay from "./components/tool-call-display.js";
 import ToolConfirm from "./components/tool-confirm.js";
 import ConfirmControl, { useConfirmSurface } from "./components/confirm-control.js";
-import { pointerSelect } from "./components/hover-text.js";
+import { pointerSelect, useHover, usePointerMotion } from "./components/hover-text.js";
 import WorkflowConsent from "./components/workflow-consent.js";
 import ContextWindowPrompt from "./components/context-window-prompt.js";
 import { DEFAULT_UNKNOWN_CONTEXT_WINDOW } from "./agent/loop.js";
@@ -46,7 +46,7 @@ import { EffortPicker } from "./components/effort-picker.js";
 import { CustomizeTUI } from "./components/customize-tui.js";
 import { LoginTUI } from "./components/login-tui.js";
 import { openExternal } from "./utils/open-external.js";
-import { formatPermissionSegment, type StatusBarSegments } from "./components/status-bar.js";
+import { formatContextSegment, formatPermissionSegment, type StatusBarSegments } from "./components/status-bar.js";
 import { formatOutputSpeed } from "./utils/output-speed.js";
 
 import { normalizeStatusBarLayout, isDefaultStatusBarLayout, type StatusBarLayout } from "./config/status-bar-layout.js";
@@ -64,7 +64,8 @@ import { getRandomHint } from "./utils/hints.js";
 import { getClipboardImage, type ClipboardImage } from "./utils/clipboard-image.js";
 import { getClipboardText } from "./utils/clipboard-text.js";
 import { useClipboardImageDetector } from "./hooks/use-paste-handler.js";
-import { formatKeys, keyHint, HINT_SEPARATOR } from "./utils/key-labels.js";
+import { formatKeys, joinHints, keyHint, HINT_SEPARATOR } from "./utils/key-labels.js";
+import { getTheme } from "./config/theme.js";
 import { KeybindingResolver, GLOBAL_ACTIONS, formatKeybinding, formatKeybindings, formatKeyStroke, formatUsableKeybinding, normalizeKeyEvent, type Keybindings } from "./config/keybindings.js";
 import { getLoopStatus, stopActiveLoop } from "./commands/loop.js";
 import { getWatchStatusLine } from "./commands/watch.js";
@@ -224,6 +225,15 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     setAttachments(updated);
   }, []);
   const [preview, setPreview] = useState<PreviewContent | null>(null);
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
+  const [findMatchIndex, setFindMatchIndex] = useState(0);
+  const [findMatchCount, setFindMatchCount] = useState(0);
+  const findMatchCountRef = useRef(0);
+  findMatchCountRef.current = findMatchCount;
+  const savedScrollOffsetRef = useRef(0);
+  const pendingRestoreOffsetRef = useRef<number | null>(null);
+  const activeMatchRowRef = useRef<number | null>(null);
   const [focusedSubagentId, setFocusedSubagentId] = useState<string | null>(null);
   const [selectedSubagentIdx, setSelectedSubagentIdx] = useState(0);
   // Everything above the input prompt is one scrolling document, driven from
@@ -362,6 +372,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     mcpAuthWarning,
     mcpStartupWarnings,
     pendingConfirmation,
+    confirmationPosition,
     pendingContextWindowRequest,
     resolveContextWindowRequest,
     requestConfirmation,
@@ -413,6 +424,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     turnStartTime,
     lastTurnDurationMs,
     outputTokensPerSecond,
+    contextPercent,
     isGenerationPaused,
     togglePause,
     interveneWhilePaused,
@@ -450,6 +462,15 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
   ], [feedback, error, mcpAuthWarning, mcpStartupWarnings, startupWarning]);
   const [copyNotice, setCopyNotice] = useState<ClipboardNotice | null>(null);
   const [queuedCommandNotice, setQueuedCommandNotice] = useState<string | null>(null);
+  const [hasNewOutput, setHasNewOutput] = useState(false);
+  const markerPressedRef = useRef(false);
+  usePointerMotion(hasNewOutput);
+  const { hovered: markerHovered, ...markerHoverHandlers } = useHover(hasNewOutput);
+  const handleNewContentWhileScrolledUp = useCallback(() => setHasNewOutput(true), []);
+  const handleScrollToBottom = useCallback(() => {
+    markerPressedRef.current = false;
+    setHasNewOutput(false);
+  }, []);
   const queuedCommandNoticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const showQueuedCommandNotice = useCallback((text: string) => {
     setQueuedCommandNotice(text);
@@ -917,7 +938,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
 
   // Disable paste capture while any picker (wizard, model selector, etc.) is active
   // so paste events don't silently land in the hidden InputPrompt buffer
-  useClipboardImageDetector(handleClipboardImage, !voice.phase && !pickerActive && !queueActive && !pendingConfirmation && !pendingContextWindowRequest, handleLargePaste, handleShortPaste, handleImagePaths);
+  useClipboardImageDetector(handleClipboardImage, !voice.phase && !pickerActive && !queueActive && !pendingConfirmation && !pendingContextWindowRequest && !findOpen, handleLargePaste, handleShortPaste, handleImagePaths);
 
   /** Run a side query independently so it never delays the active agent turn. */
   const runPsQuery = useCallback(async (query: { text: string; blocks: ContentBlock[] }) => {
@@ -1236,6 +1257,57 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
       }
     }
     const match = keyResolverRef.current.feed(char, key);
+    if (match.action === "findInTranscript" && !pendingConfirmation && !agentsTUIActive && !skillsTUIActive && !jobsTUIActive && !resourceAdapter) {
+      if (!findOpen) {
+        savedScrollOffsetRef.current = docControls.current?.getOffset() ?? 0;
+        pendingRestoreOffsetRef.current = null;
+        setFindOpen(true);
+        setFindQuery("");
+        setFindMatchIndex(0);
+        setFindMatchCount(0);
+      }
+      return;
+    }
+    if (findOpen && !pendingConfirmation && !(rawKey.ctrl && rawChar === "c")) {
+      if (key.eventType === "release") return;
+      if (key.escape) {
+        const saved = savedScrollOffsetRef.current;
+        pendingRestoreOffsetRef.current = saved;
+        setFindOpen(false);
+        setFindQuery("");
+        setFindMatchIndex(0);
+        setFindMatchCount(0);
+        activeMatchRowRef.current = null;
+        docControls.current?.setOffset(saved);
+        return;
+      }
+      if ((key.return && key.shift) || key.upArrow) {
+        const count = findMatchCountRef.current;
+        if (count > 0) setFindMatchIndex(i => (i - 1 + count) % count);
+        return;
+      }
+      if ((key.return && !key.shift && !key.ctrl && !key.meta && !key.super && !key.hyper) || key.downArrow) {
+        const count = findMatchCountRef.current;
+        if (count > 0) setFindMatchIndex(i => (i + 1) % count);
+        return;
+      }
+      if (key.backspace || key.delete) {
+        setFindQuery(q => q.slice(0, -1));
+        setFindMatchIndex(0);
+        return;
+      }
+      if (key.ctrl && char === "u") {
+        setFindQuery("");
+        setFindMatchIndex(0);
+        return;
+      }
+      if (!key.ctrl && !key.meta && !key.super && !key.hyper && char && !/[\x00-\x1f\x7f]/.test(char)) {
+        setFindQuery(q => q + char);
+        setFindMatchIndex(0);
+        return;
+      }
+      return;
+    }
     if (shellAbortRef.current && (match.action === "interrupt" || match.action === "cancel" || match.actions.includes("exit"))) {
       shellAbortRef.current.abort();
       return;
@@ -2055,12 +2127,34 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
   useEffect(() => {
     const measured = measureElement(footerRef.current).height;
     // Zero means we're being measured before the first layout.
-    if (measured > 0 && measured !== footerHeight) setFooterHeight(measured);
+    if (measured > 0 && measured !== footerHeight) {
+      setFooterHeight(measured);
+    } else if (!findOpen && pendingRestoreOffsetRef.current !== null) {
+      docControls.current?.setOffset(pendingRestoreOffsetRef.current);
+      pendingRestoreOffsetRef.current = null;
+    }
     const measuredStatus = measureElement(statusRef.current).height;
     if (measuredStatus > 0 && measuredStatus !== statusHeight) setStatusHeight(measuredStatus);
   });
 
   const documentHeight = Math.max(3, termRows - 1 - footerHeight);
+  const clampedFindIndex = findMatchCount > 0 ? Math.min(findMatchIndex, findMatchCount - 1) : 0;
+  const highlight = useMemo<TranscriptHighlight | undefined>(
+    () => (findOpen && findQuery ? { query: findQuery, occurrence: clampedFindIndex } : undefined),
+    [findOpen, findQuery, clampedFindIndex],
+  );
+  const handleMatchLayout = useCallback(({ count, activeRow }: { count: number; activeRow: number | null }) => {
+    setFindMatchCount(count);
+    activeMatchRowRef.current = activeRow;
+    if (activeRow !== null) {
+      docControls.current?.scrollToRow(activeRow);
+    }
+  }, []);
+  useEffect(() => {
+    if (findOpen && activeMatchRowRef.current !== null) {
+      docControls.current?.scrollToRow(activeMatchRowRef.current);
+    }
+  }, [findOpen, documentHeight]);
 
   // Scroll the document wherever the pointer happens to be. ScrollBox has its
   // own onWheel, but it only ever sees events that hit-test into it — with the
@@ -2148,8 +2242,56 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
         scrolls up the offset moves with the incoming lines so their place stays
         put instead of drifting.
       */}
-      <ScrollBox height={documentHeight} stickToBottom={false} controls={docControls}>
-        <MessageList messages={allMessages} toolDetailKey={formatKeybinding(keybindings, "toggleToolDetail")} columns={termCols} onOpenRef={handleOpenRef} onCopyCode={handleCopyCode} renderPlan={renderPlan} onOpenToolDetail={handleOpenToolDetail} />
+      <ScrollBox
+        height={documentHeight}
+        stickToBottom={false}
+        controls={docControls}
+        onNewContentWhileScrolledUp={handleNewContentWhileScrolledUp}
+        onScrollToBottom={handleScrollToBottom}
+        marker={
+          hasNewOutput ? (() => {
+            const theme = getTheme();
+            const bg = theme.userBg ?? "#2d2d2d";
+            const label = joinHints(["↓ New output", formatKeybinding(keybindings, "scrollBottom")]);
+            return (
+              <Box
+                flexGrow={1}
+                justifyContent="center"
+                backgroundColor={bg}
+                onMouseDown={(event) => {
+                  if (event.button === 0) {
+                    markerPressedRef.current = true;
+                    event.stopPropagation?.();
+                  }
+                }}
+                onMouseUp={(event) => {
+                  if (event.button === 0 && markerPressedRef.current) {
+                    markerPressedRef.current = false;
+                    event.stopPropagation?.();
+                    docControls.current?.scrollToBottom();
+                  }
+                }}
+                onClick={(event) => {
+                  event.stopPropagation?.();
+                  docControls.current?.scrollToBottom();
+                }}
+              >
+                <Text
+                  {...markerHoverHandlers}
+                  bold={markerHovered}
+                  color={markerHovered ? "whiteBright" : theme.linkColor}
+                  backgroundColor={markerHovered ? "blue" : bg}
+                  wrap="truncate"
+                  copyExclude
+                >
+                  {` ${label} `}
+                </Text>
+              </Box>
+            );
+          })() : undefined
+        }
+      >
+        <MessageList messages={allMessages} toolDetailKey={formatKeybinding(keybindings, "toggleToolDetail")} columns={termCols} onOpenRef={handleOpenRef} onCopyCode={handleCopyCode} renderPlan={renderPlan} onOpenToolDetail={handleOpenToolDetail} highlight={highlight} onMatchLayout={findOpen ? handleMatchLayout : undefined} />
 
         {systemMessages.length > 0 && (
           <Box marginBottom={1} flexDirection="column">
@@ -2328,6 +2470,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
             diffLines={pendingConfirmation.diffLines}
             mcpServerName={pendingConfirmation.mcpServerName}
             warning={pendingConfirmation.warning}
+            queuePosition={confirmationPosition}
             onConfirm={(choice) => {
               const answer = confirmTool(choice, keyStartConfirmationRef.current ?? pendingConfirmation ?? undefined);
               // A worker session applies these two limits itself, after the answer is sent.
@@ -2395,6 +2538,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
               effort: `effort: ${config.effort}`,
               messages: `${messages.filter((m) => m.role === "user").length} msgs`,
               usage: tokenUsage.inputTokens + tokenUsage.outputTokens > 0 ? "… tokens" : "0 tokens",
+              context: formatContextSegment(contextPercent),
               duration: lastTurnDurationMs != null ? "⏱ …" : "",
               speed: formatOutputSpeed(outputTokensPerSecond),
               permission: formatPermissionSegment(effectivePermissionMode),
@@ -2466,6 +2610,23 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
           {voiceFeedback === "error" && <Text dimColor>{voiceError}</Text>}
           {voiceFeedback === "error" && <Text dimColor>Check microphone access and local setup: /help voice</Text>}
         </Box>}
+        {findOpen && !workflowConsent && !pendingConfirmation && !pendingContextWindowRequest && (
+          <Box marginTop={1} justifyContent="space-between" paddingX={1}>
+            <Text>
+              <Text bold color="cyan">Find: </Text>
+              <Text>{findQuery}</Text>
+              <Text inverse> </Text>
+            </Text>
+            <Text dimColor>
+              {findQuery
+                ? findMatchCount > 0
+                  ? `${clampedFindIndex + 1} of ${findMatchCount}`
+                  : "No matches"
+                : "Type to search"}
+              {" · Enter/↓ next · Shift+Enter/↑ prev · Esc close"}
+            </Text>
+          </Box>
+        )}
         {!workflowConsent && !pendingConfirmation && !pendingContextWindowRequest && (
           <Box marginTop={1}><InputPrompt
             value={input}
@@ -2515,7 +2676,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
             onRegisterExpand={(fn) => { expandTileRef.current = fn; }}
             onOpenAttachment={handleOpenAttachment}
             onNotice={(text) => reportNotice(text, "warning")}
-            disabled={pickerActive || queueActive}
+            disabled={pickerActive || queueActive || findOpen}
             readOnly={voice.phase === "preparing" || voice.phase === "model-consent" || voice.phase === "downloading" || voice.phase === "cancelling"}
             ownsVoiceControls={voice.isActive}
             suppressHistory={isLoading}
@@ -2572,6 +2733,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
             workflowStatus={workflowBadge}
             sandboxBackend={`sandbox: ${getSandboxName()}`}
             permissionMode={effectivePermissionMode}
+            contextPercent={contextPercent}
             workspace={workspaceLabel}
             branchName={sessionName ?? sessionId?.slice(0, 8)}
             turnStartTime={turnStartTime}

@@ -8,6 +8,8 @@ import {
   setTaskEnabled,
   updateScheduledTask,
   scheduledTaskName,
+  getScheduledTask,
+  markTaskRun,
 } from "../config/scheduler.js"
 
 /**
@@ -20,9 +22,9 @@ import {
 export const scheduleCommand: SlashCommand = {
   name: "schedule",
   description: "Manage persistent scheduled tasks",
-  argumentHint: "[list|add|remove|enable|disable|update]",
-  argumentChoices: ["list", "add", "remove", "enable", "disable", "update"],
-  usage: `Usage: /schedule [action]\n\n  /schedule                           Open manager (list in headless mode)\n  /schedule list                      Show all scheduled tasks\n  /schedule add "0 9 * * *" prompt    Add a cron-scheduled task\n  /schedule remove <id>               Remove a task by ID\n  /schedule enable <id>               Enable a disabled task\n  /schedule disable <id>              Disable a task\n  /schedule update <id> [--cron "<cron>"] [--prompt <text>]  Update a task\n\nCron format: minute hour day-of-month month day-of-week\nTasks persist across sessions in ${agavHomePath("scheduled-tasks.json")}.`,
+  argumentHint: "[list|add|remove|enable|disable|update|run]",
+  argumentChoices: ["list", "add", "remove", "enable", "disable", "update", "run"],
+  usage: `Usage: /schedule [action]\n\n  /schedule                           Open manager (list in headless mode)\n  /schedule list                      Show all scheduled tasks\n  /schedule add "0 9 * * *" prompt    Add a cron-scheduled task\n  /schedule remove <id>               Remove a task by ID\n  /schedule enable <id>               Enable a disabled task\n  /schedule disable <id>              Disable a task\n  /schedule update <id> [--cron "<cron>"] [--prompt <text>]  Update a task\n  /schedule run <id>                  Run a task once now (schedule unchanged)\n\nCron format: minute hour day-of-month month day-of-week\nTasks persist across sessions in ${agavHomePath("scheduled-tasks.json")}.`,
   /**
    * Handle schedule management actions.
    *
@@ -167,10 +169,42 @@ export const scheduleCommand: SlashCommand = {
       }
     }
 
+    /**
+     * Run a task once immediately through the scheduler's submit path. The cron
+     * expression and enabled flag are left untouched; last-run metadata is written
+     * only after the invocation is accepted.
+     */
+    if (action === "run") {
+      const id = parts[1]
+      if (!id || parts.length > 2) return { type: "message", text: "Usage: /schedule run <id>" }
+      if (!context.submit) return { type: "message", text: "Running a scheduled task is not available here." }
+      try {
+        const task = await getScheduledTask(id)
+        if (!task) return { type: "message", text: `Task ${id} not found.` }
+        const accepted = await context.submit(task.prompt, undefined, undefined, undefined, {
+          source: "schedule",
+          detail: `${task.name} · manual run`,
+        })
+        if (accepted !== true) {
+          return { type: "message", text: `Task ${task.id} was not started: the agent is busy or rejected the prompt.` }
+        }
+        // The prompt is already running; a failure to record the run must not read as a failed run.
+        try {
+          await markTaskRun(task.id)
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error)
+          return { type: "message", text: `Started task ${task.id} once: ${task.prompt}\n(Could not record the run: ${reason})` }
+        }
+        return { type: "message", text: `Started task ${task.id} once: ${task.prompt}` }
+      } catch (error) {
+        return { type: "message", text: error instanceof Error ? error.message : String(error) }
+      }
+    }
+
     /** Fallback help for unsupported schedule actions. */
     return {
       type: "message",
-      text: "Unknown action. Usage: /schedule list | add | remove | enable | disable | update",
+      text: "Unknown action. Usage: /schedule list | add | remove | enable | disable | update | run",
     }
   },
 }
