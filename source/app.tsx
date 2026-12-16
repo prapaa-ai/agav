@@ -15,7 +15,7 @@ import { renderMarkdown } from "./components/markdown-text.js";
 import ToolCallDisplay from "./components/tool-call-display.js";
 import ToolConfirm from "./components/tool-confirm.js";
 import ConfirmControl, { useConfirmSurface } from "./components/confirm-control.js";
-import { pointerSelect } from "./components/hover-text.js";
+import { pointerSelect, useHover, usePointerMotion } from "./components/hover-text.js";
 import WorkflowConsent from "./components/workflow-consent.js";
 import ContextWindowPrompt from "./components/context-window-prompt.js";
 import { DEFAULT_UNKNOWN_CONTEXT_WINDOW } from "./agent/loop.js";
@@ -463,8 +463,14 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
   const [copyNotice, setCopyNotice] = useState<ClipboardNotice | null>(null);
   const [queuedCommandNotice, setQueuedCommandNotice] = useState<string | null>(null);
   const [hasNewOutput, setHasNewOutput] = useState(false);
+  const markerPressedRef = useRef(false);
+  usePointerMotion(hasNewOutput);
+  const { hovered: markerHovered, ...markerHoverHandlers } = useHover(hasNewOutput);
   const handleNewContentWhileScrolledUp = useCallback(() => setHasNewOutput(true), []);
-  const handleScrollToBottom = useCallback(() => setHasNewOutput(false), []);
+  const handleScrollToBottom = useCallback(() => {
+    markerPressedRef.current = false;
+    setHasNewOutput(false);
+  }, []);
   const queuedCommandNoticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const showQueuedCommandNotice = useCallback((text: string) => {
     setQueuedCommandNotice(text);
@@ -2245,20 +2251,39 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
           hasNewOutput ? (() => {
             const theme = getTheme();
             const bg = theme.userBg ?? "#2d2d2d";
+            const label = joinHints(["↓ New output", formatKeybinding(keybindings, "scrollBottom")]);
             return (
               <Box
                 flexGrow={1}
                 justifyContent="center"
                 backgroundColor={bg}
                 onMouseDown={(event) => {
-                  if (event.button === 0) event.stopPropagation?.();
+                  if (event.button === 0) {
+                    markerPressedRef.current = true;
+                    event.stopPropagation?.();
+                  }
                 }}
-                onClick={() => {
+                onMouseUp={(event) => {
+                  if (event.button === 0 && markerPressedRef.current) {
+                    markerPressedRef.current = false;
+                    event.stopPropagation?.();
+                    docControls.current?.scrollToBottom();
+                  }
+                }}
+                onClick={(event) => {
+                  event.stopPropagation?.();
                   docControls.current?.scrollToBottom();
                 }}
               >
-                <Text color={theme.linkColor} backgroundColor={bg} wrap="truncate" copyExclude>
-                  {joinHints(["↓ New output", formatKeybinding(keybindings, "scrollBottom")])}
+                <Text
+                  {...markerHoverHandlers}
+                  bold={markerHovered}
+                  color={markerHovered ? "whiteBright" : theme.linkColor}
+                  backgroundColor={markerHovered ? "blue" : bg}
+                  wrap="truncate"
+                  copyExclude
+                >
+                  {` ${label} `}
                 </Text>
               </Box>
             );
