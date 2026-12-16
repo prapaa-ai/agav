@@ -40,6 +40,7 @@ export async function pickSession(
   const allItems = sessions.slice();
   let items: SessionRecord[] = allItems.slice();
   let selected = 0;
+  let pendingDeleteId: string | null = null;
 
   // ── Filter / sort state ──────────────────────────────────────────────────
   // Free-text name filter (req 1): a case-insensitive substring match over the
@@ -151,6 +152,7 @@ export async function pickSession(
     const next = priorId ? items.findIndex((s) => s.id === priorId) : -1;
     selected = next !== -1 ? next : Math.max(0, Math.min(selected, items.length - 1));
     if (selected >= items.length) selected = Math.max(0, items.length - 1);
+    if (pendingDeleteId !== null && items[selected]?.id !== pendingDeleteId) pendingDeleteId = null;
   }
   recomputeView();
 
@@ -409,19 +411,57 @@ export async function pickSession(
       `\x1b[2m  [\x1b[0m\x1b[33mTab\x1b[0m\x1b[2m] Project: \x1b[0m\x1b[36m${projectChip}\x1b[0m`,
     );
 
+    // Normalize quotes/dashes/ellipsis to ASCII, drop control characters, line/
+    // paragraph separators and bidi embedding/isolate controls (which could
+    // visually reorder or spoof a row), keep every other character (any script,
+    // emoji), then fit by terminal cell width so wide glyphs keep columns aligned.
+    function sanitizeTitle(raw: string, maxCells: number, pad = true): string {
+      let text = "";
+      for (const ch of raw) {
+        const code = ch.codePointAt(0)!;
+        if (
+          code < 0x20 ||
+          (code >= 0x7F && code <= 0x9F) ||
+          code === 0x2028 || code === 0x2029 ||
+          (code >= 0x202A && code <= 0x202E) ||
+          (code >= 0x2066 && code <= 0x2069)
+        ) {
+          continue;
+        } else if (code === 0x2018 || code === 0x2019) {
+          text += "'";
+        } else if (code === 0x201C || code === 0x201D) {
+          text += '"';
+        } else if (code === 0x2014) {
+          text += "-";
+        } else if (code === 0x2026) {
+          text += "...";
+        } else {
+          text += ch;
+        }
+      }
+      return fitCells(text, maxCells, pad);
+    }
+
     // Header line 6: hint (or any pending operation error). When the search bar
     // is focused the hint is search-specific; otherwise it lists the plain list
     // shortcuts — delete/rename are bare "d"/"r", since typing only happens
     // inside the focused search bar. Facet keys (Tab/a/s) are advertised on the
     // facet bar above, so the hint stays short enough to clear 80-col clamping.
-    const runtime = items[selected]?.runtime;
+    const selectedSession = items[selected];
+    const runtime = selectedSession?.runtime;
     const active = runtime && ACTIVE_STATUSES.includes(runtime.status);
+    const isPendingDelete = pendingDeleteId !== null && selectedSession?.id === pendingDeleteId;
     const editHint = active ? "r rename" : "d del · r rename";
+    const confirmHint = isPendingDelete
+      ? `\x1b[1;31m  ⚠ Press d again to delete "${sanitizeTitle(selectedSession.title.replace(/\n/g, " "), Math.max(8, cols - 58), false)}"\x1b[0m\x1b[2m · any other key cancels\x1b[0m`
+      : "";
     lines.push(operationError
       ? `  \x1b[31m${operationError}\x1b[0m`
       : searchActive
         ? `\x1b[2m  ${joinHints(["type to filter", keyHint("backspace", "delete"), keyHint(["enter", "escape"], "done"), keyHint("ctrl+n", "new")])}\x1b[0m`
-        : `\x1b[2m  ${joinHints([formatKeyChoices(["up", "down", "scroll"]), keyHint(["enter", "click"], "resume"), keyHint("/", "search"), editHint, keyHint("n", "new"), keyHint("q", "quit")])}\x1b[0m`);
+        : isPendingDelete
+          ? confirmHint
+          : `\x1b[2m  ${joinHints([formatKeyChoices(["up", "down", "scroll"]), keyHint(["enter", "click"], "resume"), keyHint("/", "search"), editHint, keyHint("n", "new"), keyHint("q", "quit")])}\x1b[0m`);
 
     // Header line 7 (conditional): the approval CTA banner. Shown whenever ANY
     // session needs approval, regardless of the active filters, so pending
@@ -451,40 +491,10 @@ export async function pickSession(
     const prefixLen = 5; // "  ! ❯ " minus one — "  " + gutter + marker + " "
     const titleCol = Math.min(50, Math.max(16, cols - prefixLen - metaWidth - 2));
 
-    // Normalize quotes/dashes/ellipsis to ASCII, drop control characters, line/
-    // paragraph separators and bidi embedding/isolate controls (which could
-    // visually reorder or spoof a row), keep every other character (any script,
-    // emoji), then fit by terminal cell width so wide glyphs keep columns aligned.
-    function sanitizeTitle(raw: string, maxCells: number): string {
-      let text = "";
-      for (const ch of raw) {
-        const code = ch.codePointAt(0)!;
-        if (
-          code < 0x20 ||
-          (code >= 0x7F && code <= 0x9F) ||
-          code === 0x2028 || code === 0x2029 ||
-          (code >= 0x202A && code <= 0x202E) ||
-          (code >= 0x2066 && code <= 0x2069)
-        ) {
-          continue;
-        } else if (code === 0x2018 || code === 0x2019) {
-          text += "'";
-        } else if (code === 0x201C || code === 0x201D) {
-          text += '"';
-        } else if (code === 0x2014) {
-          text += "-";
-        } else if (code === 0x2026) {
-          text += "...";
-        } else {
-          text += ch;
-        }
-      }
-      return fitCells(text, maxCells, true);
-    }
-
     for (let i = scrollStart; i < scrollEnd; i++) {
       const s = items[i]!;
       const isSel = i === selected;
+      const rowPendingDelete = isSel && isPendingDelete;
       const age = relativeAge(recencyOf(s)).padStart(ageCol);
       const msgs = `${s.messages.length} msgs`.padStart(msgsCol);
       const id = s.id.slice(0, idCol);
@@ -511,13 +521,14 @@ export async function pickSession(
         // wrap the whole thing in a single reverse-video span. The status
         // gutter glyph still renders as a plain character so it stays visible
         // inside the highlight.
-        const gutterGlyph = needsApproval(s) ? "!" : isRunning(s) ? "●" : " ";
+        const gutterGlyph = rowPendingDelete ? "×" : needsApproval(s) ? "!" : isRunning(s) ? "●" : " ";
         const plainMeta = `  ${project} · ${age} · ${msgs} · ${id}`;
         const plain = `  ${gutterGlyph}❯ ${title}${plainMeta}`;
         // Pad to the clamp budget so the reverse background covers the full row.
         const budget = Math.max(1, cols - 1);
         const padded = fitCells(plain, budget, true);
-        lines.push(`\x1b[36m\x1b[7m${padded}\x1b[0m`);
+        const selColor = rowPendingDelete ? "\x1b[31m" : "\x1b[36m";
+        lines.push(`${selColor}\x1b[7m${padded}\x1b[0m`);
       } else {
         const suffix = `  \x1b[2m${project}\x1b[0m\x1b[2m · ${age} · ${msgs} · ${id}\x1b[0m`;
         lines.push(`  ${gutter}${marker} \x1b[2m${title}\x1b[0m${suffix}`);
@@ -649,6 +660,7 @@ export async function pickSession(
 
     function cleanup(drainLF = false) {
       closed = true;
+      pendingDeleteId = null;
       disposeRenameEditor?.();
       stdin.removeListener("data", onData);
       removeResizeListener();
@@ -1115,9 +1127,11 @@ export async function pickSession(
     }): boolean | "resume" {
       const pressed = pressedRow;
       pressedRow = undefined;
+      const clearedPendingDelete = pendingDeleteId !== null;
+      pendingDeleteId = null;
       if (ev.release) {
         return ev.button === 0 && pressed && ev.x === pressed.x && ev.y === pressed.y
-          && items[visibleRowIndex(ev.y)] === pressed.session ? "resume" : false;
+          && items[visibleRowIndex(ev.y)] === pressed.session ? "resume" : clearedPendingDelete;
       }
 
       // Wheel events set bit 6 (button codes 64 = up, 65 = down) and report on
@@ -1125,13 +1139,13 @@ export async function pickSession(
       // reusing the same scrolling math as the arrow keys.
       if (ev.button === 64) {
         const next = Math.max(0, selected - 1);
-        if (next === selected) return false;
+        if (next === selected) return clearedPendingDelete;
         selected = next;
         return true;
       }
       if (ev.button === 65) {
         const next = Math.min(items.length - 1, selected + 1);
-        if (next === selected) return false;
+        if (next === selected) return clearedPendingDelete;
         selected = next;
         return true;
       }
@@ -1144,7 +1158,7 @@ export async function pickSession(
           ev.y >= searchBox.top && ev.y <= searchBox.bottom &&
           ev.x >= searchBox.left && ev.x <= searchBox.right;
         if (insideSearch) {
-          if (searchActive) return false; // already focused — no repaint needed
+          if (searchActive) return clearedPendingDelete; // already focused — repaint only if pending delete cleared
           searchActive = true;
           return true;
         }
@@ -1161,15 +1175,15 @@ export async function pickSession(
         //    an item index via the header offset and the visible window.
         const index = visibleRowIndex(ev.y);
         const session = items[index];
-        if (!session) return blurred;
+        if (!session) return blurred || clearedPendingDelete;
         pressedRow = { x: ev.x, y: ev.y, session };
         const changed = index !== selected;
         selected = index;
-        return changed || blurred;
+        return changed || blurred || clearedPendingDelete;
       }
 
       // Button-free motion selects without blurring search or activating a row.
-      return ev.button === 35 && selectVisibleRow(ev.y);
+      return (ev.button === 35 && selectVisibleRow(ev.y)) || clearedPendingDelete;
     }
 
     function visibleRowIndex(y: number): number {
@@ -1256,6 +1270,9 @@ export async function pickSession(
       }
 
       // ── List mode (search bar NOT focused) ──────────────────────────────
+      const clearedPendingDelete = pendingDeleteId !== null && key !== "d" && key !== "D";
+      if (clearedPendingDelete) pendingDeleteId = null;
+
       // Esc or "q" cancels the picker. With the search bar unfocused, "q" is a
       // safe immediate-cancel alias (it can never be part of a typed query).
       if (key === "\x1b" || key === "q") {
@@ -1281,7 +1298,11 @@ export async function pickSession(
       }
 
       // Enter resumes the selected session (\r drains a trailing \n).
-      if (key === "\r" || key === "\n" || key === "\r\n") return resumeSelected(key === "\r");
+      if (key === "\r" || key === "\n" || key === "\r\n") {
+        if (resumeSelected(key === "\r")) return true;
+        if (clearedPendingDelete) render();
+        return false;
+      }
 
       // Navigation: arrows plus vim-style j/k (safe now that typing only happens
       // in the focused search bar).
@@ -1300,6 +1321,7 @@ export async function pickSession(
       // doesn't require re-entering the search bar).
       if (key === "\x7f" || key === "\b") {
         if (nameFilter.length > 0) { nameFilter = ""; recomputeView(); render(); }
+        else if (clearedPendingDelete) render();
         return false;
       }
 
@@ -1331,16 +1353,28 @@ export async function pickSession(
         return false;
       }
 
-      // "d"/"D" deletes the selected session. Safe as a bare key again: typing
-      // only edits the query while the search bar is focused, so pressing "d"
-      // here always means delete, never a filter character.
+      // "d"/"D" requires a second confirmation press on the same row before
+      // deleting. Safe as a bare key: typing only edits the query while the
+      // search bar is focused, so pressing "d" here never filters.
       if (key === "d" || key === "D") {
-        if (items.length === 0) return false;
-        const toDelete = items[selected]!;
-        if (toDelete.runtime && ["starting", "running", "needs-approval"].includes(toDelete.runtime.status)) return false;
-        if (deleting.has(toDelete.id)) return false;
+        const toDelete = items[selected];
+        if (!toDelete || isRunning(toDelete) || deleting.has(toDelete.id)) {
+          if (pendingDeleteId !== null) {
+            pendingDeleteId = null;
+            render();
+          }
+          return false;
+        }
+        if (pendingDeleteId !== toDelete.id) {
+          pendingDeleteId = toDelete.id;
+          operationError = undefined;
+          render();
+          return false;
+        }
+        pendingDeleteId = null;
         deleting.add(toDelete.id);
         operationError = undefined;
+        render();
         deleteSession(toDelete.id).then((ok) => {
           if (!ok && !closed) { operationError = "Cannot delete: session is active or no longer exists."; if (listActive) render(); }
           if (ok && !closed) {
@@ -1370,7 +1404,10 @@ export async function pickSession(
       // only reaches the query inside the focused search bar.
       if (key === "m" || key === "M" || key === "r" || key === "R") {
         const selectedSession = items[selected];
-        if (!selectedSession) return false;
+        if (!selectedSession) {
+          if (clearedPendingDelete) render();
+          return false;
+        }
         // Request the rename editor. onData actually opens it so it can hand
         // over any input left in the current chunk after this key (e.g. the
         // start of a mouse report), which the editor must consume rather than
@@ -1380,6 +1417,7 @@ export async function pickSession(
         return true;
       }
 
+      if (clearedPendingDelete) render();
       return false;
     }
 
