@@ -8,10 +8,17 @@ import { defaultModelForProvider } from "./provider-defaults.js";
 
 export type PermissionMode = "ask" | "auto-accept" | "deny-writes";
 export type EffortLevel = "minimal" | "low" | "medium" | "high" | "max";
+export type AttentionBellMode = "off" | "approvals" | "always";
 
 export const EFFORT_LEVELS: readonly EffortLevel[] = ["minimal", "low", "medium", "high", "max"];
 
 export const PERMISSION_MODES: readonly PermissionMode[] = ["ask", "auto-accept", "deny-writes"];
+
+export const ATTENTION_BELL_MODES: readonly AttentionBellMode[] = ["off", "approvals", "always"];
+
+export function isAttentionBellMode(value: unknown): value is AttentionBellMode {
+  return typeof value === "string" && ATTENTION_BELL_MODES.includes(value as AttentionBellMode);
+}
 
 export function isPermissionMode(value: unknown): value is PermissionMode {
   return typeof value === "string" && PERMISSION_MODES.includes(value as PermissionMode);
@@ -80,6 +87,8 @@ export interface AgavConfig {
   showThinking?: boolean;
   /** Set to false to stop Agav from setting the terminal window/tab title. */
   terminalTitle?: boolean;
+  /** Ring the terminal bell (\x07) to get attention: "approvals" (default), "always" (also >30s turns), or "off". */
+  attentionBell?: AttentionBellMode;
   /** Set to true to print the one-line session summary on interactive exit. Defaults to false. */
   exitSummary?: boolean;
   /** Customized footer layout (which segments show and their order). Reconciled
@@ -246,6 +255,12 @@ export const PROJECT_CONFIG_TEMPLATE = {
     description: "Whether to show the session name or project directory, and whether a turn is running or waiting for approval, in the terminal window/tab title. The previous title is restored on exit. Defaults to true.",
     type: "boolean",
     eg: true,
+  },
+  attentionBell: {
+    description: "When to write a terminal BEL (\\x07) to signal for attention: 'approvals' (default, when a tool confirmation becomes pending), 'always' (also when a turn longer than 30s finishes or fails), or 'off'. Only rings on a TTY in interactive mode.",
+    enum: ["off", "approvals", "always"],
+    type: "string",
+    eg: "approvals",
   },
   exitSummary: {
     description: "Whether to print a one-line summary of the session (duration, turns, files edited, token usage) above the resume hint when an interactive session exits. Defaults to false.",
@@ -414,6 +429,7 @@ const DEFAULT_CONFIG: AgavConfig = {
   windowsSandbox: platform() === "win32",
   backgroundAutomation: "on",
   maxConcurrentWorkflowRuns: 2,
+  attentionBell: "approvals",
 };
 
 /** Merge nested config objects while letting later sources override scalar values. */
@@ -607,6 +623,9 @@ function sanitizeConfig(merged: AgavConfig): void {
   }
   if (merged.backgroundAutomation !== "on" && merged.backgroundAutomation !== "paused") {
     merged.backgroundAutomation = DEFAULT_CONFIG.backgroundAutomation;
+  }
+  if (!isAttentionBellMode(merged.attentionBell)) {
+    merged.attentionBell = DEFAULT_CONFIG.attentionBell;
   }
 }
 
