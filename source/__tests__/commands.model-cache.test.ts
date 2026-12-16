@@ -351,6 +351,22 @@ describe("model picker refresh", () => {
     }
   });
 
+  it("keeps one provider's previous models when only that provider fails to refresh", async () => {
+    const picker = await openPicker();
+    try {
+      listings.anthropic = ["claude-a", "claude-b"];
+      listings.openrouter = "down";
+      picker.send("\x12");
+      await vi.waitFor(() => expect(picker.frame()[0]).toContain("(3 of 3)"));
+      expect(picker.list()).toEqual([
+        "  ❯ claude-a ◀", "    claude-b", "    vendor/coder [openrouter]",
+      ]);
+    } finally {
+      picker.send("\x03");
+      await picker.result;
+    }
+  });
+
   it("starts one refetch at a time and ignores a result that arrives after the picker closed", async () => {
     const picker = await openPicker();
     picker.send("\x12");

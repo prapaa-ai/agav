@@ -838,10 +838,19 @@ export const modelCommand: SlashCommand = {
     const resumeTerminal = context.suspendTerminal();
     let picked: FetchedModel | null;
     try {
+      let shown = allModels;
       picked = await pickModel(allModels, currentModel, currentProvider, undefined, undefined, recent, async () => {
         const fresh = await fetchAvailableModels(context.config, { refresh: true });
-        if (fresh.models.length > 0) warnings = fresh.warnings;
-        return { models: fresh.models, recent: await recentIn(fresh.models) };
+        // Let the picker keep its current list and show the all-provider failure notice.
+        if (fresh.models.length === 0) return { models: [], recent: [] };
+        warnings = fresh.warnings;
+        // A provider whose refresh failed keeps its previous rows; providers
+        // that answered replace their rows, preserving the provider order.
+        const refreshed = new Set(fresh.models.map((model) => model.provider));
+        const providers = [...new Set([...shown, ...fresh.models].map((model) => model.provider))];
+        shown = providers.flatMap((provider) =>
+          (refreshed.has(provider) ? fresh.models : shown).filter((model) => model.provider === provider));
+        return { models: shown, recent: await recentIn(shown) };
       });
     } finally {
       resumeTerminal();
