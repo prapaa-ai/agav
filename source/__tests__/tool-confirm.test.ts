@@ -1421,7 +1421,8 @@ describe("ToolConfirm clickable controls", () => {
     });
 
     it("answers the control under the pointer after a resize", async () => {
-      const input = { path: "test.txt", content: "data" };
+      // The path's summary line wraps at the narrow width, so the controls move down.
+      const input = { path: "source/some/longer/path/test.txt", content: "data" };
       const { instance, stdin, stdout, onConfirm } = await mount({ input }, { columns: 80, rows: 60 });
       try {
         const before = cellOf(instance, "[N]o");
@@ -1467,6 +1468,44 @@ describe("ToolConfirm reused across prompts", () => {
     } finally {
       errors.mockRestore();
       instance.unmount();
+    }
+  });
+});
+
+describe("ToolConfirm queue position", () => {
+  const headerLine = (frame: string) => frame.split("\n").find((line) => line.includes("Allow ")) ?? "";
+
+  it("shows the prompt's place in the header when more are waiting", async () => {
+    const { instance, getFrame } = await mount({ queuePosition: { position: 2, total: 4 } });
+    try {
+      expect(headerLine(getFrame())).toMatch(/Allow .*\? \(2 of 4\)/);
+    } finally {
+      instance.unmount();
+    }
+  });
+
+  it("shows no position for a single prompt and keeps the prompt's height", async () => {
+    const single = await mount({ queuePosition: { position: 1, total: 1 } });
+    const queued = await mount({ queuePosition: { position: 1, total: 3 } });
+    try {
+      expect(headerLine(single.getFrame())).not.toContain(" of ");
+      expect(queued.getFrame().split("\n")).toHaveLength(single.getFrame().split("\n").length);
+    } finally {
+      single.instance.unmount();
+      queued.instance.unmount();
+    }
+  });
+
+  it("keeps a long header to one row in a narrow terminal", async () => {
+    const toolName = "a_long_server_name_for_this_test__run_a_tool";
+    const single = await mount({ toolName, input: {} }, { columns: 40 });
+    const queued = await mount({ toolName, input: {}, queuePosition: { position: 12, total: 14 } }, { columns: 40 });
+    try {
+      expect(queued.getFrame().split("\n")).toHaveLength(single.getFrame().split("\n").length);
+      expect(headerLine(queued.getFrame())).toContain("Allow Run a tool? (12 of 14) (MCP: ");
+    } finally {
+      single.instance.unmount();
+      queued.instance.unmount();
     }
   });
 });

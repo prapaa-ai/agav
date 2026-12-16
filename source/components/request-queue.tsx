@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Box, Text, useInput } from "../ink/index.js";
 import { wrapToWidth } from "../utils/wrap-text.js";
 import { formatKeyChoices, joinHints, keyHint } from "../utils/key-labels.js";
@@ -40,6 +40,8 @@ export default function RequestQueue({ requests, onCancel, onEdit, onMove, activ
   const [selection, setSelection] = useState<Selection>(() => ({ id: requests[0]?.id, ids: requests.map(request => request.id) }));
   const index = selectedIndex(requests, selection);
   const selectedId = requests[index]?.id;
+  const activeIndexRef = useRef(index);
+  activeIndexRef.current = index;
   useEffect(() => {
     setSelection(prev => prev.id === selectedId && sameIds(prev.ids, requests)
       ? prev : { id: selectedId, ids: requests.map(request => request.id) });
@@ -50,24 +52,33 @@ export default function RequestQueue({ requests, onCancel, onEdit, onMove, activ
     if (request) setSelection({ id: request.id, ids: requests.map(r => r.id) });
   };
   useInput((input, key) => {
+    let current = activeIndexRef.current;
     if (key.escape || (key.ctrl && input === "q")) { onClose(); return; }
     const delta = input === "[" || (key.shift && key.upArrow) ? -1
       : input === "]" || (key.shift && key.downArrow) ? 1 : 0;
     if (delta && onMove) {
       // Reordering only changes queue order; the selection follows the request by ID.
-      const request = requests[index];
-      const target = index + delta;
+      const request = requests[current];
+      const target = current + delta;
       if (request && target >= 0 && target < requests.length) onMove(request.id, delta);
       return;
     }
-    if (key.upArrow) select(Math.max(0, index - 1));
-    if (key.downArrow) select(Math.min(requests.length - 1, index + 1));
+    if (key.upArrow) {
+      current = Math.max(0, current - 1);
+      activeIndexRef.current = current;
+      select(current);
+    }
+    if (key.downArrow) {
+      current = requests.length ? Math.min(requests.length - 1, current + 1) : 0;
+      activeIndexRef.current = current;
+      select(current);
+    }
     if (key.return && onEdit) {
-      const request = requests[index];
+      const request = requests[current];
       if (request) onEdit(request.id);
     }
     if (key.delete || key.backspace) {
-      const request = requests[index];
+      const request = requests[current];
       if (request) onCancel(request.id);
     }
   }, { isActive: active });

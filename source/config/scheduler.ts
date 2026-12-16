@@ -141,6 +141,14 @@ export async function setTaskEnabled(id: string, enabled: boolean): Promise<bool
   });
 }
 
+/**
+ * Look up a task by exact ID or unique ID prefix without changing it.
+ * Throws on an ambiguous prefix, matching remove/enable/disable.
+ */
+export async function getScheduledTask(id: string): Promise<ScheduledTask | undefined> {
+  return findUniqueTask(await readTasks(), id);
+}
+
 export async function markTaskRun(id: string): Promise<void> {
   await withConfigLock(async () => {
     const tasks = await readTasks();

@@ -23,6 +23,7 @@ import {
   toInteractionTools,
   type InteractionStep,
 } from "./gemini-interactions.js";
+import { providerHttpError } from "./retry.js";
 import { createHash } from "node:crypto";
 import { appendFileSync } from "node:fs";
 
@@ -180,14 +181,14 @@ export class GeminiProvider implements LLMProvider {
     }
     if (!res.ok && res.status === 400) {
       const text = await res.text().catch(() => "");
-      if (!isMissingThoughtSignatureError(text)) throw new Error(`Gemini API error ${res.status}: ${text}`);
+      if (!isMissingThoughtSignatureError(text)) throw providerHttpError("Gemini", res, text);
       const repaired = addThoughtSignatureSentinels(input);
-      if (repaired.length === input.length) throw new Error(`Gemini API error ${res.status}: ${text}`);
+      if (repaired.length === input.length) throw providerHttpError("Gemini", res, text);
       res = await send(repaired);
     }
     if (!res.ok) {
       const text = await res.text().catch(() => "");
-      throw new Error(`Gemini API error ${res.status}: ${text}`);
+      throw providerHttpError("Gemini", res, text);
     }
     if (!res.body) throw new Error("No response body");
 
@@ -265,7 +266,7 @@ export class GeminiProvider implements LLMProvider {
 
     if (!res.ok) {
       const text = await res.text().catch(() => "");
-      throw new Error(`Gemini API error ${res.status}: ${text}`);
+      throw providerHttpError("Gemini", res, text);
     }
 
     yield { type: "message_start" };
