@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { PassThrough } from "node:stream";
 
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
@@ -10,12 +12,41 @@ vi.mock("node:os", async (importOriginal) => {
 });
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
-  return { ...actual, execFile: vi.fn(actual.execFile) };
+  return { ...actual, execFile: vi.fn(actual.execFile), spawn: vi.fn(actual.spawn) };
 });
 
 import { platform } from "node:os";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { grepSearchTool } from "../tools/grep-search.js";
+
+function mockSpawnOnce(setup: (child: EventEmitter & { stdout: PassThrough; stderr: PassThrough; kill: ReturnType<typeof vi.fn> }) => void) {
+  vi.mocked(spawn).mockImplementationOnce((() => {
+    const child = new EventEmitter() as EventEmitter & {
+      stdout: PassThrough;
+      stderr: PassThrough;
+      kill: ReturnType<typeof vi.fn>;
+    };
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.kill = vi.fn(() => {
+      queueMicrotask(() => child.emit("close", null, "SIGTERM"));
+      return true;
+    });
+    queueMicrotask(() => setup(child));
+    return child as unknown as ChildProcess;
+  }) as typeof spawn);
+}
+
+function mockSpawnComplete(stdout: string, stderr = "", code: number | null = 0) {
+  mockSpawnOnce((child) => {
+    if (stdout) child.stdout.write(stdout);
+    if (stderr) child.stderr.write(stderr);
+    child.stdout.end();
+    child.stderr.end();
+    child.emit("close", code, null);
+  });
+}
 
 const excludedDirectories = ["node_modules", ".git", "build", "dist", ".next", ".venv", "__pycache__", "coverage"];
 let directory: string;
@@ -48,6 +79,7 @@ it.each([null, 0, -1, 1.5, "2", Number.MAX_SAFE_INTEGER + 1])("rejects invalid m
     isError: true,
   });
   expect(execFile).not.toHaveBeenCalled();
+  expect(spawn).not.toHaveBeenCalled();
 });
 
 describe("grep_search native output", () => {
@@ -58,15 +90,13 @@ describe("grep_search native output", () => {
   it.each(["file", "directory", "excluded root"])("separates option-like patterns from options for an explicit %s", async (kind) => {
     const target = await file(kind === "excluded root" ? "build/visible.ts" : "src/visible.ts", "--help\n");
     const searchPath = kind === "file" ? target : dirname(target);
-    vi.mocked(execFile).mockImplementationOnce(((_command: string, _args: string[], _options: unknown, callback: (error: Error | null, stdout: string, stderr: string) => void) => {
-      callback(null, "", "");
-    }) as typeof execFile);
+    mockSpawnComplete("", "", 1);
     await grepSearchTool.execute({ pattern: "--help", path: searchPath, include: "*.ts" });
-    expect(execFile).toHaveBeenCalledWith("grep", [
+    expect(spawn).toHaveBeenCalledWith("grep", [
       "-rn", "-H", "--color=never", "-E", "--include", "*.ts",
       ...excludedDirectories.map((dir) => `--exclude-dir=${dir}`),
       "-e", "--help", "--", kind === "excluded root" ? "." : searchPath,
-    ], { maxBuffer: 200_000, timeout: 15_000, cwd: kind === "excluded root" ? searchPath : undefined }, expect.any(Function));
+    ], { cwd: kind === "excluded root" ? searchPath : undefined, stdio: ["ignore", "pipe", "pipe"] });
   });
 
   it.each([
@@ -74,23 +104,19 @@ describe("grep_search native output", () => {
     ["files-only", ["-rl", "-I", "--color=never", "-E", "-i"]],
   ])("passes grep -i in %s mode when ignore_case is true", async (mode, flags) => {
     const target = await file("src/visible.ts", "Needle\n");
-    vi.mocked(execFile).mockImplementationOnce(((_command: string, _args: string[], _options: unknown, callback: (error: Error | null, stdout: string, stderr: string) => void) => {
-      callback(null, "", "");
-    }) as typeof execFile);
+    mockSpawnComplete("", "", 1);
     await grepSearchTool.execute({ pattern: "needle", path: target, ignore_case: true, files_only: mode === "files-only" });
-    expect(execFile).toHaveBeenCalledWith("grep", [
+    expect(spawn).toHaveBeenCalledWith("grep", [
       ...flags,
       ...excludedDirectories.map((dir) => `--exclude-dir=${dir}`),
       "-e", "needle", "--", target,
-    ], { maxBuffer: 200_000, timeout: 15_000, cwd: undefined }, expect.any(Function));
+    ], { cwd: undefined, stdio: ["ignore", "pipe", "pipe"] });
   });
 
   it("succeeds when native grep fills its buffer after the requested limit", async () => {
     const line = `${directory}/one.ts:1:needle`;
     const stdout = (line + "\n").repeat(Math.floor(200_000 / (line.length + 1))) + "partial";
-    vi.mocked(execFile).mockImplementationOnce(((_command: string, _args: string[], _options: unknown, callback: (error: Error, stdout: string, stderr: string) => void) => {
-      callback(Object.assign(new Error("maxBuffer exceeded"), { code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" }), stdout, "");
-    }) as typeof execFile);
+    mockSpawnComplete(stdout, "", 0);
     const result = await grepSearchTool.execute({ pattern: "needle", path: directory, max_results: 1 });
     expect(result.isError).toBe(false);
     expect(result.output.split("\n")[0]).toBe(line);
@@ -99,9 +125,10 @@ describe("grep_search native output", () => {
 
   it("labels partial native line output once a limit is explicitly chosen", async () => {
     const line = `${directory}/one.ts:1:needle`;
-    vi.mocked(execFile).mockImplementationOnce(((_command: string, _args: string[], _options: unknown, callback: (error: Error, stdout: string, stderr: string) => void) => {
-      callback(Object.assign(new Error("maxBuffer exceeded"), { code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" }), line + "\npartial path", "");
-    }) as typeof execFile);
+    const filler = "x".repeat(200_050);
+    mockSpawnOnce((child) => {
+      child.stdout.write(`${line}\n${filler}`);
+    });
     expect(await grepSearchTool.execute({ pattern: "needle", path: directory, max_results: 1000 })).toEqual({
       output: line + "\nSearch incomplete: grep failed",
       isError: true,
@@ -111,22 +138,29 @@ describe("grep_search native output", () => {
   it("omits grep -i when ignore_case is false or absent", async () => {
     const target = await file("src/visible.ts", "needle\n");
     for (const ignoreCase of [false, undefined]) {
-      vi.mocked(execFile).mockImplementationOnce(((_command: string, _args: string[], _options: unknown, callback: (error: Error | null, stdout: string, stderr: string) => void) => {
-        callback(null, `${target}:1:needle\n`, "");
-      }) as typeof execFile);
+      mockSpawnComplete(`${target}:1:needle\n`);
       expect(await grepSearchTool.execute({ pattern: "needle", path: target, ignore_case: ignoreCase }))
         .toEqual({ output: `${target}:1:needle`, isError: false });
-      const args = vi.mocked(execFile).mock.calls.at(-1)![1] as string[];
+      const args = vi.mocked(spawn).mock.calls.at(-1)![1] as string[];
       expect(args).not.toContain("-i");
     }
   });
 
   it("requests filenames even for a single explicit file", async () => {
     const target = await file("single.ts");
-    vi.mocked(execFile).mockImplementationOnce(((_command: string, args: string[], _options: unknown, callback: (error: Error | null, stdout: string, stderr: string) => void) => {
-      const output = args.includes("-H") ? `${target}:1:needle\n` : "1:needle\n";
-      callback(null, output, "");
-    }) as typeof execFile);
+    vi.mocked(spawn).mockImplementationOnce(((_command: string, args: readonly string[]) => {
+      const child = new EventEmitter() as EventEmitter & { stdout: PassThrough; stderr: PassThrough; kill: ReturnType<typeof vi.fn> };
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.kill = vi.fn(() => true);
+      queueMicrotask(() => {
+        const output = args.includes("-H") ? `${target}:1:needle\n` : "1:needle\n";
+        child.stdout.write(output);
+        child.stdout.end();
+        child.emit("close", 0, null);
+      });
+      return child as unknown as ChildProcess;
+    }) as typeof spawn);
     expect(await grepSearchTool.execute({ pattern: "needle", path: target })).toEqual({
       output: `${target}:1:needle`, isError: false,
     });
@@ -147,9 +181,7 @@ describe("grep_search native output", () => {
       "./nested/bsd.bin: binary file matches",
       `./other.ts:3:${content}`,
     ];
-    vi.mocked(execFile).mockImplementationOnce(((_command: string, _args: string[], _options: unknown, callback: (error: Error | null, stdout: string, stderr: string) => void) => {
-      callback(null, records.join("\n") + "\n", "");
-    }) as typeof execFile);
+    mockSpawnComplete(records.join("\n") + "\n");
     expect(await grepSearchTool.execute({ pattern: "needle", path: root })).toEqual({
       output: [
         `${root}/visible.ts:1:${content}`,
@@ -167,15 +199,55 @@ describe("grep_search native output", () => {
       await file("build/nested/file.bin", "needle\0\n");
       const root = join(directory, "build");
       const textOutput = "./visible.ts:1:Binary file ./literal matches";
-      vi.mocked(execFile).mockImplementationOnce(((_command: string, _args: string[], _options: unknown, callback: (error: Error | null, stdout: string, stderr: string) => void) => {
-        callback(null, `${binaryOutput}\n${textOutput}\n`, "");
-      }) as typeof execFile);
+      mockSpawnComplete(`${binaryOutput}\n${textOutput}\n`);
       expect(await grepSearchTool.execute({ pattern: "needle", path: root })).toEqual({
         output: `${binaryOutput.replace("./", `${root}/`)}\n${root}/visible.ts:1:Binary file ./literal matches`,
         isError: false,
       });
     },
   );
+
+  it("stops early and kills grep once limit + 1 complete lines arrive", async () => {
+    let spawnedChild: (EventEmitter & { stdout: PassThrough; stderr: PassThrough; kill: ReturnType<typeof vi.fn> }) | undefined;
+    mockSpawnOnce((child) => {
+      spawnedChild = child;
+      child.stdout.write(`${directory}/a.ts:1:needle\n${directory}/a.ts:2:n`);
+      queueMicrotask(() => {
+        expect(child.kill).not.toHaveBeenCalled();
+        child.stdout.write(`eedle\n${directory}/a.ts:3:needle\n${directory}/a.ts:4:needle\n`);
+        expect(child.kill).toHaveBeenCalledTimes(1);
+        child.stdout.write(`${directory}/a.ts:5:needle\n`);
+      });
+    });
+
+    const result = await grepSearchTool.execute({ pattern: "needle", path: directory, max_results: 2 });
+    expect(spawnedChild?.kill).toHaveBeenCalledTimes(1);
+    expect(result).toEqual({
+      output: [
+        `${directory}/a.ts:1:needle`,
+        `${directory}/a.ts:2:needle`,
+        "... results truncated at requested limit of 2 matches",
+      ].join("\n"),
+      isError: false,
+    });
+  });
+
+  it("does not kill grep when matches are within the limit", async () => {
+    let spawnedChild: (EventEmitter & { stdout: PassThrough; stderr: PassThrough; kill: ReturnType<typeof vi.fn> }) | undefined;
+    mockSpawnOnce((child) => {
+      spawnedChild = child;
+      child.stdout.write(`${directory}/a.ts:1:needle\n${directory}/a.ts:2:needle\n`);
+      child.stdout.end();
+      child.emit("close", 0, null);
+    });
+
+    const result = await grepSearchTool.execute({ pattern: "needle", path: directory, max_results: 2 });
+    expect(spawnedChild?.kill).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      output: `${directory}/a.ts:1:needle\n${directory}/a.ts:2:needle`,
+      isError: false,
+    });
+  });
 
   it("passes context flags with --null only when context is requested", async () => {
     const target = await file("src/visible.ts");
@@ -185,11 +257,18 @@ describe("grep_search native output", () => {
       [{ context_before: 2 }, ["-B", "2", "-A", "0", "--null"]],
       [{ context_after: 3 }, ["-B", "0", "-A", "3", "--null"]],
     ] as const) {
-      vi.mocked(execFile).mockImplementationOnce(((_command: string, _args: string[], _options: unknown, callback: (error: Error | null, stdout: string, stderr: string) => void) => {
-        callback(null, "", "");
-      }) as typeof execFile);
+      if (flags.length === 0) {
+        mockSpawnComplete("", "", 1);
+      } else {
+        vi.mocked(execFile).mockImplementationOnce(((_command: string, _args: string[], _options: unknown, callback: (error: Error | null, stdout: string, stderr: string) => void) => {
+          callback(null, "", "");
+        }) as typeof execFile);
+      }
       await grepSearchTool.execute({ pattern: "needle", path: target, ...context });
-      expect(vi.mocked(execFile).mock.calls.at(-1)![1]).toEqual([
+      const actualArgs = flags.length === 0
+        ? vi.mocked(spawn).mock.calls.at(-1)![1]
+        : vi.mocked(execFile).mock.calls.at(-1)![1];
+      expect(actualArgs).toEqual([
         "-rn", "-H", "--color=never", "-E", ...flags,
         ...excludedDirectories.map((dir) => `--exclude-dir=${dir}`),
         "-e", "needle", "--", target,
@@ -302,8 +381,12 @@ for (const backend of ["native", "fallback"] as const) {
       vi.mocked(platform).mockReturnValue(backend === "fallback" ? "win32" : "darwin");
     });
     afterEach(() => {
-      if (backend === "fallback") expect(execFile).not.toHaveBeenCalled();
-      else expect(execFile).toHaveBeenCalled();
+      if (backend === "fallback") {
+        expect(execFile).not.toHaveBeenCalled();
+        expect(spawn).not.toHaveBeenCalled();
+      } else {
+        expect(vi.mocked(execFile).mock.calls.length + vi.mocked(spawn).mock.calls.length).toBeGreaterThan(0);
+      }
     });
 
     it.each(["--help", "-n", "--directories", "--directories=skip", "-", "--help|--directories"])("searches leading-dash regex %s as content in files and directories", async (pattern) => {
@@ -368,7 +451,7 @@ for (const backend of ["native", "fallback"] as const) {
       expect(result.isError).toBe(false);
       const lines = result.output.split("\n");
       expect(lines.slice(0, 100)).toEqual(Array.from({ length: 100 }, (_, i) => `${visible}:${i + 1}:needle relevant`));
-      expect(lines[100]).toBe(backend === "native" ? "... 5 more matches" : "... results truncated at 100 matches");
+      expect(lines[100]).toBe("... results truncated at 100 matches");
       const explicitDefault = await grepSearchTool.execute({ pattern: "needle", path: directory, max_results: 100 });
       expect(explicitDefault.output.split("\n").at(-1)).toBe("... results truncated at requested limit of 100 matches");
       expect(lines).toHaveLength(101);
@@ -673,6 +756,30 @@ for (const backend of ["native", "fallback"] as const) {
           .toEqual({ output: `${ts}:2:foo.bar`, isError: false });
       });
     });
+
+    if (backend === "native") {
+      it("kills native grep early once limit + 1 matches are collected", async () => {
+        await file("src/many.ts", "needle line\n".repeat(500));
+        const killSpies: Array<ReturnType<typeof vi.spyOn>> = [];
+        const impl = vi.mocked(spawn).getMockImplementation()!;
+        vi.mocked(spawn).mockImplementation((...args: Parameters<typeof spawn>) => {
+          const child = impl(...args);
+          killSpies.push(vi.spyOn(child, "kill"));
+          return child;
+        });
+        try {
+          const result = await grepSearchTool.execute({ pattern: "needle", path: directory, max_results: 5 });
+          expect(result.isError).toBe(false);
+          const lines = result.output.split("\n");
+          expect(lines).toHaveLength(6);
+          expect(lines.at(-1)).toBe("... results truncated at requested limit of 5 matches");
+          expect(killSpies).toHaveLength(1);
+          expect(killSpies[0]).toHaveBeenCalled();
+        } finally {
+          vi.mocked(spawn).mockImplementation(impl);
+        }
+      });
+    }
   });
 }
 
@@ -682,6 +789,7 @@ describe("ignore_case validation", () => {
     expect(result.isError).toBe(true);
     expect(result.output).toContain("ignore_case");
     expect(execFile).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
   });
 });
 
@@ -690,14 +798,15 @@ describe("files-only validation and partial search failures", () => {
     const result = await grepSearchTool.execute({ pattern: "needle", path: directory, files_only: value });
     expect(result.isError).toBe(true);
     expect(execFile).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
   });
 
   it("falls back when grep is unavailable and preserves the default line mode", async () => {
     vi.mocked(platform).mockReturnValue("linux");
     const target = await file("fixture.ts", "needle\nneedle\n");
-    vi.mocked(execFile).mockImplementationOnce(((_command: string, _args: string[], _options: unknown, callback: (error: Error | null, stdout: string, stderr: string) => void) => {
-      callback(Object.assign(new Error("grep unavailable"), { code: "ENOENT" }), "", "");
-    }) as typeof execFile);
+    mockSpawnOnce((child) => {
+      child.emit("error", Object.assign(new Error("grep unavailable"), { code: "ENOENT" }));
+    });
     expect(await grepSearchTool.execute({ pattern: "needle", path: target, files_only: true })).toEqual({ output: target, isError: false });
     vi.mocked(platform).mockReturnValue("win32");
     expect(await grepSearchTool.execute({ pattern: "needle", path: target, files_only: false }))
@@ -706,9 +815,7 @@ describe("files-only validation and partial search failures", () => {
 
   it("preserves partial native output but flags incomplete searches", async () => {
     vi.mocked(platform).mockReturnValue("linux");
-    vi.mocked(execFile).mockImplementationOnce(((_command: string, _args: string[], _options: unknown, callback: (error: Error | null, stdout: string, stderr: string) => void) => {
-      callback(Object.assign(new Error("search timed out"), { code: 2 }), `${directory}/found.ts\n`, "grep: permission denied");
-    }) as typeof execFile);
+    mockSpawnComplete(`${directory}/found.ts\n`, "grep: permission denied", 2);
     const result = await grepSearchTool.execute({ pattern: "needle", path: directory, files_only: true });
     expect(result.isError).toBe(true);
     expect(result.output).toContain("found.ts");
@@ -726,6 +833,7 @@ describe("context validation", () => {
       });
     }
     expect(execFile).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
   });
 
   it.each(["linux", "win32"])("rejects context with files_only on %s but allows zero", async (os) => {
@@ -736,6 +844,7 @@ describe("context validation", () => {
       isError: true,
     });
     expect(execFile).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
     expect(await grepSearchTool.execute({ pattern: "needle", path: target, files_only: true, context_before: 0, context_after: 0 }))
       .toEqual({ output: target, isError: false });
   });
@@ -747,6 +856,7 @@ describe("fixed_strings validation", () => {
     expect(result.isError).toBe(true);
     expect(result.output).toContain("fixed_strings");
     expect(execFile).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
   });
 
   it("rejects a fixed_strings pattern containing a newline", async () => {
@@ -754,6 +864,7 @@ describe("fixed_strings validation", () => {
     expect(result.isError).toBe(true);
     expect(result.output).toContain("newlines");
     expect(execFile).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
   });
 });
 
