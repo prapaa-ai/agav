@@ -263,7 +263,7 @@ describe("Windows sandbox start directory", () => {
     mkdirSync(temp, { recursive: true });
     const policy = buildWindowsSandboxPolicy(workspace, windowsShellInvocation("echo hi", "C:\\Windows"), temp, outside);
     expect(policy.cwd).toBe(resolveSandboxPath(outside).path);
-    expect(policy.grants).toEqual([resolveSandboxPath(workspace).path, resolveSandboxPath(temp).path]);
+    expect(policy.grants).toEqual([resolveSandboxPath(workspace).path, temp]);
     expect(policy.grants).not.toContain(resolveSandboxPath(outside).path);
   });
 });

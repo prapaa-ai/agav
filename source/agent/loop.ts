@@ -945,8 +945,13 @@ export async function* runAgentLoop(
       if (params.allowedTools && params.allowedTools.length > 0
         && (!SAFE_TOOLS.has(call.name) || mutatingFetch)
         && !isAllowed(call.name, input, params.allowedTools)) {
-        toolResults.push({ type: "tool_result", toolCallId: id, toolResult: `Tool '${call.name}' is not permitted in this mode.`, isError: true });
-        yield { type: "tool_result", toolName: call.name, output: `Tool '${call.name}' is not permitted in this mode.`, isError: true };
+        // Name the real cause when the refusal is about run_command's cwd, so the model does not read it as a blanket ban.
+        const start = call.name === "run_command" && typeof input.cwd === "string" ? resolveShellCwd(input.cwd) : undefined;
+        const refusal = start && (start.outside || !start.exists)
+          ? "run_command with a cwd outside the workspace or one that does not exist is not permitted in this mode."
+          : `Tool '${call.name}' is not permitted in this mode.`;
+        toolResults.push({ type: "tool_result", toolCallId: id, toolResult: refusal, isError: true });
+        yield { type: "tool_result", toolName: call.name, output: refusal, isError: true };
         continue;
       }
 
