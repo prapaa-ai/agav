@@ -122,8 +122,8 @@ export const DEFAULT_KEYBINDINGS: Keybindings = {
   suspend: ["ctrl+z"],
   scrollUp: ["ctrl+up", "shift+up"],
   scrollDown: ["ctrl+down", "shift+down"],
-  scrollTop: ["shift+meta+up"],
-  scrollBottom: ["shift+meta+down"],
+  scrollTop: ["meta+shift+up"],
+  scrollBottom: ["meta+shift+down"],
   findInTranscript: ["ctrl+f"],
   exit: ["ctrl+q"],
 };
