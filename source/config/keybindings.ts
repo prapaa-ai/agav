@@ -144,20 +144,21 @@ export const KEYBINDING_INFO: Record<KeybindingAction, { group: KeybindingGroup;
   undo: { group: "Composer", description: "Undo the last edit" },
   redo: { group: "Composer", description: "Redo the last undone edit" },
   editLastPrompt: { group: "Composer", description: "Edit the last prompt" },
-  editExternal: { group: "Composer", description: "Edit the prompt in $VISUAL or $EDITOR" },
+  editExternal: { group: "Composer", description: "Edit in $VISUAL or $EDITOR" },
   openCommandPalette: { group: "Composer", description: "Open the command palette" },
   scrollUp: { group: "Transcript and scrolling", description: "Scroll the transcript up" },
   scrollDown: { group: "Transcript and scrolling", description: "Scroll the transcript down" },
-  scrollTop: { group: "Transcript and scrolling", description: "Jump to the top of the transcript" },
-  scrollBottom: { group: "Transcript and scrolling", description: "Jump to the bottom of the transcript" },
+  scrollTop: { group: "Transcript and scrolling", description: "Jump to the transcript top" },
+  scrollBottom: { group: "Transcript and scrolling", description: "Jump to the transcript bottom" },
+  findInTranscript: { group: "Transcript and scrolling", description: "Find in the transcript" },
   clearScreen: { group: "Transcript and scrolling", description: "Clear the screen" },
   cancel: { group: "Turn control", description: "Cancel or dismiss the active UI" },
-  interrupt: { group: "Turn control", description: "Exit, or copy an active selection" },
+  interrupt: { group: "Turn control", description: "Exit, or copy the selection" },
   togglePause: { group: "Turn control", description: "Pause or resume generation" },
   retryLastTurn: { group: "Turn control", description: "Retry the last turn" },
   detachSession: { group: "Turn control", description: "Detach a worker-owned session" },
   suspend: { group: "Turn control", description: "Suspend Agav to the shell" },
-  exit: { group: "Turn control", description: "Open the request queue, or exit while idle" },
+  exit: { group: "Turn control", description: "Open queue, or exit while idle" },
   toggleToolDetail: { group: "Panels", description: "Expand tool output details" },
   togglePlanDetail: { group: "Panels", description: "Show the full plan" },
   toggleThinking: { group: "Panels", description: "Show or hide thinking text" },
@@ -475,7 +476,8 @@ export function formatKeybindings(bindings: Keybindings, filter = ""): string {
       ...KEYBINDING_INFO[action],
       overridden: bindings[action].join("\n") !== DEFAULT_KEYBINDINGS[action].join("\n"),
       // The config spelling too, so "ctrl" still matches where keys are drawn as symbols.
-      haystack: [action, KEYBINDING_INFO[action].description, keys, ...bindings[action]].join("\n").toLowerCase(),
+      haystack: [action, KEYBINDING_INFO[action].group, KEYBINDING_INFO[action].description, keys, ...bindings[action]]
+        .join("\n").toLowerCase(),
     };
   }).filter((row) => row.haystack.includes(needle));
   if (rows.length === 0) return `No keyboard shortcuts match "${filter.trim()}".`;

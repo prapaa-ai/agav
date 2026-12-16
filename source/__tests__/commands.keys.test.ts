@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import stringWidth from "string-width";
 import { CommandRegistry } from "../commands/registry.js";
 import { isCommandAllowedMidTurn } from "../commands/mid-turn.js";
 import { RESERVED_COMMAND_NAMES } from "../commands/reserved-names.js";
@@ -68,19 +69,33 @@ describe("/keys", () => {
   it("filters by action name, description and keys, ignoring case", async () => {
     const byName = await keys("scroll");
     expect(byName.split("\n")[0]).toBe('Keyboard shortcuts matching "scroll"');
-    expect(actions(byName)).toEqual(["scrollUp", "scrollDown", "scrollTop", "scrollBottom"]);
+    expect(actions(byName)).toEqual([
+      "scrollUp", "scrollDown", "scrollTop", "scrollBottom", "findInTranscript", "clearScreen",
+    ]);
     expect(headings(byName).slice(0, -1)).toEqual(["Transcript and scrolling"]);
     expect(actions(await keys("SCROLL"))).toEqual(actions(byName));
 
     expect(actions(await keys("command palette"))).toEqual(["openCommandPalette"]);
     expect(actions(await keys("Ctrl+K"))).toEqual(["openCommandPalette", "toggleToolDetail", "showKeybindings"]);
     expect(actions(await keys("ctrl+x", { ...DEFAULT_KEYBINDINGS, exit: ["ctrl+x"] }))).toEqual(["editExternal", "exit"]);
+    expect(actions(await keys("composer"))).toEqual([
+      "submit", "newline", "historyUp", "historyDown", "clearInput", "deleteWordBackward", "undo", "redo",
+      "editLastPrompt", "editExternal", "openCommandPalette",
+    ]);
     expect(rows(await keys("undo"))).toMatchObject([
       { action: "undo", keyLabels: "Ctrl+_, Ctrl+Shift+-" },
       { action: "redo", keyLabels: "Ctrl+Shift+_, Ctrl+Y" },
     ]);
 
     expect(await keys("no-such-shortcut")).toBe('No keyboard shortcuts match "no-such-shortcut".');
+  });
+
+  it("fits the default view in 80 columns with PC labels", async () => {
+    setKeyLabelStyle({ platform: "pc", glyphs: true });
+    const overlong = (await keys()).split("\n")
+      .map((line) => ({ line, width: stringWidth(line) }))
+      .filter(({ width }) => width > 80);
+    expect(overlong).toEqual([]);
   });
 
   it("writes keys the way the platform does and still matches the config spelling", async () => {

@@ -108,7 +108,7 @@ describe("keybindings", () => {
     expect(mod.formatKeybinding(bindings, "scrollTop")).toBe("");
     expect(mod.formatUsableKeybinding(bindings, "scrollTop", false)).toBe("");
     const listing = mod.formatKeybindings(bindings);
-    expect(listing).toMatch(/^ +scrollTop +unbound +Jump to the top of the transcript \(customized\)$/m);
+    expect(listing).toMatch(/^ +scrollTop +unbound +Jump to the transcript top \(customized\)$/m);
     expect(listing).toMatch(/^ +clearScreen +Ctrl\+L +Clear the screen$/m);
   });
 

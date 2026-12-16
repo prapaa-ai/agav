@@ -141,7 +141,7 @@ describe("findInTranscript keybinding", () => {
     expect(resolver.feed("f", { ...NO_KEY, ctrl: true })).toMatchObject({ action, pending: false });
 
     const overview = formatKeybindings(DEFAULT_KEYBINDINGS).split("\n");
-    expect(overview).toContain("findInTranscript: Ctrl+F");
+    expect(overview.find((line) => /^\s+findInTranscript\s/.test(line))).toContain("Ctrl+F");
   });
 });
 
