@@ -64,7 +64,8 @@ import { getRandomHint } from "./utils/hints.js";
 import { getClipboardImage, type ClipboardImage } from "./utils/clipboard-image.js";
 import { getClipboardText } from "./utils/clipboard-text.js";
 import { useClipboardImageDetector } from "./hooks/use-paste-handler.js";
-import { formatKeys, keyHint, HINT_SEPARATOR } from "./utils/key-labels.js";
+import { formatKeys, joinHints, keyHint, HINT_SEPARATOR } from "./utils/key-labels.js";
+import { getTheme } from "./config/theme.js";
 import { KeybindingResolver, GLOBAL_ACTIONS, formatKeybinding, formatKeybindings, formatKeyStroke, formatUsableKeybinding, normalizeKeyEvent, type Keybindings } from "./config/keybindings.js";
 import { getLoopStatus, stopActiveLoop } from "./commands/loop.js";
 import { getWatchStatusLine } from "./commands/watch.js";
@@ -461,6 +462,9 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
   ], [feedback, error, mcpAuthWarning, mcpStartupWarnings, startupWarning]);
   const [copyNotice, setCopyNotice] = useState<ClipboardNotice | null>(null);
   const [queuedCommandNotice, setQueuedCommandNotice] = useState<string | null>(null);
+  const [hasNewOutput, setHasNewOutput] = useState(false);
+  const handleNewContentWhileScrolledUp = useCallback(() => setHasNewOutput(true), []);
+  const handleScrollToBottom = useCallback(() => setHasNewOutput(false), []);
   const queuedCommandNoticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const showQueuedCommandNotice = useCallback((text: string) => {
     setQueuedCommandNotice(text);
@@ -2231,7 +2235,36 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
         scrolls up the offset moves with the incoming lines so their place stays
         put instead of drifting.
       */}
-      <ScrollBox height={documentHeight} stickToBottom={false} controls={docControls}>
+      <ScrollBox
+        height={documentHeight}
+        stickToBottom={false}
+        controls={docControls}
+        onNewContentWhileScrolledUp={handleNewContentWhileScrolledUp}
+        onScrollToBottom={handleScrollToBottom}
+        marker={
+          hasNewOutput ? (() => {
+            const theme = getTheme();
+            const bg = theme.userBg ?? "#2d2d2d";
+            return (
+              <Box
+                flexGrow={1}
+                justifyContent="center"
+                backgroundColor={bg}
+                onMouseDown={(event) => {
+                  if (event.button === 0) event.stopPropagation?.();
+                }}
+                onClick={() => {
+                  docControls.current?.scrollToBottom();
+                }}
+              >
+                <Text color={theme.linkColor} backgroundColor={bg} wrap="truncate" copyExclude>
+                  {joinHints(["↓ New output", formatKeybinding(keybindings, "scrollBottom")])}
+                </Text>
+              </Box>
+            );
+          })() : undefined
+        }
+      >
         <MessageList messages={allMessages} toolDetailKey={formatKeybinding(keybindings, "toggleToolDetail")} columns={termCols} onOpenRef={handleOpenRef} onCopyCode={handleCopyCode} renderPlan={renderPlan} onOpenToolDetail={handleOpenToolDetail} highlight={highlight} onMatchLayout={findOpen ? handleMatchLayout : undefined} />
 
         {systemMessages.length > 0 && (
