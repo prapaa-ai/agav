@@ -2,8 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Anthropic from "@anthropic-ai/sdk";
 import OpenAI from "openai";
 import { AnthropicProvider } from "../providers/anthropic.js";
+import { GeminiProvider } from "../providers/gemini.js";
+import { OllamaProvider } from "../providers/ollama.js";
 import { OpenAIProvider } from "../providers/openai.js";
 import { createProvider } from "../providers/registry.js";
+import { RetryProvider } from "../providers/retry.js";
+import { VertexAIAuth, VertexAIProvider } from "../providers/vertex-ai.js";
 import type { AgavConfig } from "../config/config.js";
 import type { LLMProvider, StreamEvent, StreamParams } from "../providers/types.js";
 
@@ -78,6 +82,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
@@ -192,6 +197,112 @@ const transports = [
   { name: "OpenAI chat.completions.create", make: () => new OpenAIProvider("offline-test-key", "chat", { baseURL: gateway }), ErrorClass: OpenAI.APIUserAbortError },
   { name: "OpenAI responses.create", make: () => new OpenAIProvider("offline-test-key", "responses", { baseURL: gateway }), ErrorClass: OpenAI.APIUserAbortError },
 ];
+
+async function firstRetry(inner: LLMProvider, model = params.model) {
+  for await (const event of new RetryProvider(inner, 1).stream({ ...params, model })) {
+    if (event.type === "retry") return event;
+  }
+  throw new Error("Expected a retry before completion");
+}
+
+describe.each(transports)("$name retry budget", ({ make }) => {
+  it.each([0, 1, undefined])("sends one request per attempt with errorRetries=%s", async (errorRetries) => {
+    fetchMock.mockImplementation(async () => Response.json(
+      { type: "error", error: { type: "rate_limit_error", message: "Rate limited" } },
+      { status: 429, headers: { "retry-after-ms": "0" } },
+    ));
+    await expect(collect(new RetryProvider(make(), errorRetries))).rejects.toMatchObject({ status: 429 });
+    expect(fetchMock).toHaveBeenCalledTimes((errorRetries ?? 5) + 1);
+  });
+
+  it("honors Retry-After on the SDK error before another request", async () => {
+    fetchMock.mockResolvedValueOnce(Response.json(
+      { error: { message: "Overloaded" } }, { status: 503, headers: { "Retry-After": "3" } },
+    ));
+    expect(await firstRetry(make())).toMatchObject({ delayMs: 3000 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not retry early when the provider asks for an hour", async () => {
+    fetchMock.mockResolvedValueOnce(Response.json(
+      { error: { message: "Rate limited" } }, { status: 429, headers: { "Retry-After": "3600" } },
+    ));
+    await expect(firstRetry(make())).rejects.toMatchObject({ status: 429 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [409, {}, 2],
+    [507, {}, 2],
+    [400, { "x-should-retry": "true" }, 2],
+    [503, { "x-should-retry": "false" }, 1],
+  ] as const)("applies the shared retry budget to HTTP %i with %j", async (status, headers, requests) => {
+    fetchMock.mockImplementation(async () => Response.json(
+      { error: { message: "Request failed" } }, { status, headers: { "retry-after-ms": "0", ...headers } },
+    ));
+    await expect(collect(new RetryProvider(make(), 1))).rejects.toMatchObject({ status });
+    expect(fetchMock).toHaveBeenCalledTimes(requests);
+  });
+
+  it("leaves connection failures to the shared backoff", async () => {
+    fetchMock.mockRejectedValueOnce(new TypeError("socket closed"));
+    expect(await firstRetry(make())).toMatchObject({ delayMs: 1000 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("provider HTTP failures", () => {
+  it.each([
+    ["Gemini", "gemini-2.5-flash", 429],
+    ["Gemini", "gemini-3.8-flash", 503],
+    ["Vertex AI", "gemini-2.5-flash", 504],
+    ["Vertex AI", "gemini-3.8-flash", 429],
+    ["Vertex AI", "claude-sonnet-4-6", 408],
+  ] as const)("%s %s preserves HTTP %i and retry headers", async (name, model, status) => {
+    vi.stubEnv("AGAV_GEMINI_API", undefined);
+    vi.spyOn(VertexAIAuth.prototype, "getProjectId").mockResolvedValue("test-project");
+    vi.spyOn(VertexAIAuth.prototype, "getAccessToken").mockResolvedValue("offline");
+    fetchMock.mockResolvedValueOnce(Response.json(
+      { error: { code: status, message: "Unavailable" } },
+      { status, headers: { "retry-after-ms": "275", "Retry-After": "4" } },
+    ));
+    const provider = name === "Gemini" ? new GeminiProvider("offline") : new VertexAIProvider("unused");
+    expect(await firstRetry(provider, model)).toMatchObject({ delayMs: 275 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not retry a 400 just because its body mentions network", async () => {
+    fetchMock.mockResolvedValueOnce(new Response("Invalid network setting", { status: 400 }));
+    await expect(firstRetry(new GeminiProvider("offline"), "gemini-3.8-flash"))
+      .rejects.toMatchObject({ status: 400, message: "Gemini API error 400: Invalid network setting" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("recognizes an Ollama chat 503 after the context lookup", async () => {
+    fetchMock.mockResolvedValueOnce(Response.json({ model_info: {} }))
+      .mockResolvedValueOnce(Response.json({ error: "server overloaded" }, { status: 503 }));
+    expect(await firstRetry(new OllamaProvider("http://offline.invalid"), "llama3.2"))
+      .toMatchObject({ delayMs: 1000, message: expect.stringContaining("Ollama request failed (llama3.2): server overloaded") });
+    expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual(["/api/show", "/api/chat"]);
+  });
+
+  it("does not replay a broken stream after the first text delta", async () => {
+    let body!: ReadableStreamDefaultController<Uint8Array>;
+    fetchMock.mockResolvedValueOnce(new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        body = controller;
+        controller.enqueue(new TextEncoder().encode(sse(chatChunk({ content: "partial" }))));
+      },
+    }), { headers: { "content-type": "text/event-stream" } }));
+    const provider = new RetryProvider(new OpenAIProvider("offline", "chat", { baseURL: gateway }), 1);
+    const stream = provider.stream(params)[Symbol.asyncIterator]();
+    expect((await stream.next()).value).toEqual({ type: "message_start" });
+    expect((await stream.next()).value).toEqual({ type: "text_delta", text: "partial" });
+    body.error(new TypeError("fetch failed"));
+    await expect(stream.next()).rejects.toThrow("fetch failed");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe.each(transports)("$name cancellation", ({ name, make, ErrorClass }) => {
   it("rejects a pre-aborted request without calling fetch", async () => {
