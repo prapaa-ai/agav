@@ -173,7 +173,7 @@ async function loadKeybindingFile(path: string): Promise<Partial<Keybindings>> {
 
 export async function loadKeybindings(): Promise<Keybindings> {
   const defaults: Keybindings = Object.fromEntries(
-    ACTIONS.map((action) => [action, [...DEFAULT_KEYBINDINGS[action]]]),
+    ACTIONS.map((action) => [action, DEFAULT_KEYBINDINGS[action].map(normalizeBinding)]),
   ) as Keybindings;
   const globalBindings = await loadKeybindingFile(KEYBINDINGS_PATH);
   const projectBindings = await loadKeybindingFile(join(process.cwd(), ".agav", "keybindings.json"));
