@@ -42,6 +42,7 @@ describe("createProvider OpenAI base URL and header passthrough", () => {
 
     expect(capturedClientOptions).toEqual({
       apiKey: "sk-test",
+      maxRetries: 0,
       baseURL: "https://my-gateway.example.com/v1",
       defaultHeaders: { "x-api-key": "gateway-token", "x-tenant": "team-a" },
     });
@@ -55,6 +56,7 @@ describe("createProvider OpenAI base URL and header passthrough", () => {
 
     expect(capturedClientOptions).toEqual({
       apiKey: "sk-test",
+      maxRetries: 0,
       baseURL: undefined,
       defaultHeaders: undefined,
     });

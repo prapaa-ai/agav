@@ -61,6 +61,7 @@ describe("OpenAIProvider configuration options", () => {
     expect(provider.name).toBe("openai");
     expect(capturedClientOptions).toEqual({
       apiKey: "test-key",
+      maxRetries: 0,
       baseURL: undefined,
       defaultHeaders: undefined,
     });
@@ -75,6 +76,7 @@ describe("OpenAIProvider configuration options", () => {
     expect(provider.name).toBe("custom-openai");
     expect(capturedClientOptions).toEqual({
       apiKey: "test-key",
+      maxRetries: 0,
       baseURL: "https://custom.openai.endpoint/v1",
       defaultHeaders: { "X-Custom-Header": "custom-value" },
     });
