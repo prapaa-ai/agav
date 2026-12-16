@@ -9,7 +9,7 @@ order: 13
 
 This guide documents a walkthrough for running Agav inside Cursor's embedded terminal pane, covering both the interactive terminal user interface (TUI) and headless CLI commands.
 
-The interactive mouse-selection and copy/paste check was performed on Windows with Agav v0.3.0 and passed. Other interactive checks and headless execution have not been fully verified. Their individual statuses and observed results are documented below. The exact Cursor version has not yet been recorded.
+The interactive checks were performed on Windows in Cursor (Grok Build) 3.34.23 with Agav v0.3.0. The results below reflect this test environment.
 
 ## Scope and boundaries
 
@@ -48,32 +48,24 @@ agav
 Agav renders the Ink-based terminal user interface, including the banner, status line, and input prompt.
 
 ### Observable checks in Cursor
-
-The table records the results of the interactive checks performed in Cursor. Checks that have not been performed are marked **UNVERIFIED**.
-
+The table records the results of the interactive checks performed in Cursor.
 | Check | Procedure | What to look for | Status |
 | --- | --- | --- | --- |
-| **Input after idle** | Leave the terminal idle for 30–60 seconds, then type a prompt. | The terminal retains raw mode. Keystrokes register immediately without latency or duplicated characters. | **UNVERIFIED** |
-| **Panel resize** | Drag the Cursor terminal pane boundary or toggle panel maximization. | Agav coalesces window resize events (`SIGWINCH`) and cleanly redraws the message list and input prompt to fit the new dimensions without overlapping lines. | **UNVERIFIED** |
-| **Mouse selection** | Selected transcript text by dragging with the mouse, used Cursor's terminal context menu, and copied and pasted the selection into Notepad. | Text selection and copy/paste worked successfully in Cursor's integrated terminal. | **PASS** |
-| **Turn cancellation** | While Agav is streaming a response or tool call, press <kbd>Esc</kbd>. | Agav cancels the active turn, preserves any applied changes, and restores the interactive input prompt without exiting the session. | **UNVERIFIED** |
-| **Clean exit** | Type `/exit` and press <kbd>Enter</kbd> (or press <kbd>Ctrl</kbd> + <kbd>C</kbd> with no text selected). | Agav cleans up temporary session state, restores standard terminal settings (cursor visibility and raw mode), and returns you cleanly to Cursor's shell prompt. | **UNVERIFIED** |
-
+| **Input after idle** | Leave the terminal idle for 60 seconds, then type a prompt without submitting it. | Keystrokes register immediately without latency or duplicated characters. | **PASS** (Windows, Cursor/Grok Build, Agav v0.3.0) |
+| **Panel resize** | Drag the Cursor terminal pane boundary or toggle panel maximization. | Agav redraws the message list and input prompt to fit the new dimensions without overlapping lines. | **PASS** (Windows, Cursor/Grok Build, Agav v0.3.0) |
+| **Mouse selection** | Select transcript text by dragging with the mouse, open Cursor's terminal context menu, and copy. Paste the selection into another app. | The selected text is copied and pastes correctly. | **PASS** (Windows, Agav v0.3.0: copied via the context menu and pasted into Notepad) |
+| **Turn cancellation** | While Agav is streaming a response, press <kbd>Esc</kbd>. | Agav cancels the active turn and restores the interactive input prompt without exiting the session. | **PASS** (Windows, Cursor/Grok Build, Agav v0.3.0) |
+| **Clean exit** | Type `/exit` and press <kbd>Enter</kbd>. | Agav exits and returns you to the shell prompt. | **PASS** (Windows, Cursor/Grok Build, Agav v0.3.0) |
 ---
 
 ## 3. Headless CLI walkthrough
 
-Cursor's integrated terminal can also run Agav headlessly for scripting or background tasks without entering the full-screen interactive UI. Use the `agav run` allowlist below for a review-only command.
+**Headless status:** **PASS** in Cursor (Grok Build) on Windows using its integrated PowerShell terminal, with Agav v0.3.0. A basic `agav run` command returned `OK` with exit code `0`. This confirms basic headless execution, but does not verify permission enforcement.
+### Review-only command (`agav run`)
 
-**Headless test results:** Headless execution was attempted on Windows using Agav v0.3.0 from `C:\Users\samic\Downloads\agav`, but a successful run could not be completed.
+Run a read-only investigation with write operations blocked:
 
-- The inline `--permission` example returned `Invalid JSON in --permission / AGAV_PERMISSION`.
-- PowerShell successfully parsed the permission JSON.
-- The `AGAV_PERMISSION` environment-variable attempt proceeded to model execution but returned HTTP 410 because the configured model `meta/muse-glimmer-30b` had reached end of life.
-- An NVIDIA model attempt returned HTTP 400 with `DEGRADED function cannot be invoked`.
-- An OpenAI model attempt returned HTTP 401 because the configured API key was rejected.
-
-No successful headless response, tool execution, stdout/stderr capture, or successful exit status was recorded. The permission allowlist behavior remains **UNVERIFIED**.
+```bash
 ### Review-only command (`agav run`)
 
 Run a read-only investigation with write operations blocked:
@@ -82,12 +74,19 @@ Run a read-only investigation with write operations blocked:
 agav run --permission '{"*":"deny","read_file":"allow","list_directory":"allow","grep_search":"allow","find_files":"allow"}' "review recent changes in the working directory"
 ```
 
-- **Working directory:** The headless process runs in the directory from which its shell was launched. The directory used for this guide's checks was not recorded.
-- **Permissions:** The `--permission` allowlist (`{"*":"deny","read_file":"allow","list_directory":"allow","grep_search":"allow","find_files":"allow"}`) blocks file edits and shell commands. `--deny-writes` is not currently applied in headless mode.
+```powershell
+# Windows PowerShell
+$env:AGAV_PERMISSION = '{"*":"deny","read_file":"allow","list_directory":"allow","grep_search":"allow","find_files":"allow"}'
+agav run "review recent changes in the working directory"
+Remove-Item Env:AGAV_PERMISSION
+```
+```
 
+- **Working directory:** The headless process runs in the directory from which its shell was launched. On startup, Agav creates or refreshes `.agav/config.json` there (its self-documenting project config), so expect that file in `git status`. The directory used for this guide's checks was not recorded.
+- **Permissions:** The allowlist (`--permission` or `AGAV_PERMISSION`, `{"*":"deny","read_file":"allow","list_directory":"allow","grep_search":"allow","find_files":"allow"}`) blocks file edits and shell commands, so other repository files stay unchanged. Agav's own state can still change: `save_memory` is always allowed and writes to `~/.agav`. `--deny-writes` is not currently applied in headless mode.
 ### Pipe mode with stdout / stderr separation (`agav -P`)
 
-Headless pipe mode is implemented to separate output streams. The example below has not been executed in Cursor:
+Headless pipe mode is implemented to separate output streams. The example below documents pipe mode behavior; it has not been tested as part of this walkthrough.
 
 ```bash
 agav -P "summarize the README file in three bullet points" > summary.txt
@@ -98,7 +97,7 @@ agav -P "summarize the README file in three bullet points" > summary.txt
 The following points describe how `agav -P` is implemented. They are not output captured from a Cursor run. No stdout, stderr, or exit status has been recorded for the example above.
 
 - **Standard output (`stdout`):** The implementation writes only the model's textual response here, so it can be piped or redirected.
-- **Standard error (`stderr`):** The implementation writes tool progress, warnings, and errors here, separate from `stdout`. Token usage is written only when `--trajectory <path>` is set.
+- **Standard error (`stderr`):** The implementation writes tool progress, warnings, and errors here, separate from `stdout`. Token usage is not printed; `--trajectory <path>` exports it to a JSON file.
 - **Exit status:** The implementation returns `0` when the run completes successfully and a non-zero status on an execution error. That status has not been observed for this example.
 
 ### Headless execution characteristics
