@@ -312,19 +312,95 @@ interface CachedSession {
   record: SessionRecord | null;
 }
 
-/** Parsed history files from earlier {@link listSessions} calls, keyed by path. */
+/**
+ * Parsed history files from earlier {@link listSessions} calls, keyed by path,
+ * in least-recently-used order (oldest first).
+ */
 const sessionCache = new Map<string, CachedSession>();
+/** Sum of the cached files' on-disk `size`. */
+let sessionCacheBytes = 0;
+/** Default cap on {@link sessionCacheBytes}; least-recently-used entries are evicted above it. */
+const MAX_CACHE_BYTES = 64 * 1024 * 1024;
+let maxCacheBytes = MAX_CACHE_BYTES;
+
+/** Change the session cache cap (for tests); returns the previous cap. */
+export function setSessionCacheMaxBytes(bytes = MAX_CACHE_BYTES): number {
+  const previous = maxCacheBytes;
+  maxCacheBytes = bytes;
+  trimSessionCache();
+  return previous;
+}
+
+/** Total on-disk size of the cached session files (for tests). */
+export function getSessionCacheBytes(): number {
+  return sessionCacheBytes;
+}
+
+function deleteCachedSession(path: string): void {
+  const cached = sessionCache.get(path);
+  if (!cached) return;
+  sessionCacheBytes -= cached.size;
+  sessionCache.delete(path);
+}
+
+/** Mark a cache hit as most recently used. */
+function touchCachedSession(path: string, entry: CachedSession): void {
+  sessionCache.delete(path);
+  sessionCache.set(path, entry);
+}
+
+/**
+ * Cache `entry`, evicting least-recently-used entries outside `keep` (the files
+ * of the listing in progress) to make room. When only kept entries remain, the
+ * new entry is not cached, so a history larger than the cap keeps a stable
+ * cached subset instead of evicting every file before its next use.
+ */
+function setCachedSession(path: string, entry: CachedSession, keep: ReadonlySet<string>): void {
+  deleteCachedSession(path);
+  for (const old of sessionCache.keys()) {
+    if (sessionCacheBytes + entry.size <= maxCacheBytes) break;
+    if (!keep.has(old)) deleteCachedSession(old);
+  }
+  if (sessionCacheBytes + entry.size > maxCacheBytes) return;
+  sessionCache.set(path, entry);
+  sessionCacheBytes += entry.size;
+}
+
+function trimSessionCache(): void {
+  for (const path of sessionCache.keys()) {
+    if (sessionCacheBytes <= maxCacheBytes) break;
+    deleteCachedSession(path);
+  }
+}
+
+/** Freeze a cached record so tests catch callers that mutate shared nested fields. */
+function deepFreeze<T>(value: T): T {
+  if (value && typeof value === "object" && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const child of Object.values(value)) deepFreeze(child);
+  }
+  return value;
+}
 
 /**
  * List saved sessions, newest first. Malformed or unreadable files are skipped.
  *
  * Parsed files are cached in-process by path, `mtimeMs` and `size`; later calls
- * `stat` every file and re-parse only new or changed ones. A cached entry is
- * reused only if the file's mtime was at least {@link MTIME_SLACK_MS} older
- * than the moment it was read, so a same-size rewrite within the same coarse
- * mtime tick (HFS+, ext3, FAT, some network mounts) is never served stale.
+ * `stat` every file and re-parse only new or changed ones. The cache holds at
+ * most {@link MAX_CACHE_BYTES} of files (by on-disk size). To make room it
+ * evicts the least recently used entries, but never files of the listing in
+ * progress; once those fill the cap, further files are parsed on every call
+ * without being cached. An uncached file is simply re-parsed. A
+ * cached entry is reused only if the file's mtime was at least
+ * {@link MTIME_SLACK_MS} older than the moment it was read, so a same-size
+ * rewrite within the same coarse mtime tick (HFS+, ext3, FAT, some network
+ * mounts) is never served stale.
+ * Known gap: a file replaced by different content of the same size whose mtime
+ * is set back to an older value, or kept from the source (`rsync -a`, `cp -p`,
+ * a backup restore, dotfile or cloud sync), still matches its cached `mtimeMs`
+ * and `size` and is served stale until it changes again or the process restarts.
  * Callers receive shallow copies; nested fields such as `messages` are shared
- * with the cache and must not be mutated.
+ * with the cache and must not be mutated (they are frozen under Vitest).
  */
 export async function listSessions(): Promise<SessionRecord[]> {
   const dir = getHistoryDir();
@@ -334,7 +410,7 @@ export async function listSessions(): Promise<SessionRecord[]> {
     const jsonFiles = files.filter((f) => f.endsWith(".json"));
     const paths = new Set(jsonFiles.map((file) => join(dir, file)));
     for (const path of sessionCache.keys()) {
-      if (dirname(path) === dir && !paths.has(path)) sessionCache.delete(path);
+      if (dirname(path) === dir && !paths.has(path)) deleteCachedSession(path);
     }
 
     const sessions = await Promise.all(
@@ -344,6 +420,7 @@ export async function listSessions(): Promise<SessionRecord[]> {
           const { mtimeMs, size } = await stat(path);
           const cached = sessionCache.get(path);
           if (cached && cached.mtimeMs === mtimeMs && cached.size === size && mtimeMs + MTIME_SLACK_MS < cached.readAt) {
+            touchCachedSession(path, cached);
             return cached.record && { ...cached.record };
           }
           const readAt = Date.now();
@@ -353,10 +430,11 @@ export async function listSessions(): Promise<SessionRecord[]> {
             const parsed: unknown = JSON.parse(raw);
             if (isSessionRecord(parsed)) record = parsed;
           } catch { /* malformed: cached as skipped until the file changes */ }
-          sessionCache.set(path, { mtimeMs, size, readAt, record });
+          if (record && process.env.VITEST) deepFreeze(record);
+          setCachedSession(path, { mtimeMs, size, readAt, record }, paths);
           return record && { ...record };
         } catch {
-          sessionCache.delete(path);
+          deleteCachedSession(path);
           return null;
         }
       }),

@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as config from "../config/config.js";
-import { deleteSession, findLatestSession, listSessions, renameSession } from "../config/history.js";
+import { deleteSession, findLatestSession, getSessionCacheBytes, listSessions, renameSession, setSessionCacheMaxBytes } from "../config/history.js";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
@@ -136,6 +136,72 @@ describe("listSessions cache", () => {
     const [first] = await listSessions();
     first!.title = "mutated";
     expect((await listSessions())[0]?.title).toBe("a");
+  });
+
+  it("rejects in-place changes to shared messages", async () => {
+    await write("a", session("a", "2025-01-01T00:00:00.000Z"));
+    const [first] = await listSessions();
+    expect(() => first!.messages.push({ role: "user", content: "x" } as never)).toThrow(TypeError);
+    expect((await listSessions())[0]?.messages).toEqual([]);
+  });
+
+  it("caps the cache by total file size and re-reads evicted files", async () => {
+    // One history dir per listing keeps the least-recently-used order deterministic.
+    const roots = ["one", "two", "three"].map(name => join(root, name));
+    for (const [i, profile] of roots.entries()) {
+      await mkdir(join(profile, "history"), { recursive: true });
+      const path = join(profile, "history", "s.json");
+      await writeFile(path, JSON.stringify(session(`s${i}`, "2025-01-01T00:00:00.000Z")));
+      await utimes(path, new Date("2025-01-01"), new Date("2025-01-01"));
+    }
+    const size = (await fs.stat(join(roots[0]!, "history", "s.json"))).size;
+    const reads = () => vi.mocked(fs.readFile).mock.calls.map(([path]) => String(path)).filter(path => path.startsWith(root));
+    const previous = setSessionCacheMaxBytes(2 * size);
+    try {
+      for (const profile of roots) {
+        vi.mocked(config.getAgavDir).mockReturnValue(profile);
+        await listSessions();
+      }
+      expect(getSessionCacheBytes()).toBeLessThanOrEqual(2 * size);
+      expect(reads()).toHaveLength(3);
+
+      vi.mocked(fs.readFile).mockClear();
+      vi.mocked(config.getAgavDir).mockReturnValue(roots[2]!);
+      await listSessions();
+      expect(reads()).toEqual([]);
+
+      vi.mocked(config.getAgavDir).mockReturnValue(roots[0]!);
+      expect((await listSessions()).map(s => [s.id, s.model])).toEqual([["s0", "s0-model"]]);
+      expect(reads()).toEqual([join(roots[0]!, "history", "s.json")]);
+      expect(getSessionCacheBytes()).toBeLessThanOrEqual(2 * size);
+    } finally {
+      setSessionCacheMaxBytes(previous);
+    }
+  });
+
+  it("keeps serving a cached subset when history is larger than the cap", async () => {
+    for (const id of ["a", "b", "c"]) await write(id, session(id, "2025-01-01T00:00:00.000Z"));
+    const size = (await fs.stat(join(dir, "a.json"))).size;
+    const previous = setSessionCacheMaxBytes(2 * size);
+    try {
+      expect((await listSessions()).map(s => s.id).sort()).toEqual(["a", "b", "c"]);
+      expect(historyReads()).toHaveLength(3);
+      expect(getSessionCacheBytes()).toBeLessThanOrEqual(2 * size);
+
+      // The cached files stay cached; only the file that did not fit is re-read.
+      const reread: string[][] = [];
+      for (let i = 0; i < 3; i++) {
+        vi.mocked(fs.readFile).mockClear();
+        expect((await listSessions()).map(s => s.id).sort()).toEqual(["a", "b", "c"]);
+        reread.push(historyReads());
+        expect(getSessionCacheBytes()).toBe(2 * size);
+      }
+      expect(reread[0]).toHaveLength(1);
+      expect(reread[1]).toEqual(reread[0]);
+      expect(reread[2]).toEqual(reread[0]);
+    } finally {
+      setSessionCacheMaxBytes(previous);
+    }
   });
 
   it("shows renames and deletions right away", async () => {
