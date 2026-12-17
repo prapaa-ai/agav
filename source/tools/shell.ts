@@ -1,6 +1,8 @@
 import { StringDecoder } from "node:string_decoder";
 import { resolve } from "node:path";
 import { realpath, stat } from "node:fs/promises";
+import { stripVTControlCharacters } from "node:util";
+import { sanitizePreviewText } from "../utils/session-preview.js";
 import { tempOutputManager, type TemporaryOutput } from "../utils/temp-output.js";
 import type { ToolDefinition, ToolResult } from "./types.js";
 import {
@@ -19,6 +21,18 @@ const MAX_TIMEOUT = 120_000;
 const MAX_OUTPUT = 40_000;
 const PREVIEW_HALF = 19_000;
 const MAX_LOG_BYTES = 16 * 1024 * 1024;
+const MAX_LIVE_LINE_BUFFER = 4096;
+
+/** Strip ANSI escape sequences and control characters for single-line live display. */
+export function sanitizeLiveOutputLine(raw: string): string {
+  // Drop an incomplete trailing ESC sequence first so partial CSI bytes aren't
+  // half-consumed by stripVTControlCharacters.
+  const withoutTrailingPartialEsc = raw.replace(
+    /\x1b(?:\[[0-?]*[ -/]*|\][^\x07\x1b]*|[ -/]*)?$/,
+    "",
+  );
+  return sanitizePreviewText(stripVTControlCharacters(withoutTrailingPartialEsc));
+}
 
 function utf8Prefix(buffer: Buffer, bytes: number): string {
   // Streaming decode omits an incomplete final codepoint rather than replacing it.
@@ -42,6 +56,74 @@ class ShellOutput {
   private unavailable = false;
   private failure = "could not save";
   private decoders = { stdout: new StringDecoder("utf8"), stderr: new StringDecoder("utf8") };
+  private lineBuffers = { stdout: "", stderr: "" };
+  private lastEmittedLine = "";
+  private liveEnabled = true;
+
+  constructor(private readonly onLine?: (line: string) => void) {}
+
+  stopLive(): void {
+    this.liveEnabled = false;
+  }
+
+  private emitLiveLine(text: string, stream: "stdout" | "stderr"): void {
+    if (!this.onLine || !this.liveEnabled) return;
+    const prevBuffer = this.lineBuffers[stream];
+
+    let foundBreak = false;
+    let tailStart = 0;
+    for (let i = text.length - 1; i >= 0; i--) {
+      const code = text.charCodeAt(i);
+      if (code === 10 || code === 13) {
+        tailStart = i + 1;
+        foundBreak = true;
+        break;
+      }
+    }
+
+    if (!foundBreak) {
+      if (prevBuffer.length >= MAX_LIVE_LINE_BUFFER) return;
+      const room = MAX_LIVE_LINE_BUFFER - prevBuffer.length;
+      const nextBuffer = prevBuffer + (text.length > room ? text.slice(0, room) : text);
+      this.lineBuffers[stream] = nextBuffer;
+      const cleaned = sanitizeLiveOutputLine(nextBuffer);
+      if (cleaned && cleaned !== this.lastEmittedLine) {
+        this.lastEmittedLine = cleaned;
+        this.onLine(cleaned);
+      }
+      return;
+    }
+
+    const rawTail = text.slice(tailStart, tailStart + MAX_LIVE_LINE_BUFFER);
+    this.lineBuffers[stream] = rawTail;
+
+    let end = text.length;
+    while (true) {
+      let start = end;
+      while (start > 0) {
+        const code = text.charCodeAt(start - 1);
+        if (code === 10 || code === 13) break;
+        start--;
+      }
+      const sliceEnd = Math.min(end, start + MAX_LIVE_LINE_BUFFER);
+      const segment = text.slice(start, sliceEnd);
+      const rawSegment = start === 0
+        ? (prevBuffer.length >= MAX_LIVE_LINE_BUFFER
+          ? prevBuffer
+          : prevBuffer + segment.slice(0, MAX_LIVE_LINE_BUFFER - prevBuffer.length))
+        : segment;
+      const cleaned = sanitizeLiveOutputLine(rawSegment);
+      if (cleaned) {
+        if (cleaned !== this.lastEmittedLine) {
+          this.lastEmittedLine = cleaned;
+          this.onLine(cleaned);
+        }
+        break;
+      }
+      if (start === 0) break;
+      end = start - 1;
+    }
+  }
 
   private discardLog(error?: unknown): void {
     this.unavailable = true;
@@ -70,6 +152,7 @@ class ShellOutput {
 
   private captureDecoded(text: string, stream: "stdout" | "stderr"): void {
     if (!text) return;
+    this.emitLiveLine(text, stream);
     const chunk = Buffer.from(text, "utf8");
     this.total += chunk.length;
     if (this.first.length < PREVIEW_HALF) {
@@ -214,7 +297,7 @@ export const shellTool: ToolDefinition = {
       }
     }
 
-    const capture = new ShellOutput();
+    const capture = new ShellOutput(context?.onOutput);
     let error: Error | null = null;
     try {
       const result = await runInSandbox({
@@ -227,6 +310,7 @@ export const shellTool: ToolDefinition = {
         onOutput: capture.capture,
         signal: context?.signal,
       });
+      capture.stopLive();
       error = result.error;
       if (result.backend !== detectSandboxBackend()) {
         capture.capture(Buffer.from(`\nShell execution backend: ${result.backend === "none" ? "none (unsandboxed)" : result.backend}\n`), "stderr");
