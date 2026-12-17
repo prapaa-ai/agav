@@ -208,7 +208,7 @@ export function windowsSandboxTempDir(): string {
  * workspace get ACEs: outside it the sandbox SID has no write grant anyway, and
  * Agav must not alter permissions elsewhere on the machine.
  */
-export function buildWindowsSandboxPolicy(cwd: string, invocation: WindowsSandboxInvocation, temp = windowsSandboxTempDir()): WindowsSandboxPolicy {
+export function buildWindowsSandboxPolicy(cwd: string, invocation: WindowsSandboxInvocation, temp = windowsSandboxTempDir(), workdir?: string): WindowsSandboxPolicy {
   const root = resolveSandboxPath(cwd).path;
   if (isWindowsDriveRoot(root)) {
     throw new Error(`Refusing to sandbox a drive root as the workspace (${root}); run Agav from a project directory.`);
@@ -218,7 +218,8 @@ export function buildWindowsSandboxPolicy(cwd: string, invocation: WindowsSandbo
   const unique = (paths: string[]) => [...new Map(paths.map(path => [path.toLowerCase(), path])).values()];
   const protectedInside = discovered.protectedPaths.filter(({ path }) => inside(path));
   return {
-    cwd: root,
+    // The start directory may differ from the root; write grants below stay on the root.
+    cwd: workdir ? resolveSandboxPath(workdir).path : root,
     ...invocation,
     grants: unique([root, temp]),
     denyFiles: unique(protectedInside.filter(({ kind }) => kind === "file").map(({ path }) => path)),
@@ -311,10 +312,10 @@ export interface PreparedWindowsSandboxRun {
 }
 
 /** Write the per-command policy file and return the helper invocation. */
-export function prepareWindowsSandboxRun(opts: { cwd: string; invocation: WindowsSandboxInvocation; env: Record<string, string> }): PreparedWindowsSandboxRun {
+export function prepareWindowsSandboxRun(opts: { cwd: string; workdir?: string; invocation: WindowsSandboxInvocation; env: Record<string, string> }): PreparedWindowsSandboxRun {
   const helper = ensureWindowsSandboxHelper();
   const temp = windowsSandboxTempDir();
-  const policy = buildWindowsSandboxPolicy(opts.cwd, opts.invocation, temp);
+  const policy = buildWindowsSandboxPolicy(opts.cwd, opts.invocation, temp, opts.workdir);
   recordWindowsSandboxGrants(policy.grants);
   const policyPath = join(tmpdir(), `agav-windows-sandbox-${process.pid}-${randomUUID()}.policy`);
   writeFileSync(policyPath, encodeWindowsSandboxPolicy(policy), { flag: "wx", mode: 0o600 });
