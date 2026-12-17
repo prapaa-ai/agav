@@ -92,3 +92,21 @@ describe("session shell capability schema", () => {
     expect(vi.mocked(execFileSync).mock.calls.length).toBe(probes);
   });
 });
+
+describe("run_command cwd description tracks the active sandbox", () => {
+  const cwdDescription = async () =>
+    ((await shellSchema()).inputSchema.properties as Record<string, { description?: string }>).cwd!.description!;
+
+  it("does not claim writes stay in the workspace when no sandbox is active", async () => {
+    const description = await cwdDescription();
+    expect(description).toContain("No sandbox is active");
+    expect(description).not.toContain("writes remain limited");
+  });
+
+  it("states that writes stay in the workspace when a sandbox backend is active", async () => {
+    installed(["bwrap"]);
+    const description = await cwdDescription();
+    expect(description).toContain("writes remain limited to the current workspace");
+    expect(description).not.toContain("No sandbox is active");
+  });
+});
