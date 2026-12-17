@@ -64,6 +64,25 @@ describe("durable session approvals", () => {
   });
 
 
+  it("lists runtimes with bounded concurrency, skipping corrupt entries", async () => {
+    const records = [];
+    for (let i = 0; i < 12; i++) records.push(await runtime());
+    await writeFile(join(store.directory(records[3]!.id), "runtime.json"), "not json");
+    const read = store.read.bind(store);
+    let active = 0, peak = 0;
+    vi.spyOn(store, "read").mockImplementation(async id => {
+      peak = Math.max(peak, ++active);
+      try { await new Promise(resolve => setTimeout(resolve, 5)); return await read(id); }
+      finally { active--; }
+    });
+    const listed = await store.list();
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(8);
+    const expected = records.filter((_, i) => i !== 3).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    expect(listed.map(record => record.id).sort()).toEqual(expected.map(record => record.id).sort());
+    expect(listed.map(record => record.updatedAt)).toEqual(expected.map(record => record.updatedAt));
+  });
+
   it("persists settings without credentials and rejects stale store writers", async () => {
     const record = await runtime({ anthropicApiKey: "secret", orgPermissionFloor: "ask", permissionMode: "auto-accept" });
     expect(await new SessionRuntimeStore(root).read(record.id)).toEqual(record);

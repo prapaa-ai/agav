@@ -94,6 +94,9 @@ function validate(record: SessionRuntimeRecord, id: string): void {
       (record.ownerProcessStartTime !== undefined && typeof record.ownerProcessStartTime !== "string")) throw new Error(`Corrupt session runtime: ${id}`);
 }
 
+/** Runtime records read at once by {@link SessionRuntimeStore.list}. */
+const LIST_CONCURRENCY = 8;
+
 // Shared across store instances; only the owning async stack may reenter.
 const lockTails = new Map<string, Promise<void>>();
 const lockContext = new AsyncLocalStorage<Set<string>>();
@@ -206,13 +209,21 @@ export class SessionRuntimeStore {
     let entries: string[];
     try { entries = await fs.readdir(this.root); }
     catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return []; throw error; }
-    const records: SessionRuntimeRecord[] = [];
-    for (const id of entries) {
-      try { assertSessionRuntimeId(id); } catch { continue; }
-      if (id === "locks") continue;
-      const record = await this.read(id).catch(() => undefined);
-      if (record) records.push(record);
-    }
+    const ids = entries.filter(id => {
+      try { assertSessionRuntimeId(id); } catch { return false; }
+      return id !== "locks";
+    });
+    // Read a few runtimes at a time; results keep directory order before sorting.
+    const results: (SessionRuntimeRecord | undefined)[] = new Array(ids.length);
+    let next = 0;
+    const worker = async () => {
+      while (next < ids.length) {
+        const index = next++;
+        results[index] = await this.read(ids[index]!).catch(() => undefined);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(LIST_CONCURRENCY, ids.length) }, worker));
+    const records = results.filter((record): record is SessionRuntimeRecord => record !== undefined);
     return records.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 }

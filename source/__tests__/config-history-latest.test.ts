@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as config from "../config/config.js";
-import { findLatestSession, listSessions } from "../config/history.js";
+import { deleteSession, findLatestSession, listSessions, renameSession } from "../config/history.js";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
@@ -88,5 +88,63 @@ describe("findLatestSession", () => {
     await write("other", session("other", "2025-04-01T00:00:00.000Z"));
 
     expect(await findLatestSession()).toMatchObject({ id: "legacy", provider: "anthropic" });
+  });
+});
+
+describe("listSessions cache", () => {
+  it("re-parses only new or changed files on later calls", async () => {
+    await write("a", session("a", "2025-01-01T00:00:00.000Z"));
+    await write("b", session("b", "2025-01-02T00:00:00.000Z"));
+    await write("bad", "not json", "2025-01-03T00:00:00.000Z");
+    const first = await listSessions();
+    expect(first.map(s => s.id)).toEqual(["b", "a"]);
+
+    vi.mocked(fs.readFile).mockClear();
+    expect(await listSessions()).toEqual(first);
+    expect(historyReads()).toEqual([]);
+
+    await write("a", { ...session("a", "2025-01-05T00:00:00.000Z"), title: "changed title" });
+    await write("c", session("c", "2025-01-04T00:00:00.000Z"));
+    await rm(join(dir, "b.json"));
+    vi.mocked(fs.readFile).mockClear();
+    const second = await listSessions();
+    expect(second.map(s => [s.id, s.title])).toEqual([["a", "changed title"], ["c", "c"]]);
+    expect(historyReads().sort()).toEqual([join(dir, "a.json"), join(dir, "c.json")]);
+  });
+
+  it("matches an uncached read for malformed files that are later fixed", async () => {
+    await write("x", "{\"id\": 1}", "2025-01-01T00:00:00.000Z");
+    expect(await listSessions()).toEqual([]);
+    await write("x", session("x", "2025-01-02T00:00:00.000Z"));
+    expect((await listSessions()).map(s => s.id)).toEqual(["x"]);
+  });
+
+  it("re-reads a same-size rewrite that keeps a coarse mtime", async () => {
+    // A recent file may be rewritten within the same mtime tick (1-2 s on HFS+, ext3, FAT).
+    const tick = new Date(Math.floor(Date.now() / 1000) * 1000);
+    const path = join(dir, "s.json");
+    await writeFile(path, JSON.stringify({ ...session("s", "2025-01-01T00:00:00.000Z"), title: "AAAA" }));
+    await utimes(path, tick, tick);
+    expect((await listSessions())[0]?.title).toBe("AAAA");
+    await writeFile(path, JSON.stringify({ ...session("s", "2025-01-01T00:00:00.000Z"), title: "BBBB" }));
+    await utimes(path, tick, tick);
+    expect((await listSessions())[0]?.title).toBe("BBBB");
+  });
+
+  it("does not leak caller mutations into later results", async () => {
+    await write("a", session("a", "2025-01-01T00:00:00.000Z"));
+    const [first] = await listSessions();
+    first!.title = "mutated";
+    expect((await listSessions())[0]?.title).toBe("a");
+  });
+
+  it("shows renames and deletions right away", async () => {
+    await write("legacy.one", session("legacy.one", "2025-01-01T00:00:00.000Z"));
+    await write("legacy.two", session("legacy.two", "2025-01-02T00:00:00.000Z"));
+    await listSessions();
+    await renameSession("legacy.one", "renamed");
+    expect((await listSessions()).map(s => [s.id, s.title])).toEqual([["legacy.one", "renamed"], ["legacy.two", "legacy.two"]]);
+    await deleteSession("legacy.two");
+    expect((await listSessions()).map(s => s.id)).toEqual(["legacy.one"]);
   });
 });

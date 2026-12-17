@@ -1,5 +1,5 @@
 import { readFile, readdir, unlink, rm, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import crypto from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { SessionExportContext } from "../agent/conversation.js";
@@ -304,20 +304,59 @@ export async function saveSessionRuntime(record: SessionRuntimeRecord, store = n
   });
 }
 
+interface CachedSession {
+  mtimeMs: number;
+  size: number;
+  /** `Date.now()` before the file was read; see {@link listSessions}. */
+  readAt: number;
+  record: SessionRecord | null;
+}
+
+/** Parsed history files from earlier {@link listSessions} calls, keyed by path. */
+const sessionCache = new Map<string, CachedSession>();
+
+/**
+ * List saved sessions, newest first. Malformed or unreadable files are skipped.
+ *
+ * Parsed files are cached in-process by path, `mtimeMs` and `size`; later calls
+ * `stat` every file and re-parse only new or changed ones. A cached entry is
+ * reused only if the file's mtime was at least {@link MTIME_SLACK_MS} older
+ * than the moment it was read, so a same-size rewrite within the same coarse
+ * mtime tick (HFS+, ext3, FAT, some network mounts) is never served stale.
+ * Callers receive shallow copies; nested fields such as `messages` are shared
+ * with the cache and must not be mutated.
+ */
 export async function listSessions(): Promise<SessionRecord[]> {
   const dir = getHistoryDir();
   try {
     await ensureDir(dir);
     const files = await readdir(dir);
     const jsonFiles = files.filter((f) => f.endsWith(".json"));
+    const paths = new Set(jsonFiles.map((file) => join(dir, file)));
+    for (const path of sessionCache.keys()) {
+      if (dirname(path) === dir && !paths.has(path)) sessionCache.delete(path);
+    }
 
     const sessions = await Promise.all(
       jsonFiles.map(async (file) => {
+        const path = join(dir, file);
         try {
-          const raw = await readFile(join(dir, file), "utf-8");
-          const parsed: unknown = JSON.parse(raw);
-          return isSessionRecord(parsed) ? parsed : null;
+          const { mtimeMs, size } = await stat(path);
+          const cached = sessionCache.get(path);
+          if (cached && cached.mtimeMs === mtimeMs && cached.size === size && mtimeMs + MTIME_SLACK_MS < cached.readAt) {
+            return cached.record && { ...cached.record };
+          }
+          const readAt = Date.now();
+          const raw = await readFile(path, "utf-8");
+          let record: SessionRecord | null = null;
+          try {
+            const parsed: unknown = JSON.parse(raw);
+            if (isSessionRecord(parsed)) record = parsed;
+          } catch { /* malformed: cached as skipped until the file changes */ }
+          sessionCache.set(path, { mtimeMs, size, readAt, record });
+          return record && { ...record };
         } catch {
+          sessionCache.delete(path);
           return null;
         }
       }),
