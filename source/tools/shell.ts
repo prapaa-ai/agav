@@ -250,12 +250,8 @@ export function createShellTool(): ToolDefinition {
     delete properties.sandbox;
   }
   const backend = detectSandboxBackend();
-  // With user-enabled unsandboxed overrides, a call may still pass sandbox: "none".
-  const sandboxedNote = overrides.includes("none")
-    ? SANDBOXED_CWD_NOTE.replace(/\.$/, ' (unless sandbox: "none" is requested).')
-    : SANDBOXED_CWD_NOTE;
   properties.cwd!.description = CWD_DESCRIPTION_BASE
-    + (backend === "none" ? UNSANDBOXED_CWD_NOTE : sandboxedNote);
+    + (backend === "none" ? UNSANDBOXED_CWD_NOTE : SANDBOXED_CWD_NOTE);
   schema.description = "Execute a shell command and return its stdout and stderr. Defaults to a 30 second timeout; timeout_ms can extend it to 120 seconds for long-running commands. "
     + `Omit sandbox to use the default backend: ${backend}${backend === "none" ? " (unsandboxed fallback)" : ""}. `
     + (overrides.includes("none")
