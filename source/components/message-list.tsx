@@ -21,6 +21,8 @@ import { decodeOpenRef, encodeOpenRef, type OpenRef } from "../utils/open-ref.js
 import { completeFencedBlocks } from "../commands/copy.js";
 import { locateCodeBlockRows } from "../utils/code-block-rows.js";
 import { HoverText, usePointerMotion } from "./hover-text.js";
+import { formatDuration } from "./status-bar.js";
+import { ELAPSED_SHOW_AFTER_MS } from "./tool-call-display.js";
 
 /** Normalized message shape used for terminal rendering. */
 export interface DisplayMessage {
@@ -33,6 +35,8 @@ export interface DisplayMessage {
   toolName?: string;
   toolDisplayName?: string;
   toolInput?: Record<string, unknown>;
+  /** Active execution duration in ms for tool calls that met ELAPSED_SHOW_AFTER_MS. */
+  toolDurationMs?: number;
   isError?: boolean;
   diffLines?: DiffLine[];
   /**
@@ -78,24 +82,31 @@ function invertAnsi(text: string): string {
     .join("");
 }
 
+function formatToolDuration(durationMs?: number): string {
+  return durationMs !== undefined && durationMs >= ELAPSED_SHOW_AFTER_MS
+    ? ` (${formatDuration(durationMs)})`
+    : "";
+}
+
 function getToolVisibleLines(message: DisplayMessage, columns: number): string[] {
   const isMemoryTool = message.toolName === "save_memory";
   const label = message.toolDisplayName ?? (isMemoryTool && message.isError ? "Memory" : message.toolName ? getToolLabel(message.toolName) : "Tool");
   const mcpServer = message.toolName ? getMcpServerName(message.toolName) : undefined;
   const summary = message.toolName && message.toolInput ? getToolSummary(message.toolName, message.toolInput) : "";
   const displayContent = terminalRelativePaths(message.content, toolPathValues(message.toolInput));
+  const durationSuffix = formatToolDuration(message.toolDurationMs);
 
   if (message.toolName === "shell") {
     const header = `${message.isError ? "✗ " : "✓ "}Shell output${message.toolDisplayName ? ` · ${message.toolDisplayName}` : ""}`;
     return [header, ...wrapToWidth(message.content || "(no output)", Math.max(10, columns))];
   }
   if (message.toolName === "image" && message.content) {
-    return [`  └─ Image ${projectRelativePath(message.content)}`];
+    return [`  └─ Image ${projectRelativePath(message.content)}${durationSuffix}`];
   }
   if (message.diffLines && message.diffLines.length > 0) {
     const added = message.diffLines.filter((line) => line.type === "add").length;
     const removed = message.diffLines.filter((line) => line.type === "remove").length;
-    const header = `  └─ ${label}${mcpServer ? ` (MCP: ${mcpServer})` : ""}${added > 0 ? ` +${added}` : ""}${removed > 0 ? ` −${removed}` : ""}${summary ? ` ${summary}` : ""} ${displayContent}`;
+    const header = `  └─ ${label}${mcpServer ? ` (MCP: ${mcpServer})` : ""}${added > 0 ? ` +${added}` : ""}${removed > 0 ? ` −${removed}` : ""}${summary ? ` ${summary}` : ""} ${displayContent}${durationSuffix}`;
     const visible = message.diffLines.slice(0, 40).map((line) => (line.type === "separator" ? "..." : line.text));
     return [header, ...visible];
   }
@@ -106,7 +117,7 @@ function getToolVisibleLines(message: DisplayMessage, columns: number): string[]
   const preview = memoryHint || (lines[0]?.slice(0, 120) ?? "");
   const lineCount = memoryHint ? 1 : lines.length;
   const suffix = lineCount > 1 ? ` (${lineCount} lines)` : "";
-  const header = `  └─ ${label}${mcpServer ? ` (MCP: ${mcpServer})` : ""}${summary ? ` ${summary}` : ""}${suffix}`;
+  const header = `  └─ ${label}${mcpServer ? ` (MCP: ${mcpServer})` : ""}${summary ? ` ${summary}` : ""}${suffix}${durationSuffix}`;
   if (!preview) return [header];
   const previewLine = `     ${preview}${!memoryHint && (lines.length > 1 || preview.length >= 120) ? "..." : ""}`;
   return [header, previewLine];
@@ -386,6 +397,7 @@ const ToolResultLine = React.memo(function ToolResultLine({ message, diffExpandK
   const mcpServer = message.toolName ? getMcpServerName(message.toolName) : undefined;
   const summary = message.toolName && message.toolInput ? getToolSummary(message.toolName, message.toolInput) : "";
   const displayContent = terminalRelativePaths(message.content, toolPathValues(message.toolInput));
+  const durationSuffix = formatToolDuration(message.toolDurationMs);
   const hl = (row: number, text: string) => (activeRow === row ? invertAnsi(text) : text);
 
   // Direct user shell commands are terminal output, not summarized agent tools.
@@ -420,6 +432,7 @@ const ToolResultLine = React.memo(function ToolResultLine({ message, diffExpandK
           <Text dimColor>{"  └─ "}</Text>
           <Text bold color="magenta">{hl(0, "Image")}</Text>
           <Text>{hl(0, ` ${projectRelativePath(filePath)}`)}</Text>
+          {durationSuffix ? <Text dimColor>{hl(0, durationSuffix)}</Text> : null}
         </HoverText>
       </Box>
     );
@@ -440,6 +453,7 @@ const ToolResultLine = React.memo(function ToolResultLine({ message, diffExpandK
           {removed > 0 ? <>{" "}<Text backgroundColor={theme.diffRemoveBg} color={theme.diffRemoveFg}>{hl(0, `−${removed}`)}</Text></> : null}
           {summary ? <Text dimColor>{hl(0, ` ${summary}`)}</Text> : null}
           <Text dimColor>{hl(0, ` ${displayContent}`)}</Text>
+          {durationSuffix ? <Text dimColor>{hl(0, durationSuffix)}</Text> : null}
         </HoverText>
         <DiffView diffLines={message.diffLines} expandKey={diffExpandKey} actionLabel={!diffExpandKey && onOpenDetail ? "click to view all" : undefined} activeRow={activeRow !== undefined && activeRow > 0 ? activeRow - 1 : undefined} />
       </Box>
@@ -467,6 +481,7 @@ const ToolResultLine = React.memo(function ToolResultLine({ message, diffExpandK
         {mcpServer ? <Text dimColor>{hl(0, ` (MCP: ${mcpServer})`)}</Text> : null}
         {summary ? <Text dimColor>{hl(0, ` ${summary}`)}</Text> : null}
         <Text dimColor>{hl(0, suffix)}</Text>
+        {durationSuffix ? <Text dimColor>{hl(0, durationSuffix)}</Text> : null}
       </HoverText>
       {preview ? (
         <Text>

@@ -60,7 +60,7 @@ import {
   attachDroppedImages,
 } from "./utils/attachments.js";
 import { getAttachment, clearAttachmentRegistry, compactImageAttachments, unregisterAttachment, wasEvicted } from "./utils/attachment-registry.js";
-import { getRandomHint } from "./utils/hints.js";
+import { canRetryLastTurn, formatRetryErrorHint, getRandomHint } from "./utils/hints.js";
 import { getClipboardImage, type ClipboardImage } from "./utils/clipboard-image.js";
 import { getClipboardText } from "./utils/clipboard-text.js";
 import { useClipboardImageDetector } from "./hooks/use-paste-handler.js";
@@ -241,9 +241,10 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
   // footer. It stays uncontrolled: holding the offset in React state would mean
   // this component deciding where the end of the content is, which only the
   // box can measure — and would cost a re-render of the whole app per tick.
+  const { stdout } = useStdout();
   const docControls = useRef<ScrollBoxControls | null>(null);
-  const [termRows, setTermRows] = useState(process.stdout.rows || 24);
-  const [termCols, setTermCols] = useState(process.stdout.columns || 80);
+  const [termRows, setTermRows] = useState(stdout.rows || 24);
+  const [termCols, setTermCols] = useState(stdout.columns || 80);
   useEffect(() => {
     // macOS terminals (Cursor's xterm.js, iTerm2, Terminal.app) fire bursts of
     // resize events — often with identical or no-op dimensions — on focus, wake
@@ -254,14 +255,14 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     // Two guards defuse it: drop resizes that don't actually change the reported
     // size, and coalesce any remaining burst into a single trailing update on
     // the next tick so N events cost one render, not N.
-    let lastRows = process.stdout.rows || 24;
-    let lastCols = process.stdout.columns || 80;
+    let lastRows = stdout.rows || 24;
+    let lastCols = stdout.columns || 80;
     let scheduled: ReturnType<typeof setTimeout> | undefined;
 
     const apply = () => {
       scheduled = undefined;
-      const rows = process.stdout.rows || 24;
-      const cols = process.stdout.columns || 80;
+      const rows = stdout.rows || 24;
+      const cols = stdout.columns || 80;
       if (rows === lastRows && cols === lastCols) return;
       lastRows = rows;
       lastCols = cols;
@@ -270,8 +271,8 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     };
 
     const onResize = () => {
-      const rows = process.stdout.rows || 24;
-      const cols = process.stdout.columns || 80;
+      const rows = stdout.rows || 24;
+      const cols = stdout.columns || 80;
       // No-op resize (same dimensions): ignore entirely.
       if (rows === lastRows && cols === lastCols) return;
       // Coalesce a burst: the last event in the tick wins.
@@ -279,12 +280,12 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
       scheduled = setTimeout(apply, 16);
     };
 
-    process.stdout.on("resize", onResize);
+    stdout.on("resize", onResize);
     return () => {
       if (scheduled) clearTimeout(scheduled);
-      process.stdout.off("resize", onResize);
+      stdout.off("resize", onResize);
     };
-  }, []);
+  }, [stdout]);
   const [showCompactionSummary, setShowCompactionSummary] = useState(false);
   const [runningShellCommand, setRunningShellCommand] = useState<string | null>(null);
   const workflowAbortRef = useRef<AbortController | null>(null);
@@ -369,6 +370,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     isLoading,
     toolCalls,
     error,
+    errorRetryable,
     mcpAuthWarning,
     mcpStartupWarnings,
     pendingConfirmation,
@@ -453,13 +455,33 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     setFeedback(previous => [{ text, severity }, ...previous.filter(notice =>
       notice.text !== text || notice.severity !== severity)].slice(0, 10));
   }, []);
+  const hasLastUserPrompt = useMemo(() => {
+    const lastUser = [...messages].reverse().find((message) => message.role === "user");
+    return Boolean(lastUser?.sourceText ?? lastUser?.content);
+  }, [messages]);
+  // Reads the same busy refs as the Ctrl+R handler; starting a request, workflow, or shell
+  // command also flips React state (isLoading, queue, or composer), keeping this hint in sync.
+  const retryActionHint =
+    errorRetryable &&
+    canRetryLastTurn({
+      isLoading,
+      hasPendingConfirmation: Boolean(pendingConfirmation),
+      hasPendingRequest: requestPendingRef.current,
+      hasActiveWorkflow: Boolean(workflowAbortRef.current),
+      hasActiveShell: Boolean(shellAbortRef.current),
+      queueLength: queuedRequests.length,
+      promptLength: (readPromptRef.current?.() ?? input).length,
+      hasLastUserPrompt,
+    })
+      ? formatRetryErrorHint(keybindings)
+      : "";
   const notices = useMemo((): SessionNotice[] => [
     ...feedback,
-    ...(error ? [{ severity: "error" as const, text: error }] : []),
+    ...(error ? [{ severity: "error" as const, text: error, ...(retryActionHint ? { actionHint: retryActionHint } : {}) }] : []),
     ...(mcpAuthWarning ? [{ severity: "warning" as const, text: mcpAuthWarning }] : []),
     ...(mcpStartupWarnings ?? []).map(text => ({ severity: "warning" as const, text })),
     ...(startupWarning ? [{ severity: "warning" as const, text: startupWarning }] : []),
-  ], [feedback, error, mcpAuthWarning, mcpStartupWarnings, startupWarning]);
+  ], [feedback, error, retryActionHint, mcpAuthWarning, mcpStartupWarnings, startupWarning]);
   const [copyNotice, setCopyNotice] = useState<ClipboardNotice | null>(null);
   const [queuedCommandNotice, setQueuedCommandNotice] = useState<string | null>(null);
   const [hasNewOutput, setHasNewOutput] = useState(false);
@@ -480,7 +502,6 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
   useEffect(() => () => {
     if (queuedCommandNoticeTimer.current) clearTimeout(queuedCommandNoticeTimer.current);
   }, []);
-  const { stdout } = useStdout();
   const { stdin, setMouseMotionTracking } = useStdin();
 
   useEffect(() => {
@@ -1378,7 +1399,18 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
       return;
     }
     // Retry bypasses handleSubmit serialization, so refuse it while any foreground owner or queue exists.
-    if (match.action === "retryLastTurn" && !isLoading && !pendingConfirmation && !requestPendingRef.current && !workflowAbortRef.current && !shellAbortRef.current && queueRef.current.length === 0 && (readPromptRef.current?.() ?? input).length === 0) {
+    if (
+      match.action === "retryLastTurn" &&
+      canRetryLastTurn({
+        isLoading,
+        hasPendingConfirmation: Boolean(pendingConfirmation),
+        hasPendingRequest: requestPendingRef.current,
+        hasActiveWorkflow: Boolean(workflowAbortRef.current),
+        hasActiveShell: Boolean(shellAbortRef.current),
+        queueLength: queueRef.current.length,
+        promptLength: (readPromptRef.current?.() ?? input).length,
+      })
+    ) {
       const lastMessage = [...messages].reverse().find((message) => message.role === "user");
       const lastPrompt = lastMessage?.sourceText ?? lastMessage?.content;
       if (lastPrompt) submit(lastPrompt);
@@ -2706,6 +2738,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
         <Box flexDirection="column" ref={statusRef}>
           <SessionNoticeLine notices={notices} columns={termCols} />
           <StatusBar
+            columns={termCols}
             copyNotice={copyNotice}
             queuedCommandNotice={queuedCommandNotice}
             isPaused={isGenerationPaused || !!pendingConfirmation}
