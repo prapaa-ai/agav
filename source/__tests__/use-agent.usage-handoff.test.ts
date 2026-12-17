@@ -129,7 +129,10 @@ describe("worker usage handoff from the UI", () => {
 
     await finishWorker(created!);
     // The worker's snapshot now carries the earlier requests too, so nothing is lost.
-    await ui.until(() => ui.agent().getUsageAttribution()?.requests === 5);
+    // The attribution is a ref, updated as soon as the snapshot arrives, but tokenUsage is
+    // rendered state that only reflects it after the next render, so wait for both.
+    await ui.until(() => ui.agent().getUsageAttribution()?.requests === 5
+      && ui.agent().tokenUsage.inputTokens !== usage.inputTokens);
     expect(ui.agent().getUsageAttribution()!.components.builtinTools).toBe(5 * 400);
     expect(ui.agent().tokenUsage.inputTokens).toBe(2_300);
   });
