@@ -61,6 +61,7 @@ describe("NvidiaProvider client configuration", () => {
     expect(provider.name).toBe("nvidia");
     expect(capturedClientOptions).toEqual({
       apiKey: "test-nvidia-key",
+      maxRetries: 0,
       baseURL: "https://integrate.api.nvidia.com/v1",
       defaultHeaders: undefined,
     });
