@@ -453,7 +453,7 @@ export async function pickSession(
     const isPendingDelete = pendingDeleteId !== null && selectedSession?.id === pendingDeleteId;
     const editHint = active ? "r rename" : "d del · r rename";
     const confirmHint = isPendingDelete
-      ? `\x1b[1;31m  ⚠ Press d again to delete "${sanitizeTitle(selectedSession.title.replace(/\n/g, " "), Math.max(8, cols - 58), false)}"\x1b[0m\x1b[2m · any other key cancels\x1b[0m`
+      ? `\x1b[1;31m  ⚠ Press d again to delete "${sanitizeTitle(selectedSession.title.replace(/\n/g, " "), Math.max(8, cols - 58), false)}"\x1b[0m\x1b[2m · esc to cancel\x1b[0m`
       : "";
     lines.push(operationError
       ? `  \x1b[31m${operationError}\x1b[0m`
@@ -1127,8 +1127,10 @@ export async function pickSession(
     }): boolean | "resume" {
       const pressed = pressedRow;
       pressedRow = undefined;
-      const clearedPendingDelete = pendingDeleteId !== null;
-      pendingDeleteId = null;
+      // Plain pointer motion only cancels a pending delete if it moves the selection (below).
+      const motion = ev.button === 35;
+      const clearedPendingDelete = pendingDeleteId !== null && !motion;
+      if (!motion) pendingDeleteId = null;
       if (ev.release) {
         return ev.button === 0 && pressed && ev.x === pressed.x && ev.y === pressed.y
           && items[visibleRowIndex(ev.y)] === pressed.session ? "resume" : clearedPendingDelete;
@@ -1183,7 +1185,12 @@ export async function pickSession(
       }
 
       // Button-free motion selects without blurring search or activating a row.
-      return (ev.button === 35 && selectVisibleRow(ev.y)) || clearedPendingDelete;
+      if (motion) {
+        const moved = selectVisibleRow(ev.y);
+        if (moved) pendingDeleteId = null;
+        return moved;
+      }
+      return clearedPendingDelete;
     }
 
     function visibleRowIndex(y: number): number {
@@ -1272,6 +1279,11 @@ export async function pickSession(
       // ── List mode (search bar NOT focused) ──────────────────────────────
       const clearedPendingDelete = pendingDeleteId !== null && key !== "d" && key !== "D";
       if (clearedPendingDelete) pendingDeleteId = null;
+      // Esc first backs out of a pending delete; a second Esc closes the picker.
+      if (key === "\x1b" && clearedPendingDelete) {
+        render();
+        return false;
+      }
 
       // Esc or "q" cancels the picker. With the search bar unfocused, "q" is a
       // safe immediate-cancel alias (it can never be part of a typed query).

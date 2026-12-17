@@ -230,4 +230,78 @@ describe("session picker delete confirmation", () => {
     expect(await promise).toBeNull();
     activePromise = null;
   });
+
+  it("backs out of a pending delete with Esc and keeps the picker open", async () => {
+    const sessions = makeSessions();
+    const promise = (activePromise = pickSession(sessions));
+    let settled = false;
+    void promise.then(() => { settled = true; });
+    await tick();
+
+    stdin.send("d");
+    await tick();
+    const output = stdout.chunks.join("");
+    expect(output).toContain("esc to cancel");
+
+    stdin.send("\x1b");
+    await new Promise((r) => setTimeout(r, 100)); // a lone Esc is dispatched after the escape timeout
+    expect(settled).toBe(false);
+    stdin.send("d");
+    await tick();
+    expect(deleteSession).not.toHaveBeenCalled(); // re-armed, not deleted
+
+    stdin.send("q");
+    expect(await promise).toBeNull();
+    activePromise = null;
+  });
+
+  it("keeps a pending delete through pointer motion over the same row", async () => {
+    const sessions = makeSessions();
+    const promise = (activePromise = pickSession(sessions));
+    await tick();
+
+    stdin.send("d");
+    await tick();
+    expect(deleteSession).not.toHaveBeenCalled();
+
+    // Plain pointer motion over the already-selected first row (row 8).
+    stdin.send("\x1b[<35;10;8M");
+    await tick();
+
+    stdin.send("d");
+    await tick();
+    expect(deleteSession).toHaveBeenCalledTimes(1);
+    expect(deleteSession).toHaveBeenCalledWith(sessions[0]!.id);
+
+    stdin.send("q");
+    expect(await promise).toBeNull();
+    activePromise = null;
+  });
+
+  it("cancels pending delete when pointer motion moves selection to another row", async () => {
+    const sessions = makeSessions();
+    const promise = (activePromise = pickSession(sessions));
+    await tick();
+
+    stdin.send("d");
+    await tick();
+    expect(deleteSession).not.toHaveBeenCalled();
+
+    // Plain pointer motion over the second session row (row 9) moves selection.
+    stdin.send("\x1b[<35;10;9M");
+    await tick();
+
+    stdin.send("d");
+    await tick();
+    expect(deleteSession).not.toHaveBeenCalled();
+
+    stdin.send("d");
+    await tick();
+    expect(deleteSession).toHaveBeenCalledTimes(1);
+    expect(deleteSession).toHaveBeenCalledWith(sessions[1]!.id);
+
+    stdin.send("q");
+    expect(await promise).toBeNull();
+    activePromise = null;
+  });
 });
