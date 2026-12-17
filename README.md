@@ -118,6 +118,7 @@ You can verify the work. Agav creates and tracks plans, keeps sessions resumable
 * **Memory** — cross-session memories per project: user preferences, feedback, project decisions, references.
 * **Voice input** — `/voice` dictates an editable prompt with offline, English-only transcription. No FFmpeg, Python, or extra setup.
 * **Background jobs** — opt-in `run_background_job` and `/job` keep long-running commands and cron schedules alive beyond a single turn.
+* **Cloud sessions** — `agav cloud` syncs your repo to a hosted or self-hosted Agav Cloud server, streams SSE output with inline tool approvals, and applies remote diffs locally via `git apply`.
 * **Repository-aware editing** — LSP queries, notebook support, test running, `/undo`, and planning UI.
 
 ## Quick links
