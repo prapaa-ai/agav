@@ -61,11 +61,7 @@ The table records the results of the interactive checks performed in Cursor.
 ## 3. Headless CLI walkthrough
 
 **Headless status:** **PASS** in Cursor (Grok Build) on Windows using its integrated PowerShell terminal, with Agav v0.3.0. A basic `agav run` command returned `OK` with exit code `0`. This confirms basic headless execution, but does not verify permission enforcement.
-### Review-only command (`agav run`)
 
-Run a read-only investigation with write operations blocked:
-
-```bash
 ### Review-only command (`agav run`)
 
 Run a read-only investigation with write operations blocked:
@@ -80,10 +76,10 @@ $env:AGAV_PERMISSION = '{"*":"deny","read_file":"allow","list_directory":"allow"
 agav run "review recent changes in the working directory"
 Remove-Item Env:AGAV_PERMISSION
 ```
-```
 
 - **Working directory:** The headless process runs in the directory from which its shell was launched. On startup, Agav creates or refreshes `.agav/config.json` there (its self-documenting project config), so expect that file in `git status`. The directory used for this guide's checks was not recorded.
 - **Permissions:** The allowlist (`--permission` or `AGAV_PERMISSION`, `{"*":"deny","read_file":"allow","list_directory":"allow","grep_search":"allow","find_files":"allow"}`) blocks file edits and shell commands, so other repository files stay unchanged. Agav's own state can still change: `save_memory` is always allowed and writes to `~/.agav`. `--deny-writes` is not currently applied in headless mode.
+
 ### Pipe mode with stdout / stderr separation (`agav -P`)
 
 Headless pipe mode is implemented to separate output streams. The example below documents pipe mode behavior; it has not been tested as part of this walkthrough.
