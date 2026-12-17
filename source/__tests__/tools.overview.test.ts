@@ -10,6 +10,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 
 import { readdir, readFile } from "node:fs/promises";
 import { formatTree, overviewTool } from "../tools/overview.js";
+import { FILE_SCAN_SKIP_DIRS } from "../utils/file-scan-directories.js";
 
 let directory: string;
 let path: string;
@@ -291,5 +292,93 @@ describe("platform-aware tree grouping", () => {
       "/",
     );
     expect(unixTree).toBe(["./", "  a\\b.ts — ok()", "src/", "  weird\\file.ts"].join("\n"));
+  });
+});
+
+describe("overview performance and safety guards", () => {
+  it("skips reading files larger than 512 KB while keeping them in the tree without symbols", async () => {
+    const hugeLine = "export function hugeSymbol() {}\n";
+    const hugeContent = hugeLine + "// " + "x".repeat(512 * 1024);
+    await file("huge.ts", hugeContent);
+    await file("small.ts", "export function smallSymbol() {}");
+
+    const result = await overviewTool.execute({ path });
+    expect(result.isError).toBe(false);
+    expect(result.output).toBe(
+      "2 files, 1 symbols\n\n./\n  huge.ts\n  small.ts — smallSymbol()",
+    );
+    expect(readFile).toHaveBeenCalledTimes(1);
+    expect(readFile).not.toHaveBeenCalledWith(join(directory, "huge.ts"), expect.anything());
+  });
+
+  it("skips symbol extraction for minified files with lines over 1000 chars while keeping them in the tree", async () => {
+    const minified = `export function minFn() {}\nconst bundle = "${"a".repeat(1001)}";`;
+    const boundary = `export function okFn() {}\r\n// ${"b".repeat(997)}\r\n`;
+    await file("vendor.min.js", minified);
+    await file("normal.ts", boundary);
+
+    const result = await overviewTool.execute({ path });
+    expect(result.isError).toBe(false);
+    expect(result.output).toBe(
+      "2 files, 1 symbols\n\n./\n  normal.ts — okFn()\n  vendor.min.js",
+    );
+  });
+
+  it("reads files concurrently up to the concurrency cap while preserving deterministic order", async () => {
+    await file("a-dir/first.ts", "export function firstFn() {}");
+    await file("b-dir/second.ts", "export function secondFn() {}");
+    for (let i = 0; i < 24; i++) {
+      await file(`file-${String(i).padStart(2, "0")}.ts`, `export function fn${i}() {}`);
+    }
+
+    const actualReadFile = vi.mocked(readFile).getMockImplementation()!;
+    let inFlight = 0;
+    let maxInFlight = 0;
+
+    vi.mocked(readFile).mockImplementation((async (filePath: any, options: any) => {
+      inFlight++;
+      if (inFlight > maxInFlight) maxInFlight = inFlight;
+      // Delay earlier files longer than later files to prove ordering is preserved
+      const name = String(filePath);
+      const delayMs = name.includes("first.ts") ? 25 : name.includes("second.ts") ? 15 : 5;
+      await new Promise((r) => setTimeout(r, delayMs));
+      try {
+        return await actualReadFile(filePath, options);
+      } finally {
+        inFlight--;
+      }
+    }) as typeof readFile);
+
+    try {
+      const result = await overviewTool.execute({ path });
+      expect(result.isError).toBe(false);
+      expect(maxInFlight).toBeGreaterThan(1);
+      expect(maxInFlight).toBeLessThanOrEqual(16);
+
+      const lines = result.output.split("\n");
+      const aDirIdx = lines.indexOf("a-dir/");
+      const bDirIdx = lines.indexOf("b-dir/");
+      const rootDirIdx = lines.indexOf("./");
+      expect(aDirIdx).toBeGreaterThan(0);
+      expect(bDirIdx).toBeGreaterThan(aDirIdx);
+      expect(rootDirIdx).toBeGreaterThan(bDirIdx);
+      expect(lines[aDirIdx + 1]).toBe("  first.ts — firstFn()");
+      expect(lines[bDirIdx + 1]).toBe("  second.ts — secondFn()");
+      expect(lines[rootDirIdx + 1]).toBe("  file-00.ts — fn0()");
+      expect(lines[rootDirIdx + 24]).toBe("  file-23.ts — fn23()");
+    } finally {
+      vi.mocked(readFile).mockImplementation(actualReadFile);
+    }
+  });
+
+  it("skips every directory in FILE_SCAN_SKIP_DIRS even with include_hidden enabled", async () => {
+    await file("kept.ts", "export function keptFn() {}");
+    for (const dir of FILE_SCAN_SKIP_DIRS) {
+      await file(`${dir}/ignored.ts`, "export function ignoredFn() {}");
+    }
+
+    const result = await overviewTool.execute({ path, include_hidden: true });
+    expect(result.isError).toBe(false);
+    expect(result.output).toBe("1 files, 1 symbols\n\n./\n  kept.ts — keptFn()");
   });
 });

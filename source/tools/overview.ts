@@ -1,12 +1,21 @@
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join, relative, extname, resolve, sep } from "node:path";
+import { FILE_SCAN_SKIP_DIRS } from "../utils/file-scan-directories.js";
 import type { ToolDefinition, ToolResult } from "./types.js";
 
 const SKIP_DIRS = new Set([
-  "node_modules", ".git", "build", "dist", ".next", ".agav",
-  ".agav-worktrees", "coverage", "__pycache__", ".venv", "venv",
-  "target", ".cache", ".turbo",
+  ...FILE_SCAN_SKIP_DIRS,
+  ".agav",
+  ".agav-worktrees",
+  "venv",
+  "target",
+  ".cache",
+  ".turbo",
 ]);
+
+const MAX_SYMBOL_FILE_BYTES = 512 * 1024;
+const MAX_SYMBOL_LINE_LENGTH = 1000;
+const SYMBOL_READ_CONCURRENCY = 16;
 
 const SOURCE_EXTS = new Set([
   ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
@@ -43,6 +52,26 @@ const SYMBOL_PATTERNS: [RegExp, (m: RegExpMatchArray) => string][] = [
   [/^pub\s+trait\s+(\w+)/gm, (m) => `${m[1]} (trait)`],
 ];
 
+interface FileEntry {
+  fullPath: string;
+  relPath: string;
+}
+
+function looksMinified(content: string): boolean {
+  let lineStart = 0;
+  while (lineStart < content.length) {
+    let lineEnd = content.indexOf("\n", lineStart);
+    if (lineEnd === -1) lineEnd = content.length;
+    const effectiveEnd =
+      lineEnd > lineStart && content.charCodeAt(lineEnd - 1) === 13 ? lineEnd - 1 : lineEnd;
+    if (effectiveEnd - lineStart > MAX_SYMBOL_LINE_LENGTH) {
+      return true;
+    }
+    lineStart = lineEnd + 1;
+  }
+  return false;
+}
+
 /** Collect lightweight symbol names from a source file without parsing full syntax trees. */
 function extractSymbols(content: string): string[] {
   const symbols: string[] = [];
@@ -59,17 +88,52 @@ function extractSymbols(content: string): string[] {
   return symbols;
 }
 
+async function extractFileSymbols(fullPath: string): Promise<string[]> {
+  try {
+    const fileStat = await stat(fullPath);
+    if (fileStat.size > MAX_SYMBOL_FILE_BYTES) {
+      return [];
+    }
+    const content = await readFile(fullPath, "utf-8");
+    if (looksMinified(content)) {
+      return [];
+    }
+    return extractSymbols(content);
+  } catch {
+    return [];
+  }
+}
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+
+  async function worker(): Promise<void> {
+    while (nextIndex < items.length) {
+      const current = nextIndex++;
+      results[current] = await fn(items[current]!);
+    }
+  }
+
+  const workerCount = Math.min(concurrency, items.length);
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  return results;
+}
+
 async function walkDir(
   dir: string,
   basePath: string,
-  results: FileSymbols[],
+  entriesOut: FileEntry[],
   maxFiles: number,
   maxDepth: number,
-  includeSymbols: boolean,
   includeHidden: boolean,
   depth = 0,
 ): Promise<void> {
-  if (results.length >= maxFiles) return;
+  if (entriesOut.length >= maxFiles) return;
 
   let entries;
   try {
@@ -85,26 +149,16 @@ async function walkDir(
   });
 
   for (const entry of entries) {
-    if (results.length >= maxFiles) return;
+    if (entriesOut.length >= maxFiles) return;
 
     if (!includeHidden && entry.name.startsWith(".")) continue;
 
     if (entry.isDirectory()) {
       if (depth >= maxDepth || SKIP_DIRS.has(entry.name)) continue;
-      await walkDir(join(dir, entry.name), basePath, results, maxFiles, maxDepth, includeSymbols, includeHidden, depth + 1);
+      await walkDir(join(dir, entry.name), basePath, entriesOut, maxFiles, maxDepth, includeHidden, depth + 1);
     } else if (SOURCE_EXTS.has(extname(entry.name))) {
-      const filePath = relative(basePath, join(dir, entry.name));
-      if (!includeSymbols) {
-        results.push({ path: filePath, symbols: [] });
-        continue;
-      }
-      try {
-        const content = await readFile(join(dir, entry.name), "utf-8");
-        const symbols = extractSymbols(content);
-        results.push({ path: filePath, symbols });
-      } catch {
-        results.push({ path: filePath, symbols: [] });
-      }
+      const fullPath = join(dir, entry.name);
+      entriesOut.push({ fullPath, relPath: relative(basePath, fullPath) });
     }
   }
 }
@@ -185,7 +239,7 @@ export const overviewTool: ToolDefinition = {
     const maxDepth = input.depth === undefined ? Infinity : input.depth as number;
     const searchPath = String(input.path ?? ".");
     const maxFiles = 200;
-    const results: FileSymbols[] = [];
+    const files: FileEntry[] = [];
 
     const absPath = resolve(searchPath);
 
@@ -195,11 +249,18 @@ export const overviewTool: ToolDefinition = {
       return { output: `Directory not found: ${searchPath}`, isError: true };
     }
 
-    await walkDir(absPath, absPath, results, maxFiles, maxDepth, includeSymbols, input.include_hidden === true);
+    await walkDir(absPath, absPath, files, maxFiles, maxDepth, input.include_hidden === true);
 
-    if (results.length === 0) {
+    if (files.length === 0) {
       return { output: "No source files found.", isError: false };
     }
+
+    const results: FileSymbols[] = includeSymbols
+      ? await mapWithConcurrency(files, SYMBOL_READ_CONCURRENCY, async (entry) => ({
+          path: entry.relPath,
+          symbols: await extractFileSymbols(entry.fullPath),
+        }))
+      : files.map((entry) => ({ path: entry.relPath, symbols: [] }));
 
     const tree = formatTree(results);
     const summary = includeSymbols
