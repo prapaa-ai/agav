@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { getRandomHint } from "../utils/hints.js";
-import { DEFAULT_KEYBINDINGS } from "../config/keybindings.js";
+import { canRetryLastTurn, formatRetryErrorHint, getRandomHint } from "../utils/hints.js";
+import { DEFAULT_KEYBINDINGS, type Keybindings } from "../config/keybindings.js";
 import { setKeyLabelStyle } from "../utils/key-labels.js";
 
 // Pin how keys are written so these assertions read the same on every platform.
@@ -85,5 +85,49 @@ describe("getRandomHint key names", () => {
     expect(pc).toContain("Ctrl+V pastes an image from clipboard");
     expect(pc).toContain("Ctrl+click opens a file path, URL, or attachment tile");
     for (const hint of pc) expect(hint).not.toMatch(/[⌘⌃⌥⇧]|Cmd/);
+  });
+});
+
+describe("retryLastTurn hints and eligibility", () => {
+  it("formats the default and custom retry hint and omits it when unbound", () => {
+    expect(formatRetryErrorHint(DEFAULT_KEYBINDINGS)).toBe("⌃R to retry");
+
+    const custom: Keybindings = { ...DEFAULT_KEYBINDINGS, retryLastTurn: ["ctrl+y"] };
+    expect(formatRetryErrorHint(custom)).toBe("⌃Y to retry");
+
+    const unbound: Keybindings = { ...DEFAULT_KEYBINDINGS, retryLastTurn: [] };
+    expect(formatRetryErrorHint(unbound)).toBe("");
+  });
+
+  it("includes retryLastTurn in rotating tips when bound and omits it when unbound", () => {
+    const boundHints = collectHints(() => getRandomHint(DEFAULT_KEYBINDINGS));
+    expect(boundHints).toContain("⌃R retries the last prompt");
+
+    const unbound: Keybindings = { ...DEFAULT_KEYBINDINGS, retryLastTurn: [] };
+    for (const hint of collectHints(() => getRandomHint(unbound))) {
+      expect(hint).not.toContain("retries the last prompt");
+    }
+  });
+
+  it("checks retry eligibility consistently across blocking conditions", () => {
+    const base = {
+      isLoading: false,
+      hasPendingConfirmation: false,
+      hasPendingRequest: false,
+      hasActiveWorkflow: false,
+      hasActiveShell: false,
+      queueLength: 0,
+      promptLength: 0,
+      hasLastUserPrompt: true,
+    };
+    expect(canRetryLastTurn(base)).toBe(true);
+    expect(canRetryLastTurn({ ...base, isLoading: true })).toBe(false);
+    expect(canRetryLastTurn({ ...base, hasPendingConfirmation: true })).toBe(false);
+    expect(canRetryLastTurn({ ...base, hasPendingRequest: true })).toBe(false);
+    expect(canRetryLastTurn({ ...base, hasActiveWorkflow: true })).toBe(false);
+    expect(canRetryLastTurn({ ...base, hasActiveShell: true })).toBe(false);
+    expect(canRetryLastTurn({ ...base, queueLength: 1 })).toBe(false);
+    expect(canRetryLastTurn({ ...base, promptLength: 3 })).toBe(false);
+    expect(canRetryLastTurn({ ...base, hasLastUserPrompt: false })).toBe(false);
   });
 });
