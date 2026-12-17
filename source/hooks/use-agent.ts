@@ -194,6 +194,7 @@ interface UseAgentReturn {
   isLoading: boolean;
   toolCalls: ToolCallInfo[];
   error: string | null;
+  errorRetryable: boolean;
   mcpAuthWarning: string | null;
   mcpStartupWarnings: string[];
   pendingConfirmation: PendingConfirmation | null;
@@ -313,7 +314,12 @@ export function useAgent(
     return duration;
   }, []);
   const [toolCalls, setToolCalls] = useState<ToolCallInfo[]>([]);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setErrorState] = useState<string | null>(null);
+  const [errorRetryable, setErrorRetryable] = useState(false);
+  const setError = useCallback((message: string | null, retryable = false) => {
+    setErrorState(message);
+    setErrorRetryable(Boolean(message) && retryable);
+  }, []);
   const [pendingConfirmation, setPendingConfirmation] = useState<PendingConfirmation | null>(null);
   const pendingConfirmationRef = useRef<PendingConfirmation | null>(null);
   const activeToolCallsRef = useRef<Array<{
@@ -1886,9 +1892,10 @@ export function useAgent(
                 if (abortController.signal.aborted) throw event.error;
                 flushPartialText();
                 const errorMsg = event.error.message || "Unknown error";
-                setError(errorMsg);
+                const authFailure = isAuthFailure(event.error);
+                setError(errorMsg, !skillInvocation && !authFailure && event.reason !== "iterations_exhausted");
                 // A rejected key: point at the setting to fix, never at the key itself.
-                const authHint = isAuthFailure(event.error) ? `\n${rejectedKeyHint(configRef.current)}` : "";
+                const authHint = authFailure ? `\n${rejectedKeyHint(configRef.current)}` : "";
                 setMessages((prev) => [
                   ...prev,
                   {
@@ -1922,7 +1929,7 @@ export function useAgent(
           } else {
             flushPartialText();
             const errMsg = err instanceof Error ? err.message : String(err);
-            setError(errMsg || "Unknown error");
+            setError(errMsg || "Unknown error", !skillInvocation);
             setMessages((prev) => [
               ...prev,
               {
@@ -2194,6 +2201,7 @@ export function useAgent(
     isLoading: isLoading || attachment.live,
     toolCalls,
     error,
+    errorRetryable,
     mcpAuthWarning,
     mcpStartupWarnings,
     pendingConfirmation: attachedConfirmationRef.current ?? pendingConfirmation,
