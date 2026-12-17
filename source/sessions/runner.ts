@@ -366,6 +366,10 @@ export function startSessionExecution(id: string, deps: SessionExecutionDeps): S
               try { call.input = JSON.parse(call.argsJson); } catch { /* Partial arguments are not JSON yet. */ }
             }
           }
+          if (event.type === "tool_output") {
+            const call = live.toolCalls?.find(call => call.toolCallId === event.toolCallId);
+            if (call) call.latestOutput = event.output;
+          }
           if (event.type === "tool_confirmation_request") {
             const call = live.toolCalls?.find(call => call.toolCallId === event.toolCallId);
             if (call) { call.input = event.input; call.diffLines = event.diffLines; }
@@ -377,6 +381,7 @@ export function startSessionExecution(id: string, deps: SessionExecutionDeps): S
               call.status = event.isError ? "error" : "done";
               call.result = event.output;
               call.diffLines = event.diffLines;
+              delete call.latestOutput;
             }
           }
           if (event.type === "streaming_text") live.streamingText = (live.streamingText ?? "") + event.text;

@@ -15,6 +15,8 @@ export interface ToolCallInfo {
   diffLines?: DiffLine[];
   /** Epoch ms when the call started running; drives the elapsed-time label. */
   startedAt?: number;
+  /** Latest sanitized single-line output emitted while the tool is running. */
+  latestOutput?: string;
 }
 
 interface Props {

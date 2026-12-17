@@ -1619,6 +1619,14 @@ export function useAgent(
                 );
                 break;
 
+              case "tool_output":
+                setToolCalls((prev) =>
+                  prev.map((tc) =>
+                    tc.toolCallId === event.toolCallId ? { ...tc, latestOutput: event.output } : tc,
+                  ),
+                );
+                break;
+
               case "tool_confirmation_request":
                 // The loop is paused — it's awaiting confirmToolCallback
                 break;
@@ -1645,7 +1653,7 @@ export function useAgent(
                       : tc.toolName === resultToolName && tc.status === "running";
                     if (isMatch) {
                       matched = true;
-                      return { ...tc, status: resultIsError ? "error" as const : "done" as const, result: resultOutput };
+                      return { ...tc, status: resultIsError ? "error" as const : "done" as const, result: resultOutput, latestOutput: undefined };
                     }
                     return tc;
                   });
@@ -1690,7 +1698,9 @@ export function useAgent(
                 currentThinking = "";
                 setStreamingText("");
                 setThinkingText("");
-                setToolCalls([]);
+                // Keep running tool calls visible across confirmation and execution;
+                // drop only finished calls from earlier rounds (matches sessions/runner).
+                setToolCalls((prev) => prev.filter((tc) => tc.status === "running"));
                 break;
               }
 
@@ -1718,6 +1728,7 @@ export function useAgent(
                 setIsLoading(false);
                 showTurnSummary(finalizeTurnTimer(), false);
                 setSubagentStates([]);
+                setToolCalls([]);
                 setTokenUsage((currentUsage) => {
                   if (abortController.signal.aborted || requestEpoch !== requestEpochRef.current) return currentUsage;
                   saveSession(
