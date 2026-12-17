@@ -1,4 +1,4 @@
-import { readdir, readFile, stat } from "node:fs/promises";
+import { open, readdir, stat } from "node:fs/promises";
 import { join, relative, extname, resolve, sep } from "node:path";
 import { FILE_SCAN_SKIP_DIRS } from "../utils/file-scan-directories.js";
 import type { ToolDefinition, ToolResult } from "./types.js";
@@ -14,7 +14,10 @@ const SKIP_DIRS = new Set([
 ]);
 
 const MAX_SYMBOL_FILE_BYTES = 512 * 1024;
+const MIN_MINIFIED_CHARS = 20 * 1024;
 const MAX_SYMBOL_LINE_LENGTH = 1000;
+const MINIFIED_AVG_LINE_LENGTH = 500;
+const MINIFIED_LONG_LINE_COUNT = 3;
 const SYMBOL_READ_CONCURRENCY = 16;
 
 const SOURCE_EXTS = new Set([
@@ -32,6 +35,7 @@ const SOURCE_EXTS = new Set([
 interface FileSymbols {
   path: string;
   symbols: string[];
+  skipReason?: string;
 }
 
 const SYMBOL_PATTERNS: [RegExp, (m: RegExpMatchArray) => string][] = [
@@ -57,19 +61,37 @@ interface FileEntry {
   relPath: string;
 }
 
+/**
+ * Detect minified bundles without false-positiving on ordinary hand-written
+ * source files that happen to contain a single long regex, SVG, or data URL.
+ */
 function looksMinified(content: string): boolean {
+  if (content.length < MIN_MINIFIED_CHARS) return false;
   let lineStart = 0;
+  let lineCount = 0;
+  let longLines = 0;
+  let longLineChars = 0;
   while (lineStart < content.length) {
     let lineEnd = content.indexOf("\n", lineStart);
     if (lineEnd === -1) lineEnd = content.length;
     const effectiveEnd =
       lineEnd > lineStart && content.charCodeAt(lineEnd - 1) === 13 ? lineEnd - 1 : lineEnd;
-    if (effectiveEnd - lineStart > MAX_SYMBOL_LINE_LENGTH) {
-      return true;
+    const lineLen = effectiveEnd - lineStart;
+    lineCount++;
+    if (lineLen > MAX_SYMBOL_LINE_LENGTH) {
+      longLines++;
+      longLineChars += lineLen;
+      if (longLines >= MINIFIED_LONG_LINE_COUNT) {
+        return true;
+      }
     }
     lineStart = lineEnd + 1;
   }
-  return false;
+  if (longLines === 0) return false;
+  return (
+    content.length / lineCount > MINIFIED_AVG_LINE_LENGTH ||
+    longLineChars * 2 > content.length
+  );
 }
 
 /** Collect lightweight symbol names from a source file without parsing full syntax trees. */
@@ -88,19 +110,42 @@ function extractSymbols(content: string): string[] {
   return symbols;
 }
 
-async function extractFileSymbols(fullPath: string): Promise<string[]> {
+async function extractFileSymbols(
+  fullPath: string,
+): Promise<{ symbols: string[]; skipReason?: string }> {
   try {
-    const fileStat = await stat(fullPath);
-    if (fileStat.size > MAX_SYMBOL_FILE_BYTES) {
-      return [];
+    const handle = await open(fullPath, "r");
+    let content: string;
+    try {
+      const { size } = await handle.stat();
+      if (size > MAX_SYMBOL_FILE_BYTES) {
+        return { symbols: [], skipReason: ">512 KB" };
+      }
+      const buffer = Buffer.alloc(size + 1);
+      let totalRead = 0;
+      while (totalRead < buffer.length) {
+        const { bytesRead } = await handle.read(
+          buffer,
+          totalRead,
+          buffer.length - totalRead,
+          totalRead,
+        );
+        if (bytesRead === 0) break;
+        totalRead += bytesRead;
+      }
+      if (totalRead > size || totalRead > MAX_SYMBOL_FILE_BYTES) {
+        return { symbols: [], skipReason: ">512 KB" };
+      }
+      content = buffer.toString("utf-8", 0, totalRead);
+    } finally {
+      await handle.close();
     }
-    const content = await readFile(fullPath, "utf-8");
     if (looksMinified(content)) {
-      return [];
+      return { symbols: [], skipReason: "minified" };
     }
-    return extractSymbols(content);
+    return { symbols: extractSymbols(content) };
   } catch {
-    return [];
+    return { symbols: [] };
   }
 }
 
@@ -182,6 +227,8 @@ export function formatTree(files: FileSymbols[], pathSep: string = sep): string 
       const fileName = parts[parts.length - 1]!;
       if (file.symbols.length > 0) {
         lines.push(`  ${fileName} — ${file.symbols.join(", ")}`);
+      } else if (file.skipReason) {
+        lines.push(`  ${fileName} (symbols skipped: ${file.skipReason})`);
       } else {
         lines.push(`  ${fileName}`);
       }
@@ -209,7 +256,8 @@ export const overviewTool: ToolDefinition = {
         },
         include_symbols: {
           type: "boolean",
-          description: "Read files to show symbols (default: true). Set to false for a structure-only map.",
+          description:
+            "Read files to show symbols (default: true). Files over 512 KB or detected as minified are listed without symbols and marked with a skip reason. Set to false for a structure-only map.",
         },
         include_hidden: {
           type: "boolean",
@@ -258,7 +306,7 @@ export const overviewTool: ToolDefinition = {
     const results: FileSymbols[] = includeSymbols
       ? await mapWithConcurrency(files, SYMBOL_READ_CONCURRENCY, async (entry) => ({
           path: entry.relPath,
-          symbols: await extractFileSymbols(entry.fullPath),
+          ...(await extractFileSymbols(entry.fullPath)),
         }))
       : files.map((entry) => ({ path: entry.relPath, symbols: [] }));
 

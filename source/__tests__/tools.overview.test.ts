@@ -5,10 +5,10 @@ import { join, relative } from "node:path";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
-  return { ...actual, readdir: vi.fn(actual.readdir), readFile: vi.fn(actual.readFile) };
+  return { ...actual, readdir: vi.fn(actual.readdir), open: vi.fn(actual.open) };
 });
 
-import { readdir, readFile } from "node:fs/promises";
+import { open, readdir } from "node:fs/promises";
 import { formatTree, overviewTool } from "../tools/overview.js";
 import { FILE_SCAN_SKIP_DIRS } from "../utils/file-scan-directories.js";
 
@@ -80,7 +80,7 @@ describe("structure-only overview", () => {
     expect(tree).toContain("child.ts");
     expect(tree).toContain("root.ts");
     expect(tree).not.toMatch(/deep\.ts|ignored\.ts|readme\.txt/);
-    expect(readFile).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
     expect(readdir).toHaveBeenCalledTimes(2);
   });
 
@@ -89,7 +89,7 @@ describe("structure-only overview", () => {
       output: "Invalid include_symbols: expected a boolean.", isError: true,
     });
     expect(readdir).not.toHaveBeenCalled();
-    expect(readFile).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
   });
 
   it("keeps explicit true equivalent to the default", async () => {
@@ -108,7 +108,7 @@ describe("structure-only overview", () => {
     expect(result.output).toContain("File limit reached (200)");
     expect(result.output).toContain("file-199.ts");
     expect(result.output).not.toContain("file-200.ts");
-    expect(readFile).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
   });
 });
 
@@ -119,7 +119,7 @@ describe("overview depth", () => {
     expect(result.isError).toBe(false);
     expect(result.output).toBe("1 files, 1 symbols\n\n./\n  root.ts — rootSymbol()");
     expect(readdir).toHaveBeenCalledTimes(1);
-    expect(readFile).toHaveBeenCalledTimes(1);
+    expect(open).toHaveBeenCalledTimes(1);
   });
 
   it("includes immediate subdirectories at depth 1, not grandchildren", async () => {
@@ -130,7 +130,7 @@ describe("overview depth", () => {
     expect(result.output).toContain("rootSymbol()");
     expect(result.output).not.toContain("DeepSymbol");
     expect(readdir).toHaveBeenCalledTimes(2);
-    expect(readFile).toHaveBeenCalledTimes(2);
+    expect(open).toHaveBeenCalledTimes(2);
   });
 
   it("includes files at the requested boundary and excludes deeper files", async () => {
@@ -158,7 +158,7 @@ describe("overview depth", () => {
       const result = await overviewTool.execute({ path, depth });
       expect(result).toEqual({ output: "Depth must be a non-negative safe integer.", isError: true });
       expect(readdir).not.toHaveBeenCalled();
-      expect(readFile).not.toHaveBeenCalled();
+      expect(open).not.toHaveBeenCalled();
     },
   );
 
@@ -203,7 +203,7 @@ describe("overview depth", () => {
     expect(result.output).not.toContain("root.ts");
     expect(readdir).toHaveBeenCalledTimes(2);
     expect(readdir).not.toHaveBeenCalledWith(join(process.cwd(), path, "z-later"), expect.anything());
-    expect(readFile).toHaveBeenCalledTimes(200);
+    expect(open).toHaveBeenCalledTimes(200);
   });
 
   it.each([199, 200, 201])("reports the cap conservatively for %s source files", async (count) => {
@@ -211,7 +211,7 @@ describe("overview depth", () => {
     const result = await overviewTool.execute({ path, depth: 0 });
     expect(result.isError).toBe(false);
     expect(result.output).toContain(`${Math.min(count, 200)} files, ${Math.min(count, 200)} symbols`);
-    expect(readFile).toHaveBeenCalledTimes(Math.min(count, 200));
+    expect(open).toHaveBeenCalledTimes(Math.min(count, 200));
     expect(result.output.includes("File limit reached (200)")).toBe(count >= 200);
     if (count >= 200) {
       expect(result.output).toContain("may be incomplete");
@@ -238,7 +238,7 @@ describe("hidden overview entries", () => {
     expect(expanded.output).toContain(".root.ts");
     expect(expanded.output).toContain("tool.ts");
     expect(expanded.output).not.toMatch(/hidden\.ts|ignored\.ts|cache\.ts/);
-    expect(readFile).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
   });
 
   it("rejects invalid flags before traversal", async () => {
@@ -296,31 +296,68 @@ describe("platform-aware tree grouping", () => {
 });
 
 describe("overview performance and safety guards", () => {
-  it("skips reading files larger than 512 KB while keeping them in the tree without symbols", async () => {
+  it("skips reading files larger than 512 KB and marks them with a skip reason", async () => {
     const hugeLine = "export function hugeSymbol() {}\n";
     const hugeContent = hugeLine + "// " + "x".repeat(512 * 1024);
     await file("huge.ts", hugeContent);
     await file("small.ts", "export function smallSymbol() {}");
 
-    const result = await overviewTool.execute({ path });
-    expect(result.isError).toBe(false);
-    expect(result.output).toBe(
-      "2 files, 1 symbols\n\n./\n  huge.ts\n  small.ts — smallSymbol()",
-    );
-    expect(readFile).toHaveBeenCalledTimes(1);
-    expect(readFile).not.toHaveBeenCalledWith(join(directory, "huge.ts"), expect.anything());
+    const actualOpen = vi.mocked(open).getMockImplementation()!;
+    const readPaths: string[] = [];
+    vi.mocked(open).mockImplementation((async (filePath: any, flags: any, mode: any) => {
+      const handle = await actualOpen(filePath, flags, mode);
+      const origRead = handle.read.bind(handle);
+      handle.read = (async (...args: any[]) => {
+        readPaths.push(String(filePath));
+        return (origRead as any)(...args);
+      }) as typeof handle.read;
+      return handle;
+    }) as typeof open);
+
+    try {
+      const result = await overviewTool.execute({ path });
+      expect(result.isError).toBe(false);
+      expect(result.output).toBe(
+        "2 files, 1 symbols\n\n./\n  huge.ts (symbols skipped: >512 KB)\n  small.ts — smallSymbol()",
+      );
+      expect(readPaths.some((p) => p.endsWith("huge.ts"))).toBe(false);
+      expect(readPaths.some((p) => p.endsWith("small.ts"))).toBe(true);
+    } finally {
+      vi.mocked(open).mockImplementation(actualOpen);
+    }
   });
 
-  it("skips symbol extraction for minified files with lines over 1000 chars while keeping them in the tree", async () => {
-    const minified = `export function minFn() {}\nconst bundle = "${"a".repeat(1001)}";`;
-    const boundary = `export function okFn() {}\r\n// ${"b".repeat(997)}\r\n`;
+  it("skips minified bundles while preserving symbols in normal files with a single long line", async () => {
+    // Real >20 KB minified bundle
+    const minified = `export function minFn() {}\nconst bundle = "${"a".repeat(25 * 1024)}";`;
+    // Ordinary hand-written file with a single ~1.4k regex literal
+    const normalWithLongRegex = [
+      "export function realApi() {}",
+      `const pattern = /${"a|".repeat(700)}z/;`,
+      "export const version = 1;",
+    ].join("\n");
+    // Larger >20 KB hand-written file with many normal lines and one long inline string
+    const largeHandWritten = [
+      "export function largeHandWrittenFn() {}",
+      ...Array.from({ length: 400 }, (_, i) => `const line_${i} = "ordinary code line ${i} with normal length";`),
+      `const inlineSvg = "${"s".repeat(1500)}";`,
+    ].join("\n");
+
     await file("vendor.min.js", minified);
-    await file("normal.ts", boundary);
+    await file("normal-regex.ts", normalWithLongRegex);
+    await file("large-handwritten.ts", largeHandWritten);
 
     const result = await overviewTool.execute({ path });
     expect(result.isError).toBe(false);
     expect(result.output).toBe(
-      "2 files, 1 symbols\n\n./\n  normal.ts — okFn()\n  vendor.min.js",
+      [
+        "3 files, 3 symbols",
+        "",
+        "./",
+        "  large-handwritten.ts — largeHandWrittenFn()",
+        "  normal-regex.ts — realApi(), version",
+        "  vendor.min.js (symbols skipped: minified)",
+      ].join("\n"),
     );
   });
 
@@ -331,11 +368,11 @@ describe("overview performance and safety guards", () => {
       await file(`file-${String(i).padStart(2, "0")}.ts`, `export function fn${i}() {}`);
     }
 
-    const actualReadFile = vi.mocked(readFile).getMockImplementation()!;
+    const actualOpen = vi.mocked(open).getMockImplementation()!;
     let inFlight = 0;
     let maxInFlight = 0;
 
-    vi.mocked(readFile).mockImplementation((async (filePath: any, options: any) => {
+    vi.mocked(open).mockImplementation((async (filePath: any, flags: any, mode: any) => {
       inFlight++;
       if (inFlight > maxInFlight) maxInFlight = inFlight;
       // Delay earlier files longer than later files to prove ordering is preserved
@@ -343,11 +380,11 @@ describe("overview performance and safety guards", () => {
       const delayMs = name.includes("first.ts") ? 25 : name.includes("second.ts") ? 15 : 5;
       await new Promise((r) => setTimeout(r, delayMs));
       try {
-        return await actualReadFile(filePath, options);
+        return await actualOpen(filePath, flags, mode);
       } finally {
         inFlight--;
       }
-    }) as typeof readFile);
+    }) as typeof open);
 
     try {
       const result = await overviewTool.execute({ path });
@@ -367,7 +404,7 @@ describe("overview performance and safety guards", () => {
       expect(lines[rootDirIdx + 1]).toBe("  file-00.ts — fn0()");
       expect(lines[rootDirIdx + 24]).toBe("  file-23.ts — fn23()");
     } finally {
-      vi.mocked(readFile).mockImplementation(actualReadFile);
+      vi.mocked(open).mockImplementation(actualOpen);
     }
   });
 
