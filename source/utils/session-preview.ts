@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from "node:util";
 import stringWidth from "string-width";
 import { isInternalUserMessage } from "../agent/internal-prompts.js";
 import type { Message } from "../providers/types.js";
@@ -38,6 +39,17 @@ export function sanitizePreviewText(raw: string): string {
     }
   }
   return text.replace(/\s+/g, " ").trim();
+}
+
+/** Strip ANSI escape sequences and control characters for single-line live display. */
+export function sanitizeLiveOutputLine(raw: string): string {
+  // Drop an incomplete trailing ESC sequence first so partial CSI bytes aren't
+  // half-consumed by stripVTControlCharacters.
+  const withoutTrailingPartialEsc = raw.replace(
+    /\x1b(?:\[[0-?]*[ -/]*|\][^\x07\x1b]*|[ -/]*)?$/,
+    "",
+  );
+  return sanitizePreviewText(stripVTControlCharacters(withoutTrailingPartialEsc));
 }
 
 function promptText(msg: Message): string {

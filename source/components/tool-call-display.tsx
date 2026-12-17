@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Box, Text, Spinner } from "../ink/index.js";
+import { Box, Text, Spinner, useStdout } from "../ink/index.js";
 import { getToolLabel, getToolSummary, isBookkeepingTool, getMcpServerName } from "../utils/tool-labels.js";
 import type { DiffLine } from "../utils/diff.js";
+import { sanitizeLiveOutputLine, wrapCells } from "../utils/session-preview.js";
 import { formatDuration } from "./status-bar.js";
 
 /** Describes a tool invocation shown in the UI. */
@@ -27,6 +28,8 @@ interface Props {
 
 /** Elapsed time is only shown once a call has run this long, so quick calls look unchanged. */
 export const ELAPSED_SHOW_AFTER_MS = 3000;
+
+const OUTPUT_INDENT = "     ";
 
 /**
  * Milliseconds a running call has been active, excluding time spent paused.
@@ -79,14 +82,25 @@ export default function ToolCallDisplay({ toolCall, paused = false }: Props) {
   // which is what makes it look like the agent doing something to the project.
   const bookkeeping = isBookkeepingTool(toolCall.toolName);
   const elapsedMs = useElapsedMs(toolCall.startedAt, toolCall.status === "running", paused);
+  const { stdout } = useStdout();
+  const columns = stdout.columns || 80;
+  const cleanedOutput = toolCall.status === "running" && toolCall.latestOutput
+    ? sanitizeLiveOutputLine(toolCall.latestOutput)
+    : "";
+  const liveOutput = cleanedOutput
+    ? wrapCells(cleanedOutput, Math.max(1, columns - OUTPUT_INDENT.length), 1)[0] ?? ""
+    : "";
 
   const memoryName = toolCall.toolName === "save_memory" && typeof toolCall.input.name === "string" ? toolCall.input.name.trim() : "";
   const memoryHint = toolCall.status === "done" && memoryName ? `/forget ${memoryName} to remove` : "";
   const memoryDetail = memoryHint ? (
-    <Text dimColor>{"     "}{memoryHint}</Text>
+    <Text dimColor>{OUTPUT_INDENT}{memoryHint}</Text>
   ) : toolCall.toolName === "save_memory" && toolCall.status === "error" && toolCall.result ? (
-    <Text color="red">{"     "}{toolCall.result.split("\n")[0]}</Text>
+    <Text color="red">{OUTPUT_INDENT}{toolCall.result.split("\n")[0]}</Text>
   ) : null;
+  const detail = memoryDetail ?? (liveOutput ? (
+    <Text dimColor>{OUTPUT_INDENT}{liveOutput}</Text>
+  ) : null);
 
   const row = (
     <Box>
@@ -108,5 +122,5 @@ export default function ToolCallDisplay({ toolCall, paused = false }: Props) {
     </Box>
   );
 
-  return memoryDetail ? <Box flexDirection="column">{row}{memoryDetail}</Box> : row;
+  return detail ? <Box flexDirection="column">{row}{detail}</Box> : row;
 }

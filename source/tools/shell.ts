@@ -1,8 +1,7 @@
 import { StringDecoder } from "node:string_decoder";
 import { resolve } from "node:path";
 import { realpath, stat } from "node:fs/promises";
-import { stripVTControlCharacters } from "node:util";
-import { sanitizePreviewText } from "../utils/session-preview.js";
+import { sanitizeLiveOutputLine } from "../utils/session-preview.js";
 import { tempOutputManager, type TemporaryOutput } from "../utils/temp-output.js";
 import type { ToolDefinition, ToolResult } from "./types.js";
 import {
@@ -23,16 +22,7 @@ const PREVIEW_HALF = 19_000;
 const MAX_LOG_BYTES = 16 * 1024 * 1024;
 const MAX_LIVE_LINE_BUFFER = 4096;
 
-/** Strip ANSI escape sequences and control characters for single-line live display. */
-export function sanitizeLiveOutputLine(raw: string): string {
-  // Drop an incomplete trailing ESC sequence first so partial CSI bytes aren't
-  // half-consumed by stripVTControlCharacters.
-  const withoutTrailingPartialEsc = raw.replace(
-    /\x1b(?:\[[0-?]*[ -/]*|\][^\x07\x1b]*|[ -/]*)?$/,
-    "",
-  );
-  return sanitizePreviewText(stripVTControlCharacters(withoutTrailingPartialEsc));
-}
+export { sanitizeLiveOutputLine };
 
 function utf8Prefix(buffer: Buffer, bytes: number): string {
   // Streaming decode omits an incomplete final codepoint rather than replacing it.
