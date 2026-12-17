@@ -417,6 +417,7 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
   const historyRef = useRef<string[]>([]);
   const historyLoadedRef = useRef(false);
   const historyIndexRef = useRef(-1);
+  const historySaveSeqRef = useRef(0);
   /** Saves the in-progress input when the user first presses Up, so Down can restore it. */
   const draftRef = useRef<string | null>(null);
   const [selectedSuggestion, setSelectedSuggestion] = useState(0);
@@ -1099,7 +1100,12 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
               historyRef.current = deduped;
               historyIndexRef.current = -1;
               draftRef.current = null;
-              savePromptHistory(deduped);
+              const saveSeq = ++historySaveSeqRef.current;
+              Promise.resolve(savePromptHistory(value)).then((merged) => {
+                if (historySaveSeqRef.current === saveSeq && Array.isArray(merged)) {
+                  historyRef.current = merged;
+                }
+              });
             } else {
               historyIndexRef.current = -1;
               draftRef.current = null;
