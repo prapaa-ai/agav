@@ -122,8 +122,8 @@ export const DEFAULT_KEYBINDINGS: Keybindings = {
   suspend: ["ctrl+z"],
   scrollUp: ["ctrl+up", "shift+up"],
   scrollDown: ["ctrl+down", "shift+down"],
-  scrollTop: ["shift+meta+up"],
-  scrollBottom: ["shift+meta+down"],
+  scrollTop: ["meta+shift+up"],
+  scrollBottom: ["meta+shift+down"],
   findInTranscript: ["ctrl+f"],
   exit: ["ctrl+q"],
 };
@@ -173,7 +173,7 @@ async function loadKeybindingFile(path: string): Promise<Partial<Keybindings>> {
 
 export async function loadKeybindings(): Promise<Keybindings> {
   const defaults: Keybindings = Object.fromEntries(
-    ACTIONS.map((action) => [action, [...DEFAULT_KEYBINDINGS[action]]]),
+    ACTIONS.map((action) => [action, DEFAULT_KEYBINDINGS[action].map(normalizeBinding)]),
   ) as Keybindings;
   const globalBindings = await loadKeybindingFile(KEYBINDINGS_PATH);
   const projectBindings = await loadKeybindingFile(join(process.cwd(), ".agav", "keybindings.json"));

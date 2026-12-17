@@ -15,7 +15,7 @@ import { renderMarkdown } from "./components/markdown-text.js";
 import ToolCallDisplay from "./components/tool-call-display.js";
 import ToolConfirm from "./components/tool-confirm.js";
 import ConfirmControl, { useConfirmSurface } from "./components/confirm-control.js";
-import { pointerSelect } from "./components/hover-text.js";
+import { pointerSelect, useHover, usePointerMotion } from "./components/hover-text.js";
 import WorkflowConsent from "./components/workflow-consent.js";
 import ContextWindowPrompt from "./components/context-window-prompt.js";
 import { DEFAULT_UNKNOWN_CONTEXT_WINDOW } from "./agent/loop.js";
@@ -60,11 +60,12 @@ import {
   attachDroppedImages,
 } from "./utils/attachments.js";
 import { getAttachment, clearAttachmentRegistry, compactImageAttachments, unregisterAttachment, wasEvicted } from "./utils/attachment-registry.js";
-import { getRandomHint } from "./utils/hints.js";
+import { canRetryLastTurn, formatRetryErrorHint, getRandomHint } from "./utils/hints.js";
 import { getClipboardImage, type ClipboardImage } from "./utils/clipboard-image.js";
 import { getClipboardText } from "./utils/clipboard-text.js";
 import { useClipboardImageDetector } from "./hooks/use-paste-handler.js";
-import { formatKeys, keyHint, HINT_SEPARATOR } from "./utils/key-labels.js";
+import { formatKeys, joinHints, keyHint, HINT_SEPARATOR } from "./utils/key-labels.js";
+import { getTheme } from "./config/theme.js";
 import { KeybindingResolver, GLOBAL_ACTIONS, formatKeybinding, formatKeybindings, formatKeyStroke, formatUsableKeybinding, normalizeKeyEvent, type Keybindings } from "./config/keybindings.js";
 import { getLoopStatus, stopActiveLoop } from "./commands/loop.js";
 import { getWatchStatusLine } from "./commands/watch.js";
@@ -368,6 +369,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     isLoading,
     toolCalls,
     error,
+    errorRetryable,
     mcpAuthWarning,
     mcpStartupWarnings,
     pendingConfirmation,
@@ -452,15 +454,44 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     setFeedback(previous => [{ text, severity }, ...previous.filter(notice =>
       notice.text !== text || notice.severity !== severity)].slice(0, 10));
   }, []);
+  const hasLastUserPrompt = useMemo(() => {
+    const lastUser = [...messages].reverse().find((message) => message.role === "user");
+    return Boolean(lastUser?.sourceText ?? lastUser?.content);
+  }, [messages]);
+  // Reads the same busy refs as the Ctrl+R handler; starting a request, workflow, or shell
+  // command also flips React state (isLoading, queue, or composer), keeping this hint in sync.
+  const retryActionHint =
+    errorRetryable &&
+    canRetryLastTurn({
+      isLoading,
+      hasPendingConfirmation: Boolean(pendingConfirmation),
+      hasPendingRequest: requestPendingRef.current,
+      hasActiveWorkflow: Boolean(workflowAbortRef.current),
+      hasActiveShell: Boolean(shellAbortRef.current),
+      queueLength: queuedRequests.length,
+      promptLength: (readPromptRef.current?.() ?? input).length,
+      hasLastUserPrompt,
+    })
+      ? formatRetryErrorHint(keybindings)
+      : "";
   const notices = useMemo((): SessionNotice[] => [
     ...feedback,
-    ...(error ? [{ severity: "error" as const, text: error }] : []),
+    ...(error ? [{ severity: "error" as const, text: error, ...(retryActionHint ? { actionHint: retryActionHint } : {}) }] : []),
     ...(mcpAuthWarning ? [{ severity: "warning" as const, text: mcpAuthWarning }] : []),
     ...(mcpStartupWarnings ?? []).map(text => ({ severity: "warning" as const, text })),
     ...(startupWarning ? [{ severity: "warning" as const, text: startupWarning }] : []),
-  ], [feedback, error, mcpAuthWarning, mcpStartupWarnings, startupWarning]);
+  ], [feedback, error, retryActionHint, mcpAuthWarning, mcpStartupWarnings, startupWarning]);
   const [copyNotice, setCopyNotice] = useState<ClipboardNotice | null>(null);
   const [queuedCommandNotice, setQueuedCommandNotice] = useState<string | null>(null);
+  const [hasNewOutput, setHasNewOutput] = useState(false);
+  const markerPressedRef = useRef(false);
+  usePointerMotion(hasNewOutput);
+  const { hovered: markerHovered, ...markerHoverHandlers } = useHover(hasNewOutput);
+  const handleNewContentWhileScrolledUp = useCallback(() => setHasNewOutput(true), []);
+  const handleScrollToBottom = useCallback(() => {
+    markerPressedRef.current = false;
+    setHasNewOutput(false);
+  }, []);
   const queuedCommandNoticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const showQueuedCommandNotice = useCallback((text: string) => {
     setQueuedCommandNotice(text);
@@ -1368,7 +1399,18 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
       return;
     }
     // Retry bypasses handleSubmit serialization, so refuse it while any foreground owner or queue exists.
-    if (match.action === "retryLastTurn" && !isLoading && !pendingConfirmation && !requestPendingRef.current && !workflowAbortRef.current && !shellAbortRef.current && queueRef.current.length === 0 && (readPromptRef.current?.() ?? input).length === 0) {
+    if (
+      match.action === "retryLastTurn" &&
+      canRetryLastTurn({
+        isLoading,
+        hasPendingConfirmation: Boolean(pendingConfirmation),
+        hasPendingRequest: requestPendingRef.current,
+        hasActiveWorkflow: Boolean(workflowAbortRef.current),
+        hasActiveShell: Boolean(shellAbortRef.current),
+        queueLength: queueRef.current.length,
+        promptLength: (readPromptRef.current?.() ?? input).length,
+      })
+    ) {
       const lastMessage = [...messages].reverse().find((message) => message.role === "user");
       const lastPrompt = lastMessage?.sourceText ?? lastMessage?.content;
       if (lastPrompt) submit(lastPrompt);
@@ -2231,7 +2273,55 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
         scrolls up the offset moves with the incoming lines so their place stays
         put instead of drifting.
       */}
-      <ScrollBox height={documentHeight} stickToBottom={false} controls={docControls}>
+      <ScrollBox
+        height={documentHeight}
+        stickToBottom={false}
+        controls={docControls}
+        onNewContentWhileScrolledUp={handleNewContentWhileScrolledUp}
+        onScrollToBottom={handleScrollToBottom}
+        marker={
+          hasNewOutput ? (() => {
+            const theme = getTheme();
+            const bg = theme.userBg ?? "#2d2d2d";
+            const label = joinHints(["↓ New output", formatKeybinding(keybindings, "scrollBottom")]);
+            return (
+              <Box
+                flexGrow={1}
+                justifyContent="center"
+                backgroundColor={bg}
+                onMouseDown={(event) => {
+                  if (event.button === 0) {
+                    markerPressedRef.current = true;
+                    event.stopPropagation?.();
+                  }
+                }}
+                onMouseUp={(event) => {
+                  if (event.button === 0 && markerPressedRef.current) {
+                    markerPressedRef.current = false;
+                    event.stopPropagation?.();
+                    docControls.current?.scrollToBottom();
+                  }
+                }}
+                onClick={(event) => {
+                  event.stopPropagation?.();
+                  docControls.current?.scrollToBottom();
+                }}
+              >
+                <Text
+                  {...markerHoverHandlers}
+                  bold={markerHovered}
+                  color={markerHovered ? "whiteBright" : theme.linkColor}
+                  backgroundColor={markerHovered ? "blue" : bg}
+                  wrap="truncate"
+                  copyExclude
+                >
+                  {` ${label} `}
+                </Text>
+              </Box>
+            );
+          })() : undefined
+        }
+      >
         <MessageList messages={allMessages} toolDetailKey={formatKeybinding(keybindings, "toggleToolDetail")} columns={termCols} onOpenRef={handleOpenRef} onCopyCode={handleCopyCode} renderPlan={renderPlan} onOpenToolDetail={handleOpenToolDetail} highlight={highlight} onMatchLayout={findOpen ? handleMatchLayout : undefined} />
 
         {systemMessages.length > 0 && (

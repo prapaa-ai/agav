@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runAgentLoop, MAX_FEEDBACK_LENGTH, countGraphemes } from "../agent/loop.js";
@@ -11,7 +11,7 @@ import { loadPlan, savePlan } from "../agent/planner.js";
 import { getProjectFileIndex } from "../utils/project-files.js";
 import type { LLMProvider, StreamEvent, StreamParams } from "../providers/types.js";
 import type { ToolDefinition } from "../tools/types.js";
-import type { AgentEvent } from "../agent/loop.js";
+import type { AgentEvent, ConfirmToolFn } from "../agent/loop.js";
 
 class MockProvider implements LLMProvider {
   streams: StreamEvent[][];
@@ -798,6 +798,107 @@ describe("runAgentLoop", () => {
         output: "Write operations are denied (--deny-writes mode).",
         isError: true,
       });
+    });
+  });
+
+  describe("run_command allow rules and cwd", () => {
+    const runEcho = async (cwd: string, confirmTool: ConfirmToolFn) => {
+      const execute = vi.fn(async () => ({ output: "hi", isError: false }));
+      const provider = new MockProvider([
+        [
+          { type: "tool_call_start", toolCallId: "cmd-1", toolName: "run_command" },
+          { type: "tool_call_delta", toolCallId: "cmd-1", argsJson: JSON.stringify({ command: "echo hi", cwd }) },
+          { type: "message_end", stopReason: "tool_use" },
+        ],
+        [
+          { type: "text_delta", text: "done" },
+          { type: "message_end", stopReason: "end_turn" },
+        ],
+      ]);
+      const conversation = new ConversationState();
+      conversation.setModel("gpt-4");
+      conversation.addUserMessage("say hi");
+      const toolRegistry = new ToolRegistry();
+      toolRegistry.register(createTool("run_command", execute));
+      const events = await collectEvents(runAgentLoop({
+        provider, conversation, toolRegistry, model: "gpt-4",
+        allowedTools: ["run_command:echo *"], confirmTool,
+        iterationsBudget: { remaining: 5, total: 5 },
+      }));
+      return { execute, events };
+    };
+
+    it("auto-approves a matching rule for a command inside the workspace", async () => {
+      const confirmTool = vi.fn(async () => "no" as const);
+      const { execute } = await runEcho(".", confirmTool);
+      expect(confirmTool).not.toHaveBeenCalled();
+      expect(execute).toHaveBeenCalledTimes(1);
+    });
+
+    it("auto-approves a matching rule for a command in a workspace subdirectory", async () => {
+      const confirmTool = vi.fn(async () => "no" as const);
+      await mkdir(join(cwd, "source"));
+      const { execute } = await runEcho("source", confirmTool);
+      expect(confirmTool).not.toHaveBeenCalled();
+      expect(execute).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not auto-approve a matching rule for a cwd that does not exist yet", async () => {
+      const confirmTool = vi.fn(async () => "no" as const);
+      const { execute } = await runEcho("not-created-yet", confirmTool);
+      expect(confirmTool).not.toHaveBeenCalled();
+      expect(execute).not.toHaveBeenCalled();
+    });
+
+    it("does not auto-approve a matching rule for a command outside the workspace", async () => {
+      const confirmTool = vi.fn(async () => "no" as const);
+      const { execute, events } = await runEcho("..", confirmTool);
+      // With allowedTools set, run_command is not SAFE, so the outside cwd is refused before confirmation.
+      expect(confirmTool).not.toHaveBeenCalled();
+      expect(execute).not.toHaveBeenCalled();
+      expect(events).toContainEqual(expect.objectContaining({
+        type: "tool_result", toolName: "run_command", isError: true,
+        output: expect.stringContaining("not permitted in this mode"),
+      }));
+    });
+
+    it("names the cwd as the cause only when it is what blocks the call", async () => {
+      const refusalFor = async (allowedTools: string[], command: string) => {
+        const provider = new MockProvider([
+          [
+            { type: "tool_call_start", toolCallId: "cmd-1", toolName: "run_command" },
+            { type: "tool_call_delta", toolCallId: "cmd-1", argsJson: JSON.stringify({ command, cwd: ".." }) },
+            { type: "message_end", stopReason: "tool_use" },
+          ],
+          [
+            { type: "text_delta", text: "done" },
+            { type: "message_end", stopReason: "end_turn" },
+          ],
+        ]);
+        const conversation = new ConversationState();
+        conversation.setModel("gpt-4");
+        conversation.addUserMessage("say hi");
+        const toolRegistry = new ToolRegistry();
+        toolRegistry.register(createTool("run_command", vi.fn(async () => ({ output: "hi", isError: false }))));
+        const events = await collectEvents(runAgentLoop({
+          provider, conversation, toolRegistry, model: "gpt-4", allowedTools,
+          confirmTool: vi.fn(async () => "no" as const), iterationsBudget: { remaining: 5, total: 5 },
+        }));
+        return events.find(event => event.type === "tool_result" && event.toolName === "run_command");
+      };
+
+      // The rule would allow the command in the workspace, so the outside cwd is what blocks it.
+      expect(await refusalFor(["run_command:echo *"], "echo hi")).toEqual(expect.objectContaining({
+        isError: true, output: expect.stringContaining("cwd outside the workspace"),
+      }));
+      // No run_command rule at all: the cwd is not the cause.
+      expect(await refusalFor(["read_file"], "echo hi")).toEqual(expect.objectContaining({
+        isError: true, output: "Tool 'run_command' is not permitted in this mode.",
+      }));
+      // The rule does not match the command: the cwd is not the cause.
+      expect(await refusalFor(["run_command:npm test"], "echo hi")).toEqual(expect.objectContaining({
+        isError: true, output: "Tool 'run_command' is not permitted in this mode.",
+      }));
     });
   });
 

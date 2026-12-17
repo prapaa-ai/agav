@@ -193,6 +193,7 @@ export type ConfirmToolFn = (
 import type { PermissionMode } from "../config/config.js";
 import { runHook, getHookForTool } from "./hooks.js";
 import { isDestructiveCommand } from "../utils/sandbox.js";
+import { resolveShellCwd } from "../utils/shell-cwd.js";
 import { boundToolResult } from "../utils/tool-output.js";
 import { checkWrite, formatWorkspaceWarning } from "../utils/workspace-guard.js";
 
@@ -310,6 +311,11 @@ function isAllowed(
   options: { requirePattern?: boolean } = {},
 ): boolean {
   if (!allowedTools || allowedTools.length === 0) return false;
+  // Rules are written for the workspace; a run_command elsewhere, or in a directory that does not exist yet, always needs its own decision.
+  if (toolName === "run_command" && typeof input.cwd === "string") {
+    const start = resolveShellCwd(input.cwd);
+    if (start.outside || !start.exists) return false;
+  }
 
   const primaryInput =
     toolName === "run_command" ? String(input.command ?? "")
@@ -946,8 +952,15 @@ export async function* runAgentLoop(
       if (params.allowedTools && params.allowedTools.length > 0
         && (!SAFE_TOOLS.has(call.name) || mutatingFetch)
         && !isAllowed(call.name, input, params.allowedTools)) {
-        toolResults.push({ type: "tool_result", toolCallId: id, toolResult: `Tool '${call.name}' is not permitted in this mode.`, isError: true });
-        yield { type: "tool_result", toolName: call.name, output: `Tool '${call.name}' is not permitted in this mode.`, isError: true };
+        const start = call.name === "run_command" && typeof input.cwd === "string" ? resolveShellCwd(input.cwd) : undefined;
+        // Only when the call would be allowed in the workspace; otherwise the cwd is not what blocks it.
+        const cwdBlocks = start !== undefined && (start.outside || !start.exists)
+          && isAllowed(call.name, { ...input, cwd: undefined }, params.allowedTools);
+        const refusal = cwdBlocks
+          ? "run_command with a cwd outside the workspace or one that does not exist is not permitted in this mode."
+          : `Tool '${call.name}' is not permitted in this mode.`;
+        toolResults.push({ type: "tool_result", toolCallId: id, toolResult: refusal, isError: true });
+        yield { type: "tool_result", toolName: call.name, output: refusal, isError: true };
         continue;
       }
 
