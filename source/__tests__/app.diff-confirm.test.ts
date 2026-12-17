@@ -83,12 +83,13 @@ describe("App edit approval with a long diff", () => {
       expect(lines.join("\n")).toContain("LINE_1_");
       expect(lines.join("\n")).toContain("[Y]es");
       // The status line and the hint under it.
-      expect(lines.join("\n")).toContain("effort: low");
-      expect(lines.some(line => line.includes("💡"))).toBe(true);
+      const tipIdx = lines.findIndex(line => line.includes("💡"));
+      expect(tipIdx).toBeGreaterThan(0);
+      expect(lines[tipIdx - 1]).toContain("anthropic/mock");
     });
   });
 
-  it("makes room for the longest tip wrapped over two lines at a narrow width", async () => {
+  it("truncates the longest tip on one line at a narrow width without pushing choices off screen", async () => {
     const columns = 60, rows = 24;
     const tip = [...await allTips()].reduce((a, b) => (b.length > a.length ? b : a));
     expect(`💡 ${tip}`.length).toBeGreaterThan(columns);
@@ -99,11 +100,11 @@ describe("App edit approval with a long diff", () => {
       const lines = screen();
       expect(lines.length).toBeLessThanOrEqual(rows);
       expect(lines.join("\n")).toContain("[Y]es");
-      expect(lines.join("\n")).toContain("effort: low");
-      // The whole tip, across both of its lines.
-      const start = lines.findIndex(line => line.includes("💡"));
-      expect(start).toBeGreaterThanOrEqual(0);
-      expect(lines.slice(start).join("").replace("💡 ", "")).toContain(tip);
+      const tipIdx = lines.findIndex(line => line.includes("💡"));
+      expect(tipIdx).toBeGreaterThan(0);
+      expect(lines[tipIdx - 1]).toContain("anthropic/mock");
+      expect(lines[tipIdx]).toMatch(/💡 .*…$/);
+      expect(lines.slice(tipIdx + 1).every(line => line.trim() === "")).toBe(true);
     });
   });
 });
