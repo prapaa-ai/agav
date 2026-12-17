@@ -43,13 +43,15 @@ export function sanitizePreviewText(raw: string): string {
 
 /** Strip ANSI escape sequences and control characters for single-line live display. */
 export function sanitizeLiveOutputLine(raw: string): string {
-  // Drop an incomplete trailing ESC sequence first so partial CSI bytes aren't
-  // half-consumed by stripVTControlCharacters.
-  const withoutTrailingPartialEsc = raw.replace(
-    /\x1b(?:\[[0-?]*[ -/]*|\][^\x07\x1b]*|[ -/]*)?$/,
-    "",
-  );
-  return sanitizePreviewText(stripVTControlCharacters(withoutTrailingPartialEsc));
+  // Strip complete OSC / string-terminated / CSI sequences explicitly so OSC
+  // payloads with spaces are removed consistently across Node versions, then
+  // drop any incomplete trailing ESC sequence split across a chunk boundary.
+  const withoutEscapes = raw
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
+    .replace(/\x1b[P^_X][\s\S]*?\x1b\\/g, "")
+    .replace(/[\x1b\x9b]\[[0-?]*[ -/]*[@-~]/g, "")
+    .replace(/\x1b(?:\[[0-?]*[ -/]*|\][^\x07\x1b]*|[P^_X][\s\S]*|[ -/]*)?$/, "");
+  return sanitizePreviewText(stripVTControlCharacters(withoutEscapes));
 }
 
 function promptText(msg: Message): string {
