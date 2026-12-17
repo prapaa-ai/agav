@@ -7,7 +7,7 @@ import { DEFAULT_KEYBINDINGS } from "../config/keybindings.js";
 
 const mockHistory = vi.hoisted(() => ({
   loadPromptHistory: vi.fn<() => Promise<string[]>>(),
-  savePromptHistory: vi.fn<(entry: string | string[]) => Promise<string[]>>(),
+  savePromptHistory: vi.fn<(entry: string) => Promise<string[] | undefined>>(),
 }));
 
 vi.mock("../config/prompt-history.js", () => mockHistory);
@@ -40,7 +40,7 @@ const settle = async (instance: { waitUntilRenderFlush: () => Promise<void> }) =
 
 let currentValue = "";
 
-const Host = () => {
+const Host = ({ resumeUserMessages }: { resumeUserMessages?: string[] }) => {
   const [value, setValue] = useState("");
   currentValue = value;
   return h(InputPrompt, {
@@ -48,6 +48,7 @@ const Host = () => {
     onChange: setValue,
     onSubmit: () => setValue(""),
     keybindings: DEFAULT_KEYBINDINGS,
+    resumeUserMessages,
   });
 };
 
@@ -117,6 +118,85 @@ describe("InputPrompt cross-session prompt history merge", () => {
       stdin.emit("data", Buffer.from("\x1b[A"));
       await settle(instance);
       expect(currentValue).toBe("safe prompt");
+    } finally {
+      instance.unmount();
+    }
+  });
+
+  it("preserves resumeUserMessages and keeps Do Step entries filtered after submit", async () => {
+    mockHistory.loadPromptHistory.mockResolvedValue(["Do Step 3", "disk old"]);
+    mockHistory.savePromptHistory.mockResolvedValue(["Do Step 3", "disk old", "new"]);
+
+    const stdout = makeStdout();
+    const stdin = makeStdin();
+    const instance = render(h(Host, { resumeUserMessages: ["resumed msg"] }), {
+      stdout,
+      stdin,
+      patchConsole: false,
+      exitOnCtrlC: false,
+    });
+
+    try {
+      await settle(instance);
+
+      stdin.emit("data", Buffer.from("new"));
+      await settle(instance);
+      stdin.emit("data", Buffer.from("\r"));
+      await settle(instance);
+
+      stdin.emit("data", Buffer.from("\x1b[A"));
+      await settle(instance);
+      expect(currentValue).toBe("new");
+
+      stdin.emit("data", Buffer.from("\x1b[A"));
+      await settle(instance);
+      expect(currentValue).toBe("resumed msg");
+
+      stdin.emit("data", Buffer.from("\x1b[A"));
+      await settle(instance);
+      expect(currentValue).toBe("disk old");
+
+      // Further Up should stay at "disk old" and never surface "Do Step 3"
+      stdin.emit("data", Buffer.from("\x1b[A"));
+      await settle(instance);
+      expect(currentValue).toBe("disk old");
+    } finally {
+      instance.unmount();
+    }
+  });
+
+  it("does not overwrite historyRef while the user is actively navigating Up-arrow recall", async () => {
+    mockHistory.loadPromptHistory.mockResolvedValue(["older", "previous"]);
+    let resolveSave!: (value: string[]) => void;
+    mockHistory.savePromptHistory.mockImplementation(
+      () => new Promise<string[]>((resolve) => { resolveSave = resolve; }),
+    );
+
+    const stdout = makeStdout();
+    const stdin = makeStdin();
+    const instance = render(h(Host), { stdout, stdin, patchConsole: false, exitOnCtrlC: false });
+
+    try {
+      await settle(instance);
+
+      stdin.emit("data", Buffer.from("submitted"));
+      await settle(instance);
+      stdin.emit("data", Buffer.from("\r"));
+      await settle(instance);
+
+      // Start pressing Up before savePromptHistory resolves
+      stdin.emit("data", Buffer.from("\x1b[A"));
+      await settle(instance);
+      expect(currentValue).toBe("submitted");
+
+      // Late resolution with extra entries from another window arrives mid-navigation
+      resolveSave(["older", "from other window 1", "from other window 2", "previous", "submitted"]);
+      await settle(instance);
+
+      // Next Up should still step cleanly to "previous" without jumping/repeating
+      stdin.emit("data", Buffer.from("\x1b[A"));
+      await settle(instance);
+      expect(currentValue).toBe("previous");
     } finally {
       instance.unmount();
     }
