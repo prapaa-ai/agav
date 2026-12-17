@@ -11,6 +11,7 @@ import Ink from "../ink/ink.js";
 import ToolConfirm from "../components/tool-confirm.js";
 import { DEFAULT_KEYBINDINGS } from "../config/keybindings.js";
 import stringWidth from "string-width";
+import { resolveShellCwd } from "../utils/shell-cwd.js";
 
 const writeClipboardMock = vi.mocked(writeClipboard);
 const prefixWidth = stringWidth("Feedback for agent: ");
@@ -116,6 +117,21 @@ describe("ToolConfirm shell commands", () => {
       expect(ui.getFrame()).toBe(compact);
       expect(ui.onConfirm).not.toHaveBeenCalled();
     } finally { ui.instance.unmount(); }
+  });
+
+  it("labels where a run_command starts, flagging a directory outside the workspace", async () => {
+    const outside = await mount({ toolName: "run_command", input: { command: "npm test", cwd: ".." } });
+    try {
+      expect(outside.getFrame()).toContain(`in ${resolveShellCwd("..").dir} (outside workspace)`);
+      expect(outside.onConfirm).not.toHaveBeenCalled();
+    } finally { outside.instance.unmount(); }
+
+    const inside = await mount({ toolName: "run_command", input: { command: "npm test", cwd: "source" } });
+    try {
+      const frame = inside.getFrame();
+      expect(frame).toContain(`in ${resolveShellCwd("source").dir}`);
+      expect(frame).not.toContain("outside workspace");
+    } finally { inside.instance.unmount(); }
   });
 
   it.each(["run_command", "skill_shell_block"])("only hints when the %s compact preview is truncated", async (toolName) => {

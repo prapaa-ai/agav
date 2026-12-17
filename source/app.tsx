@@ -60,7 +60,7 @@ import {
   attachDroppedImages,
 } from "./utils/attachments.js";
 import { getAttachment, clearAttachmentRegistry, compactImageAttachments, unregisterAttachment, wasEvicted } from "./utils/attachment-registry.js";
-import { getRandomHint } from "./utils/hints.js";
+import { canRetryLastTurn, formatRetryErrorHint, getRandomHint } from "./utils/hints.js";
 import { getClipboardImage, type ClipboardImage } from "./utils/clipboard-image.js";
 import { getClipboardText } from "./utils/clipboard-text.js";
 import { useClipboardImageDetector } from "./hooks/use-paste-handler.js";
@@ -369,6 +369,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     isLoading,
     toolCalls,
     error,
+    errorRetryable,
     mcpAuthWarning,
     mcpStartupWarnings,
     pendingConfirmation,
@@ -453,13 +454,33 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     setFeedback(previous => [{ text, severity }, ...previous.filter(notice =>
       notice.text !== text || notice.severity !== severity)].slice(0, 10));
   }, []);
+  const hasLastUserPrompt = useMemo(() => {
+    const lastUser = [...messages].reverse().find((message) => message.role === "user");
+    return Boolean(lastUser?.sourceText ?? lastUser?.content);
+  }, [messages]);
+  // Reads the same busy refs as the Ctrl+R handler; starting a request, workflow, or shell
+  // command also flips React state (isLoading, queue, or composer), keeping this hint in sync.
+  const retryActionHint =
+    errorRetryable &&
+    canRetryLastTurn({
+      isLoading,
+      hasPendingConfirmation: Boolean(pendingConfirmation),
+      hasPendingRequest: requestPendingRef.current,
+      hasActiveWorkflow: Boolean(workflowAbortRef.current),
+      hasActiveShell: Boolean(shellAbortRef.current),
+      queueLength: queuedRequests.length,
+      promptLength: (readPromptRef.current?.() ?? input).length,
+      hasLastUserPrompt,
+    })
+      ? formatRetryErrorHint(keybindings)
+      : "";
   const notices = useMemo((): SessionNotice[] => [
     ...feedback,
-    ...(error ? [{ severity: "error" as const, text: error }] : []),
+    ...(error ? [{ severity: "error" as const, text: error, ...(retryActionHint ? { actionHint: retryActionHint } : {}) }] : []),
     ...(mcpAuthWarning ? [{ severity: "warning" as const, text: mcpAuthWarning }] : []),
     ...(mcpStartupWarnings ?? []).map(text => ({ severity: "warning" as const, text })),
     ...(startupWarning ? [{ severity: "warning" as const, text: startupWarning }] : []),
-  ], [feedback, error, mcpAuthWarning, mcpStartupWarnings, startupWarning]);
+  ], [feedback, error, retryActionHint, mcpAuthWarning, mcpStartupWarnings, startupWarning]);
   const [copyNotice, setCopyNotice] = useState<ClipboardNotice | null>(null);
   const [queuedCommandNotice, setQueuedCommandNotice] = useState<string | null>(null);
   const [hasNewOutput, setHasNewOutput] = useState(false);
@@ -1378,7 +1399,18 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
       return;
     }
     // Retry bypasses handleSubmit serialization, so refuse it while any foreground owner or queue exists.
-    if (match.action === "retryLastTurn" && !isLoading && !pendingConfirmation && !requestPendingRef.current && !workflowAbortRef.current && !shellAbortRef.current && queueRef.current.length === 0 && (readPromptRef.current?.() ?? input).length === 0) {
+    if (
+      match.action === "retryLastTurn" &&
+      canRetryLastTurn({
+        isLoading,
+        hasPendingConfirmation: Boolean(pendingConfirmation),
+        hasPendingRequest: requestPendingRef.current,
+        hasActiveWorkflow: Boolean(workflowAbortRef.current),
+        hasActiveShell: Boolean(shellAbortRef.current),
+        queueLength: queueRef.current.length,
+        promptLength: (readPromptRef.current?.() ?? input).length,
+      })
+    ) {
       const lastMessage = [...messages].reverse().find((message) => message.role === "user");
       const lastPrompt = lastMessage?.sourceText ?? lastMessage?.content;
       if (lastPrompt) submit(lastPrompt);

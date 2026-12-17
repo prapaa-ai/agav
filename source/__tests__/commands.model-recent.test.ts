@@ -22,7 +22,7 @@ vi.mock("../ink/termio/clipboard.js", () => ({ writeClipboard: vi.fn() }));
 const fs = await import("node:fs/promises");
 const actualFs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
 const { loadRecentModels, recordRecentModel } = await import("../config/recent-models.js");
-const { modelCommand } = await import("../commands/model.js");
+const { clearModelCatalogCache, modelCommand } = await import("../commands/model.js");
 const { deepCommand, fastCommand } = await import("../commands/model-routing.js");
 
 import type { CommandContext } from "../commands/types.js";
@@ -120,6 +120,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   globalThis.fetch = originalFetch;
+  clearModelCatalogCache();
   vi.restoreAllMocks();
   await rm(dir, { recursive: true, force: true });
 });
