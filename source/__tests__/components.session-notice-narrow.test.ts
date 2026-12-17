@@ -67,6 +67,17 @@ describe("SessionNoticeLine in a narrow footer", () => {
     expect(await renderRow([ERROR], 4)).toBe("Err…");
   });
 
+  it("preserves actionHint before the message when a long error is truncated", async () => {
+    const longError: SessionNotice = {
+      severity: "error",
+      text: '429 {"type":"error","error":{"type":"rate_limit_error","message":"Number of requests exceeded the limit"}}',
+      actionHint: "Ctrl+R to retry",
+    };
+    const row = await renderRow([longError], 100);
+    expect(row).toContain("Error (Ctrl+R to retry) · /notices: 429");
+    expect(row.endsWith("…")).toBe(true);
+  });
+
   it.each([["warning", WARNING], ["error", ERROR]] as const)("never wraps or shows a cut-off command for %s notices at any width", async (_severity, notice) => {
     for (let columns = 1; columns <= 90; columns++) {
       // eslint-disable-next-line no-await-in-loop

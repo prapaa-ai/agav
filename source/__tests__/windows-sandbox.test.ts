@@ -17,7 +17,9 @@ vi.mock("node:child_process", async (importOriginal) => {
 
 import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
+import { resolveSandboxPath } from "../utils/sandbox-protected-paths.js";
 import {
+  buildWindowsSandboxPolicy,
   encodeWindowsSandboxPolicy,
   isWindowsDriveRoot,
   isWindowsSandboxHelperAvailable,
@@ -250,5 +252,18 @@ describe("Windows sandbox backend selection and execution", () => {
     sandbox.setWindowsSandboxEnabled(true);
     sandbox.setSandboxNetwork("deny");
     expect(() => sandbox.buildSandboxedCommand({ cmd: "npx", args: ["vitest"], cwd: workspace })).toThrow(WINDOWS_SANDBOX_NETWORK_DENY_MESSAGE);
+  });
+});
+
+describe("Windows sandbox start directory", () => {
+  it("starts in a directory outside the workspace while write grants stay on the workspace and temp", () => {
+    const outside = join(root, "sibling");
+    mkdirSync(outside, { recursive: true });
+    const temp = join(root, "sandbox-temp");
+    mkdirSync(temp, { recursive: true });
+    const policy = buildWindowsSandboxPolicy(workspace, windowsShellInvocation("echo hi", "C:\\Windows"), temp, outside);
+    expect(policy.cwd).toBe(resolveSandboxPath(outside).path);
+    expect(policy.grants).toEqual([resolveSandboxPath(workspace).path, temp]);
+    expect(policy.grants).not.toContain(resolveSandboxPath(outside).path);
   });
 });
