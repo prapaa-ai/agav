@@ -61,7 +61,7 @@
     "@vitest/coverage-v8": "~5.1.1",
     "esbuild": "^0.28.2",
     "husky": "^9.1.7",
-    "tsx": "^4.23.15",
+    "tsx": "^4.23.16",
     "typescript": "^7.0.2",
     "vitest": "~5.1.1"
   }
