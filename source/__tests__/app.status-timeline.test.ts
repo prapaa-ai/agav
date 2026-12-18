@@ -80,7 +80,7 @@ async function mount(initial: Partial<AgentState> = {}) {
   const chunks: string[] = [];
   const stdout = new EventEmitter() as NodeJS.WriteStream;
   Object.assign(stdout, {
-    isTTY: true, columns: 100, rows: 70,
+    isTTY: true, columns: 140, rows: 70,
     write: (text: string) => { chunks.push(text); return true; },
   });
   const stdin = new EventEmitter() as NodeJS.ReadStream;
