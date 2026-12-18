@@ -109,8 +109,16 @@ describe("-c/--config flag parsing", () => {
     { argv: ["-c", "openaiApi=chat"], expected: { path: ["openaiApi"], value: "chat" } },
     { argv: ["-c", "provider=deepseek"], expected: { path: ["provider"], value: "deepseek" } },
     { argv: ["-c", "permissionMode=deny-writes"], expected: { path: ["permissionMode"], value: "deny-writes" } },
+    { argv: ["-c", "attentionBell=off"], expected: { path: ["attentionBell"], value: "off" } },
+    { argv: ["-c", "attentionBell=approvals"], expected: { path: ["attentionBell"], value: "approvals" } },
+    { argv: ["-c", "attentionBell=always"], expected: { path: ["attentionBell"], value: "always" } },
   ])("coerces $argv", ({ argv, expected }) => {
     expect(overridesWith(argv)).toEqual([expected]);
+  });
+
+  it("rejects invalid attentionBell enum values", () => {
+    expect(() => parseArgs(["-c", "attentionBell=loud"])).toThrow(exitError);
+    expect(process.stderr.write).toHaveBeenCalledWith(expect.stringContaining("attentionBell"));
   });
 
   it.each(["1", "42", "0002", "9007199254740991"])("accepts maxIterations=%j via the shared --max-turns check", (value) => {

@@ -268,6 +268,7 @@ interface UseAgentReturn {
   transcriptRevision: number;
   turnStartTime: number | null;
   lastTurnDurationMs: number | null;
+  lastTurnOutcome?: { id: number; durationMs: number; cancelled: boolean } | null;
   outputTokensPerSecond: number | null;
   /** Context window fill as a whole percentage; undefined when the window or the usage is unknown. */
   contextPercent: number | undefined;
@@ -296,6 +297,8 @@ export function useAgent(
   const [turnStartTime, setTurnStartTime] = useState<number | null>(null);
   const turnStartTimeRef = useRef<number | null>(null);
   const [lastTurnDurationMs, setLastTurnDurationMs] = useState<number | null>(null);
+  const turnOutcomeSeqRef = useRef(0);
+  const [lastTurnOutcome, setLastTurnOutcome] = useState<{ id: number; durationMs: number; cancelled: boolean } | null>(null);
   const [outputSpeed, setOutputSpeed] = useState<number | null>(null);
   /** Set turn start time in both state (for UI) and ref (for synchronous reads). */
   const updateTurnStart = useCallback((ts: number | null) => {
@@ -303,11 +306,13 @@ export function useAgent(
     setTurnStartTime(ts);
   }, []);
   /** Finalize the turn timer: compute duration from the ref, then clear both. Returns the duration, if the timer was running. */
-  const finalizeTurnTimer = useCallback((): number | null => {
+  const finalizeTurnTimer = useCallback((cancelled = false): number | null => {
     const start = turnStartTimeRef.current;
     const duration = start === null ? null : Date.now() - start;
     if (duration !== null) {
       setLastTurnDurationMs(duration);
+      turnOutcomeSeqRef.current += 1;
+      setLastTurnOutcome({ id: turnOutcomeSeqRef.current, durationMs: duration, cancelled });
     }
     turnStartTimeRef.current = null;
     setTurnStartTime(null);
@@ -1772,7 +1777,7 @@ export function useAgent(
                   ]);
                 }
                 setIsLoading(false);
-                showTurnSummary(finalizeTurnTimer(), false);
+                showTurnSummary(finalizeTurnTimer(false), false);
                 setSubagentStates([]);
                 setTokenUsage((currentUsage) => {
                   if (abortController.signal.aborted || requestEpoch !== requestEpochRef.current) return currentUsage;
@@ -1907,7 +1912,7 @@ export function useAgent(
                   },
                 ]);
                 setIsLoading(false);
-                showTurnSummary(finalizeTurnTimer(), true);
+                showTurnSummary(finalizeTurnTimer(false), true);
                 break;
               }
             }
@@ -1941,7 +1946,7 @@ export function useAgent(
             ]);
           }
           setIsLoading(false);
-          showTurnSummary(finalizeTurnTimer(), true);
+          showTurnSummary(finalizeTurnTimer(abortController.signal.aborted), true);
         }
 
         // A cancelled explicit skill still spent tokens and produced a tool result.
@@ -2098,7 +2103,7 @@ export function useAgent(
           }
         } finally {
           setIsLoading(false);
-          finalizeTurnTimer();
+          finalizeTurnTimer(abortController.signal.aborted);
           setSubagentStates([]);
           setStreamingText("");
           activeToolCallsRef.current = [];
@@ -2315,6 +2320,7 @@ export function useAgent(
     transcriptRevision,
     turnStartTime,
     lastTurnDurationMs,
+    lastTurnOutcome,
     outputTokensPerSecond: outputSpeed,
     contextPercent: contextFillPercent(reportedContextTokens ?? estimatedContextTokens, config.model, conversation),
     iterationsBudget: currentIterationsBudgetRef.current ?? undefined,
