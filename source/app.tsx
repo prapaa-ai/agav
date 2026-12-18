@@ -484,13 +484,20 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
   ], [feedback, error, retryActionHint, mcpAuthWarning, mcpStartupWarnings, startupWarning]);
   const [copyNotice, setCopyNotice] = useState<ClipboardNotice | null>(null);
   const [queuedCommandNotice, setQueuedCommandNotice] = useState<string | null>(null);
+  const [scrolledAway, setScrolledAway] = useState(false);
   const [hasNewOutput, setHasNewOutput] = useState(false);
   const markerPressedRef = useRef(false);
-  usePointerMotion(hasNewOutput);
-  const { hovered: markerHovered, ...markerHoverHandlers } = useHover(hasNewOutput);
+  usePointerMotion(scrolledAway);
+  const { hovered: markerHovered, ...markerHoverHandlers } = useHover(scrolledAway);
   const handleNewContentWhileScrolledUp = useCallback(() => setHasNewOutput(true), []);
+  const handleScrollStateSync = useCallback((away: boolean) => {
+    setScrolledAway(away);
+    if (!away) setHasNewOutput(false);
+  }, []);
+  const handleScrollAwayFromBottom = useCallback(() => setScrolledAway(true), []);
   const handleScrollToBottom = useCallback(() => {
     markerPressedRef.current = false;
+    setScrolledAway(false);
     setHasNewOutput(false);
   }, []);
   const queuedCommandNoticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -2277,13 +2284,18 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
         height={documentHeight}
         stickToBottom={false}
         controls={docControls}
+        onScrollStateSync={handleScrollStateSync}
         onNewContentWhileScrolledUp={handleNewContentWhileScrolledUp}
+        onScrollAwayFromBottom={handleScrollAwayFromBottom}
         onScrollToBottom={handleScrollToBottom}
         marker={
-          hasNewOutput ? (() => {
+          scrolledAway ? (() => {
             const theme = getTheme();
             const bg = theme.userBg ?? "#2d2d2d";
-            const label = joinHints(["↓ New output", formatKeybinding(keybindings, "scrollBottom")]);
+            const label = joinHints([
+              hasNewOutput ? "↓ New output" : "↓ Jump to bottom",
+              formatKeybinding(keybindings, "scrollBottom"),
+            ]);
             return (
               <Box
                 flexGrow={1}
