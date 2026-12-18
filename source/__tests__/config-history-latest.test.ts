@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as config from "../config/config.js";
 import { deleteSession, findLatestSession, getSessionCacheBytes, listSessions, renameSession, setSessionCacheMaxBytes } from "../config/history.js";
+import { LIST_CONCURRENCY } from "../sessions/store.js";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
@@ -110,6 +111,25 @@ describe("listSessions cache", () => {
     const second = await listSessions();
     expect(second.map(s => [s.id, s.title])).toEqual([["a", "changed title"], ["c", "c"]]);
     expect(historyReads().sort()).toEqual([join(dir, "a.json"), join(dir, "c.json")]);
+  });
+
+  it("reads history files with bounded concurrency, keeping directory order", async () => {
+    // Equal timestamps leave the stable sort in directory order.
+    for (let i = 0; i < 20; i++) await write(`s${i}`, session(`s${i}`, "2025-01-01T00:00:00.000Z"));
+    await write("bad", "not json", "2025-01-01T00:00:00.000Z");
+    const readFile = vi.mocked(fs.readFile).getMockImplementation()!;
+    let active = 0, peak = 0;
+    vi.mocked(fs.readFile).mockImplementation((async (...args: Parameters<typeof readFile>) => {
+      if (!String(args[0]).startsWith(dir)) return readFile(...args);
+      peak = Math.max(peak, ++active);
+      try { await new Promise(resolve => setTimeout(resolve, 5)); return await readFile(...args); }
+      finally { active--; }
+    }) as typeof readFile);
+    const listed = await listSessions().finally(() => vi.mocked(fs.readFile).mockImplementation(readFile));
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(LIST_CONCURRENCY);
+    const order = (await fs.readdir(dir)).filter(file => file !== "bad.json").map(file => file.replace(/\.json$/, ""));
+    expect(listed.map(s => s.id)).toEqual(order);
   });
 
   it("matches an uncached read for malformed files that are later fixed", async () => {

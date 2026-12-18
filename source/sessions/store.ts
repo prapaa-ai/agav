@@ -11,6 +11,7 @@ import { createExclusive, readJsonIfExists, writeAtomic } from "../background-jo
 import { BackgroundJobError } from "../background-jobs/types.js";
 import { withJobLock } from "../background-jobs/storage/single-writer-lock.js";
 import { includesRecordedUsage } from "../utils/usage-attribution.js";
+import { mapWithConcurrency } from "../utils/concurrency.js";
 
 export type SessionRuntimeStatus = "starting" | "running" | "needs-approval" | "completed" | "failed" | "interrupted" | "cancelled";
 export interface SessionSteer {
@@ -94,8 +95,8 @@ function validate(record: SessionRuntimeRecord, id: string): void {
       (record.ownerProcessStartTime !== undefined && typeof record.ownerProcessStartTime !== "string")) throw new Error(`Corrupt session runtime: ${id}`);
 }
 
-/** Runtime records read at once by {@link SessionRuntimeStore.list}. */
-const LIST_CONCURRENCY = 8;
+/** Files read at once by {@link SessionRuntimeStore.list} and `listSessions`. */
+export const LIST_CONCURRENCY = 8;
 
 // Shared across store instances; only the owning async stack may reenter.
 const lockTails = new Map<string, Promise<void>>();
@@ -214,15 +215,7 @@ export class SessionRuntimeStore {
       return id !== "locks";
     });
     // Read a few runtimes at a time; results keep directory order before sorting.
-    const results: (SessionRuntimeRecord | undefined)[] = new Array(ids.length);
-    let next = 0;
-    const worker = async () => {
-      while (next < ids.length) {
-        const index = next++;
-        results[index] = await this.read(ids[index]!).catch(() => undefined);
-      }
-    };
-    await Promise.all(Array.from({ length: Math.min(LIST_CONCURRENCY, ids.length) }, worker));
+    const results = await mapWithConcurrency(ids, LIST_CONCURRENCY, id => this.read(id).catch(() => undefined));
     const records = results.filter((record): record is SessionRuntimeRecord => record !== undefined);
     return records.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }

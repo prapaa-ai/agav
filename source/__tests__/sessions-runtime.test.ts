@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { AgavConfig } from "../config/config.js";
 import type { LLMProvider, StreamEvent } from "../providers/types.js";
 import { ConversationState } from "../agent/conversation.js";
-import { SessionRuntimeStore } from "../sessions/store.js";
+import { LIST_CONCURRENCY, SessionRuntimeStore } from "../sessions/store.js";
 import { SessionApprovalBroker, decideSessionApproval, listPendingApprovals, type SessionApprovalRequest } from "../sessions/approvals.js";
 import { createSessionExecution, sessionExecutionConfig, startSessionExecution, type SessionExecutionHandle } from "../sessions/runner.js";
 import { ToolRegistry } from "../tools/registry.js";
@@ -77,7 +77,7 @@ describe("durable session approvals", () => {
     });
     const listed = await store.list();
     expect(peak).toBeGreaterThan(1);
-    expect(peak).toBeLessThanOrEqual(8);
+    expect(peak).toBeLessThanOrEqual(LIST_CONCURRENCY);
     const expected = records.filter((_, i) => i !== 3).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
     expect(listed.map(record => record.id).sort()).toEqual(expected.map(record => record.id).sort());
     expect(listed.map(record => record.updatedAt)).toEqual(expected.map(record => record.updatedAt));
