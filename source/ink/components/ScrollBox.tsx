@@ -46,10 +46,40 @@ export type ScrollBoxProps = {
 	 */
 	readonly stickToBottom?: boolean;
 	/**
+	 * Called when content grows below the viewport while the user is scrolled
+	 * up (offset > 0). Signals that new output has arrived out of view.
+	 */
+	readonly onNewContentWhileScrolledUp?: () => void;
+	/**
 	 * Populated with a {@link ScrollBoxControls} while mounted, and nulled on
 	 * unmount. Uncontrolled mode only.
 	 */
 	readonly controls?: React.MutableRefObject<ScrollBoxControls | null>;
+	/**
+	 * Optional marker rendered at the bottom edge of the viewport, for example
+	 * a "new output below" indicator. Shown only when provided.
+	 */
+	readonly marker?: React.ReactNode;
+	/**
+	 * Reports the effective scrolled-away state once after the initial layout
+	 * measurement, including when a controlled offset starts away from the
+	 * bottom. Does not report new output.
+	 */
+	readonly onScrollStateSync?: (scrolledAway: boolean) => void;
+	/**
+	 * Called when the effective scroll state transitions away from the bottom
+	 * (offset > 0). Covers user scrolling, controlled offset changes, and
+	 * content changes that leave the clamped offset above 0. Used to show a
+	 * jump-to-bottom control.
+	 */
+	readonly onScrollAwayFromBottom?: () => void;
+	/**
+	 * Called when the effective scroll state returns to the bottom (offset 0).
+	 * Covers user scrolling, controlled offset changes, and content shrink or
+	 * clamping that brings the clamped offset back to 0. Used to clear
+	 * new-output indicators.
+	 */
+	readonly onScrollToBottom?: () => void;
 };
 
 /** Number of lines to move per wheel tick. */
@@ -71,7 +101,12 @@ export default function ScrollBox({
 	scrollOffset,
 	onScrollChange,
 	stickToBottom = true,
+	onNewContentWhileScrolledUp,
 	controls,
+	marker,
+	onScrollStateSync,
+	onScrollAwayFromBottom,
+	onScrollToBottom,
 }: ScrollBoxProps): React.ReactNode {
 	const isControlled =
 		scrollOffset !== undefined && onScrollChange !== undefined;
@@ -82,6 +117,7 @@ export default function ScrollBox({
 	const contentRef = useRef<DOMElement | null>(null);
 	const viewportRef = useRef<DOMElement | null>(null);
 	const [contentHeight, setContentHeight] = useState(0);
+	const [hasMeasured, setHasMeasured] = useState(false);
 
 	// Measure after every commit. Ink lays the yoga tree out during
 	// `resetAfterCommit`, which runs before passive effects, so the computed
@@ -90,6 +126,7 @@ export default function ScrollBox({
 	// depend on the viewport or on the scroll offset.
 	useEffect(() => {
 		const measured = measureElement(contentRef.current).height;
+		if (!hasMeasured) setHasMeasured(true);
 		if (measured !== contentHeight) {
 			setContentHeight(measured);
 		}
@@ -110,12 +147,66 @@ export default function ScrollBox({
 	const prevContentHeight = useRef(contentHeight);
 	if (!isControlled) {
 		const grew = contentHeight - prevContentHeight.current;
-		if (grew > 0 && !stickToBottom && internalOffset > 0) {
-			setInternalOffset(internalOffset + grew);
+		if (grew > 0 && !stickToBottom && clampedOffset > 0) {
+			setInternalOffset(clampedOffset + grew);
 		}
 	}
 
 	prevContentHeight.current = contentHeight;
+
+	// Track contentHeight across commits in an effect rather than reusing
+	// `grew` from render: adjusting `internalOffset` during render triggers an
+	// immediate synchronous re-render where `prevContentHeight` already matches,
+	// which would collapse `grew` to 0 before effects ever run.
+	const lastSeenContentHeight = useRef(contentHeight);
+	const wasScrolledAway = useRef(false);
+	const hasSyncedScrollState = useRef(false);
+
+	useEffect(() => {
+		if (!hasMeasured) return;
+
+		const prev = lastSeenContentHeight.current;
+		lastSeenContentHeight.current = contentHeight;
+
+		if (!isControlled && internalOffset > maxScroll) {
+			setInternalOffset(maxScroll);
+		}
+
+		if (!hasSyncedScrollState.current) {
+			hasSyncedScrollState.current = true;
+			const scrolledAway = clampedOffset > 0;
+			wasScrolledAway.current = scrolledAway;
+			onScrollStateSync?.(scrolledAway);
+			return;
+		}
+
+		if (clampedOffset === 0) {
+			if (wasScrolledAway.current) {
+				wasScrolledAway.current = false;
+				onScrollToBottom?.();
+			}
+		} else {
+			if (!wasScrolledAway.current) {
+				wasScrolledAway.current = true;
+				onScrollAwayFromBottom?.();
+			}
+			if (prev > 0 && contentHeight > prev && !stickToBottom) {
+				onNewContentWhileScrolledUp?.();
+			}
+		}
+	}, [
+		hasMeasured,
+		contentHeight,
+		clampedOffset,
+		internalOffset,
+		isControlled,
+		maxScroll,
+		stickToBottom,
+		onScrollStateSync,
+		onNewContentWhileScrolledUp,
+		onScrollAwayFromBottom,
+		onScrollToBottom,
+	]);
 
 	// Wheel ticks arrive faster than Ink repaints, so several land between two
 	// renders. Deriving each one from `clampedOffset` would make them all start
@@ -133,13 +224,22 @@ export default function ScrollBox({
 		(next: number) => {
 			const clamped = Math.min(Math.max(0, next), maxScroll);
 			offsetRef.current = clamped;
+			if (clamped === 0) {
+				if (wasScrolledAway.current) {
+					onScrollToBottom?.();
+					wasScrolledAway.current = false;
+				}
+			} else if (!wasScrolledAway.current) {
+				wasScrolledAway.current = true;
+				onScrollAwayFromBottom?.();
+			}
 			if (isControlled) {
 				onScrollChange(clamped);
 			} else {
 				setInternalOffset(prev => (prev === clamped ? prev : clamped));
 			}
 		},
-		[isControlled, maxScroll, onScrollChange],
+		[isControlled, maxScroll, onScrollChange, onScrollAwayFromBottom, onScrollToBottom],
 	);
 
 	useEffect(() => {
@@ -213,13 +313,14 @@ export default function ScrollBox({
 	// content — it has no way to know `maxScroll`. Report the clamped value back
 	// so repeated scroll-ups don't build a debt of downs to undo.
 	useEffect(() => {
+		if (!hasMeasured) return;
 		if (isControlled) {
 			// Keep the initial top anchor while there is no scrollable content.
 			if (offset === Number.POSITIVE_INFINITY && maxScroll === 0) return;
 			if (offset > maxScroll) onScrollChange(maxScroll);
 			else if (offset < 0) onScrollChange(0);
 		}
-	}, [isControlled, offset, maxScroll, onScrollChange]);
+	}, [hasMeasured, isControlled, offset, maxScroll, onScrollChange]);
 
 	return (
 		<Box
@@ -237,6 +338,18 @@ export default function ScrollBox({
 			>
 				{children}
 			</Box>
+			{marker && (
+				<Box
+					position="absolute"
+					bottom={0}
+					left={0}
+					right={0}
+					height={1}
+					overflow="hidden"
+				>
+					{marker}
+				</Box>
+			)}
 		</Box>
 	);
 }

@@ -2,7 +2,7 @@ import { useState, useCallback, useRef, useEffect } from "react";
 import { useApp } from "../ink/index.js";
 import type { DisplayMessage } from "../components/message-list.js";
 import { formatKeyStroke } from "../config/keybindings.js";
-import type { ToolCallInfo } from "../components/tool-call-display.js";
+import { ELAPSED_SHOW_AFTER_MS, type ToolCallInfo } from "../components/tool-call-display.js";
 import type { LLMProvider, ContentBlock, InvocationReason, Message, ToolSchema } from "../providers/types.js";
 import type { AgavConfig } from "../config/config.js";
 import { ConversationState, type SessionExportContext } from "../agent/conversation.js";
@@ -194,6 +194,7 @@ interface UseAgentReturn {
   isLoading: boolean;
   toolCalls: ToolCallInfo[];
   error: string | null;
+  errorRetryable: boolean;
   mcpAuthWarning: string | null;
   mcpStartupWarnings: string[];
   pendingConfirmation: PendingConfirmation | null;
@@ -313,8 +314,21 @@ export function useAgent(
     return duration;
   }, []);
   const [toolCalls, setToolCalls] = useState<ToolCallInfo[]>([]);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setErrorState] = useState<string | null>(null);
+  const [errorRetryable, setErrorRetryable] = useState(false);
+  const setError = useCallback((message: string | null, retryable = false) => {
+    setErrorState(message);
+    setErrorRetryable(Boolean(message) && retryable);
+  }, []);
   const [pendingConfirmation, setPendingConfirmation] = useState<PendingConfirmation | null>(null);
+  const pendingConfirmationRef = useRef<PendingConfirmation | null>(null);
+  const activeToolCallsRef = useRef<Array<{
+    toolName: string;
+    toolCallId?: string;
+    startedAt: number;
+    pausedTotal: number;
+    pausedAt?: number;
+  }>>([]);
   const [confirmationPosition, setConfirmationPosition] = useState<QueuePosition | null>(null);
   const [pendingContextWindowRequest, setPendingContextWindowRequest] = useState<PendingContextWindowRequest | null>(null);
   const pendingContextWindowRequestRef = useRef<PendingContextWindowRequest | null>(null);
@@ -505,6 +519,25 @@ export function useAgent(
   const pausePromiseRef = useRef<{ promise: Promise<void>; resolve: () => void } | null>(null);
   const [isGenerationPaused, setIsGenerationPaused] = useState(false);
 
+  const syncToolPause = useCallback(() => {
+    const paused = isPausedRef.current || pendingConfirmationRef.current !== null;
+    const now = Date.now();
+    for (const entry of activeToolCallsRef.current) {
+      if (paused) {
+        if (entry.pausedAt === undefined) entry.pausedAt = now;
+      } else if (entry.pausedAt !== undefined) {
+        entry.pausedTotal += now - entry.pausedAt;
+        entry.pausedAt = undefined;
+      }
+    }
+  }, []);
+
+  const updatePendingConfirmation = useCallback((next: PendingConfirmation | null) => {
+    pendingConfirmationRef.current = next;
+    setPendingConfirmation(next);
+    syncToolPause();
+  }, [syncToolPause]);
+
   const togglePause = useCallback(() => {
     if (attachmentRef.current.live) return;
     if (isPausedRef.current) {
@@ -512,6 +545,7 @@ export function useAgent(
       setIsGenerationPaused(false);
       pausePromiseRef.current?.resolve();
       pausePromiseRef.current = null;
+      syncToolPause();
     } else {
       isPausedRef.current = true;
       pausedDuringResponseRef.current = true;
@@ -519,8 +553,9 @@ export function useAgent(
       let r!: () => void;
       const p = new Promise<void>((resolve) => { r = resolve; });
       pausePromiseRef.current = { promise: p, resolve: r };
+      syncToolPause();
     }
-  }, []);
+  }, [syncToolPause]);
 
 
   const submitPendingRef = useRef(false);
@@ -529,7 +564,7 @@ export function useAgent(
 
   // Wire confirmation state to the UI and inject the subagent tool only when a provider exists.
   useEffect(() => {
-    confirmationQueueRef.current.bind(setPendingConfirmation, setConfirmationPosition);
+    confirmationQueueRef.current.bind(updatePendingConfirmation, setConfirmationPosition);
 
     if (provider) {
       const subagentTool = createSubagentTool({
@@ -737,7 +772,8 @@ export function useAgent(
     }
     isPausedRef.current = false;
     setIsGenerationPaused(false);
-  }, [invalidateContinuation]);
+    syncToolPause();
+  }, [invalidateContinuation, syncToolPause]);
 
   useEffect(() => () => {
     requestEpochRef.current++;
@@ -1197,6 +1233,7 @@ export function useAgent(
       setLastTurnDurationMs(null);
       setOutputSpeed(null);
       setStreamingText("");
+      activeToolCallsRef.current = [];
       setToolCalls([]);
 
       const confirmToolCallback = (
@@ -1248,6 +1285,7 @@ export function useAgent(
           resetSpeedWindow();
           setStreamingText("");
           setThinkingText("");
+          activeToolCallsRef.current = [];
           setToolCalls([]);
           if (partialText && sessionRevision === sessionRevisionRef.current) {
             setMessages((prev) => [
@@ -1578,8 +1616,17 @@ export function useAgent(
                 ]);
                 break;
 
-              case "tool_call_start":
+              case "tool_call_start": {
                 responseFirstTokenAt ??= Date.now();
+                const startedAt = Date.now();
+                const paused = isPausedRef.current || pendingConfirmationRef.current !== null;
+                activeToolCallsRef.current.push({
+                  toolName: event.toolName,
+                  toolCallId: event.toolCallId,
+                  startedAt,
+                  pausedTotal: 0,
+                  pausedAt: paused ? startedAt : undefined,
+                });
                 setToolCalls((prev) => [
                   ...prev,
                   {
@@ -1588,10 +1635,11 @@ export function useAgent(
                     input: {},
                     argsJson: "",
                     status: "running",
-                    startedAt: Date.now(),
+                    startedAt,
                   },
                 ]);
                 break;
+              }
 
               case "tool_call_input_delta":
                 setToolCalls((prev) =>
@@ -1628,6 +1676,19 @@ export function useAgent(
                 const resultIsError = event.isError;
                 const resultOutput = event.output;
                 const resultDiffLines = event.diffLines;
+                const finishedAt = Date.now();
+                const matchIdx = activeToolCallsRef.current.findIndex((tc) =>
+                  resultToolCallId ? tc.toolCallId === resultToolCallId : tc.toolName === resultToolName,
+                );
+                let toolDurationMs: number | undefined;
+                if (matchIdx !== -1) {
+                  const [timing] = activeToolCallsRef.current.splice(matchIdx, 1);
+                  const activePaused = timing!.pausedAt !== undefined ? finishedAt - timing!.pausedAt : 0;
+                  const elapsedMs = Math.max(0, finishedAt - timing!.startedAt - timing!.pausedTotal - activePaused);
+                  if (elapsedMs >= ELAPSED_SHOW_AFTER_MS) {
+                    toolDurationMs = elapsedMs;
+                  }
+                }
                 const resolvedInput = resultToolCallId ? toolInputsRef.current.get(resultToolCallId) : undefined;
                 turnActivity.recordToolResult(resultToolName, resolvedInput, resultIsError);
                 setToolCalls((prev) => {
@@ -1655,6 +1716,7 @@ export function useAgent(
                       ? subagentDisplayNamesRef.current.get(resultToolCallId ?? "") ?? undefined
                       : undefined,
                     toolInput: resolvedInput,
+                    ...(toolDurationMs !== undefined ? { toolDurationMs } : {}),
                     isError: resultIsError,
                     diffLines: resultDiffLines,
                   },
@@ -1830,9 +1892,10 @@ export function useAgent(
                 if (abortController.signal.aborted) throw event.error;
                 flushPartialText();
                 const errorMsg = event.error.message || "Unknown error";
-                setError(errorMsg);
+                const authFailure = isAuthFailure(event.error);
+                setError(errorMsg, !skillInvocation && !authFailure && event.reason !== "iterations_exhausted");
                 // A rejected key: point at the setting to fix, never at the key itself.
-                const authHint = isAuthFailure(event.error) ? `\n${rejectedKeyHint(configRef.current)}` : "";
+                const authHint = authFailure ? `\n${rejectedKeyHint(configRef.current)}` : "";
                 setMessages((prev) => [
                   ...prev,
                   {
@@ -1866,7 +1929,7 @@ export function useAgent(
           } else {
             flushPartialText();
             const errMsg = err instanceof Error ? err.message : String(err);
-            setError(errMsg || "Unknown error");
+            setError(errMsg || "Unknown error", !skillInvocation);
             setMessages((prev) => [
               ...prev,
               {
@@ -1884,8 +1947,9 @@ export function useAgent(
         // A cancelled explicit skill still spent tokens and produced a tool result.
         if (skillInvocation && abortController.signal.aborted && sessionRevision === sessionRevisionRef.current) saveNow();
         setStreamingText("");
+        activeToolCallsRef.current = [];
         setToolCalls([]);
-        setPendingConfirmation(null);
+        updatePendingConfirmation(null);
         abortRef.current = null;
         submitPendingRef.current = false;
         if (pausePromiseRef.current) {
@@ -1894,6 +1958,7 @@ export function useAgent(
         }
         isPausedRef.current = false;
         setIsGenerationPaused(false);
+        syncToolPause();
       })();
       return true;
     },
@@ -1957,6 +2022,7 @@ export function useAgent(
       updateTurnStart(Date.now());
       setLastTurnDurationMs(null);
       setStreamingText("");
+      activeToolCallsRef.current = [];
       setToolCalls([]);
 
       const confirmToolCallback = fullAccess
@@ -2035,8 +2101,9 @@ export function useAgent(
           finalizeTurnTimer();
           setSubagentStates([]);
           setStreamingText("");
+          activeToolCallsRef.current = [];
           setToolCalls([]);
-          setPendingConfirmation(null);
+          updatePendingConfirmation(null);
           abortRef.current = null;
           submitPendingRef.current = false;
           if (pausePromiseRef.current) {
@@ -2045,6 +2112,7 @@ export function useAgent(
           }
           isPausedRef.current = false;
           setIsGenerationPaused(false);
+          syncToolPause();
         }
       })();
 
@@ -2133,6 +2201,7 @@ export function useAgent(
     isLoading: isLoading || attachment.live,
     toolCalls,
     error,
+    errorRetryable,
     mcpAuthWarning,
     mcpStartupWarnings,
     pendingConfirmation: attachedConfirmationRef.current ?? pendingConfirmation,

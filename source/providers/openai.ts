@@ -68,6 +68,7 @@ export class OpenAIProvider implements LLMProvider {
     this.name = options.name ?? "openai";
     this.client = new OpenAI({
       apiKey,
+      maxRetries: 0,
       baseURL: options.baseURL,
       defaultHeaders: options.defaultHeaders,
     });
