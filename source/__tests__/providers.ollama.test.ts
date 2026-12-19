@@ -22,9 +22,12 @@ function replay(chunks: unknown[]): void {
 
 const done = { done: true, done_reason: "stop", prompt_eval_count: 10, eval_count: 5 };
 
-async function collect(model = "llama3.2:1b"): Promise<StreamEvent[]> {
+async function collect(
+  model = "llama3.2:1b",
+  provider = new OllamaProvider("http://localhost:11434"),
+): Promise<StreamEvent[]> {
   const events: StreamEvent[] = [];
-  for await (const event of new OllamaProvider("http://localhost:11434").stream({
+  for await (const event of provider.stream({
     model,
     messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
     systemPrompt: "sys",
@@ -188,6 +191,121 @@ describe("OllamaProvider context window", () => {
         expect(chat.mock.calls[0]?.[0].options.num_ctx).toBe(32_768);
       },
     );
+  });
+});
+
+describe("OllamaProvider thinking capability", () => {
+  it("omits think for non-thinking models and streams successfully", async () => {
+    show.mockResolvedValue({
+      model_info: { "llama.context_length": 131_072 },
+      capabilities: ["completion"],
+    });
+    replay([{ message: { content: "Hello" } }, done]);
+
+    const events = await collect("qwen2.5-coder:7b");
+
+    expect(chat.mock.calls[0]?.[0]).not.toHaveProperty("think");
+    expect(events).toContainEqual({ type: "text_delta", text: "Hello" });
+    expect(events.at(-1)).toEqual({ type: "message_end", stopReason: "stop" });
+  });
+
+  it("passes think: true for thinking models", async () => {
+    show.mockResolvedValue({
+      model_info: { "qwen3.context_length": 131_072 },
+      capabilities: ["completion", "thinking"],
+    });
+    replay([{ message: { thinking: "Checking" } }, done]);
+
+    const events = await collect("qwen3:8b");
+
+    expect(chat.mock.calls[0]?.[0].think).toBe(true);
+    expect(events).toContainEqual({ type: "thinking_delta", text: "Checking" });
+  });
+
+  it("omits think when /api/show fails and still streams", async () => {
+    show.mockRejectedValue(new Error("404"));
+    replay([{ message: { content: "Hello" } }, done]);
+
+    const events = await collect();
+
+    expect(chat.mock.calls[0]?.[0]).not.toHaveProperty("think");
+    expect(events).toContainEqual({ type: "text_delta", text: "Hello" });
+  });
+
+  it("retries /api/show after a failure and caches the successful result", async () => {
+    show
+      .mockRejectedValueOnce(new Error("503"))
+      .mockResolvedValueOnce({
+        model_info: { "qwen3.context_length": 131_072 },
+        capabilities: ["completion", "thinking"],
+      });
+    replay([{ message: { content: "Hello" } }, done]);
+    const provider = new OllamaProvider("http://localhost:11434");
+
+    await collect("qwen3:8b", provider);
+    expect(show).toHaveBeenCalledTimes(1);
+    expect(chat.mock.calls[0]?.[0]).not.toHaveProperty("think");
+
+    replay([{ message: { thinking: "Checking" } }, done]);
+    await collect("qwen3:8b", provider);
+    expect(show).toHaveBeenCalledTimes(2);
+    expect(chat.mock.calls[1]?.[0].think).toBe(true);
+
+    await collect("qwen3:8b", provider);
+    expect(show).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not cache a failed /api/show probe from getContextWindow", async () => {
+    show
+      .mockRejectedValueOnce(new Error("503"))
+      .mockResolvedValueOnce({
+        model_info: { "qwen3.context_length": 8_192 },
+        capabilities: ["completion", "thinking"],
+      });
+    const provider = new OllamaProvider("http://localhost:11434");
+
+    expect(await provider.getContextWindow("qwen3:8b")).toBe(32_768);
+    expect(show).toHaveBeenCalledTimes(1);
+    expect(await provider.getContextWindow("qwen3:8b")).toBe(8_192);
+    expect(show).toHaveBeenCalledTimes(2);
+  });
+
+  it("omits think when the show response has no capabilities", async () => {
+    replay([done]);
+
+    await collect();
+
+    expect(chat.mock.calls[0]?.[0]).not.toHaveProperty("think");
+  });
+
+  it.each([null, "thinking", { thinking: true }, ["completion", 1]])(
+    "omits think for non-array or malformed capabilities %j",
+    async (capabilities) => {
+      show.mockResolvedValue({
+        model_info: { "llama.context_length": 131_072 },
+        capabilities,
+      });
+      replay([done]);
+
+      await collect();
+
+      expect(chat.mock.calls[0]?.[0]).not.toHaveProperty("think");
+    },
+  );
+
+  it("probes /api/show once per model across getContextWindow and stream", async () => {
+    const provider = new OllamaProvider("http://localhost:11434");
+    replay([done]);
+    const events: StreamEvent[] = [];
+    for await (const event of provider.stream({
+      model: "llama3.2:1b",
+      messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+    })) {
+      events.push(event);
+    }
+    await provider.getContextWindow("llama3.2:1b");
+
+    expect(show).toHaveBeenCalledTimes(1);
   });
 });
 
