@@ -105,7 +105,7 @@ Set `max_entries` to a positive integer to cap the number of entries shown; the 
 | `2` or higher | Files through that many subdirectory levels |
 | Omitted | Unrestricted depth, still subject to the file cap |
 
-Depth must be a non-negative safe integer; invalid values fail before traversal. By default, hidden source files and directories are skipped. Set `include_hidden: true` to include them. Common dependency, build, cache, and worktree directories are still skipped. The map stops at **200 source files** and reports that it may be incomplete whenever the cap is reached, even if exactly 200 files exist. Narrow `path` or `depth` rather than assuming the first map covered the whole repository. Explicit shallow requests avoid reading deeper source files as well as returning their symbols.
+Depth must be a non-negative safe integer; invalid values fail before traversal. By default, hidden source files and directories are skipped. Set `include_hidden: true` to include them. Common dependency, build, cache, and worktree directories are still skipped. The map stops at **200 source files** and reports that it may be incomplete whenever the cap is reached, even if exactly 200 files exist. Narrow `path` or `depth` rather than assuming the first map covered the whole repository. Explicit shallow requests avoid reading deeper source files as well as returning their symbols. When `include_symbols` is enabled, files larger than **512 KB** and files over **20 KB** detected as minified (an average line length over 500 characters, or more than half of the file on lines over 1,000 characters) are listed without symbols and marked with `(symbols skipped: >512 KB)` or `(symbols skipped: minified)`.
 
 ### `grep_search`
 
