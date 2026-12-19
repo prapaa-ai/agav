@@ -183,6 +183,14 @@ const DIAGNOSTICS_WAIT_MS = 5000;
 const DIAGNOSTICS_SETTLE_MS = 500;
 const MAX_DIAGNOSTICS = 100;
 const MAX_MESSAGE_CHARS = 500;
+const MAX_SYMBOL_CHARS = 12_000;
+const SYMBOL_KINDS: Record<number, string> = {
+  1: "file", 2: "module", 3: "namespace", 4: "package", 5: "class", 6: "method", 7: "property",
+  8: "field", 9: "constructor", 10: "enum", 11: "interface", 12: "function", 13: "variable",
+  14: "constant", 15: "string", 16: "number", 17: "boolean", 18: "array", 19: "object",
+  20: "key", 21: "null", 22: "enum-member", 23: "struct", 24: "event", 25: "operator",
+  26: "type-parameter",
+};
 const SEVERITY_NAMES = ["error", "warning", "info", "hint"];
 
 interface LSPPosition { line: number; character: number }
@@ -273,6 +281,32 @@ function formatDiagnostics(path: string, diagnostics: LSPDiagnostic[]): string {
   return [`${diagnostics.length} diagnostic(s) in ${path}:`, ...lines].join("\n");
 }
 
+/** Compact, nested rendering of DocumentSymbol or SymbolInformation results. */
+function formatSymbols(result: unknown): string[] {
+  if (!Array.isArray(result)) return [];
+  const lines: string[] = [];
+  const walk = (nodes: unknown[], depth: number) => {
+    for (const raw of nodes) {
+      if (!raw || typeof raw !== "object") continue;
+      const node = raw as {
+        name?: unknown;
+        kind?: unknown;
+        range?: { start?: LSPPosition; end?: LSPPosition };
+        location?: { range?: { start?: LSPPosition; end?: LSPPosition } };
+        children?: unknown;
+      };
+      const name = typeof node.name === "string" && node.name.trim() ? node.name : "(unnamed)";
+      const kind = SYMBOL_KINDS[Number(node.kind)] ?? `kind-${String(node.kind ?? "unknown")}`;
+      const range = node.range ?? node.location?.range;
+      const span = range ? ` [${formatPosition(range.start)}-${formatPosition(range.end)}]` : "";
+      lines.push(`${"  ".repeat(depth)}${name} (${kind})${span}`);
+      if (Array.isArray(node.children)) walk(node.children, depth + 1);
+    }
+  };
+  walk(result, 0);
+  return lines;
+}
+
 /** Send a JSON-RPC request and resolve when the matching response id arrives. */
 function sendRequest(server: LSPServer, method: string, params: unknown): Promise<unknown> {
   if (server.failure) return Promise.reject(server.failure);
@@ -310,14 +344,14 @@ export const lspTool: ToolDefinition = {
   schema: {
     name: "lsp_query",
     description:
-      "Query a language server for code intelligence. Supports: diagnostics, definition, references, hover. " +
+      "Query a language server for code intelligence. Supports: diagnostics, definition, references, hover, document_symbols. " +
       "Auto-detects language server based on file extension.",
     inputSchema: {
       type: "object",
       properties: {
         operation: {
           type: "string",
-          enum: ["diagnostics", "definition", "references", "hover"],
+          enum: ["diagnostics", "definition", "references", "hover", "document_symbols"],
           description: "The LSP operation to perform",
         },
         path: {
@@ -380,6 +414,29 @@ export const lspTool: ToolDefinition = {
             context: { includeDeclaration: true },
           });
           return { output: JSON.stringify(result), isError: false };
+
+        case "document_symbols": {
+          const text = await readFile(filePath, "utf8");
+          sendNotification(server, "textDocument/didOpen", {
+            textDocument: { uri, languageId: lang, version: 1, text },
+          });
+          try {
+            result = await sendRequest(server, "textDocument/documentSymbol", {
+              textDocument: { uri },
+            });
+          } finally {
+            sendNotification(server, "textDocument/didClose", { textDocument: { uri } });
+          }
+          const lines = formatSymbols(result);
+          if (lines.length === 0) return { output: "No symbols found.", isError: false };
+          const output = lines.join("\n");
+          return {
+            output: output.length > MAX_SYMBOL_CHARS
+              ? `${output.slice(0, MAX_SYMBOL_CHARS)}\n... (truncated)`
+              : output,
+            isError: false,
+          };
+        }
 
         case "hover":
           result = await sendRequest(server, "textDocument/hover", {
