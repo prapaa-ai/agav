@@ -324,6 +324,123 @@ describe("sessions-cli", () => {
     expect(history.deleteSession).not.toHaveBeenCalled();
   });
 
+  describe("list", () => {
+    // listSessions() already returns the most recent session first.
+    const listSessionsFixture: history.SessionRecord[] = [
+      {
+        id: "0f3c9a1e-2b4d-4c6e-8f00-aaaaaaaaaaaa",
+        title: "Fix the flaky test",
+        provider: "anthropic",
+        model: "claude-sonnet-4-5",
+        createdAt: "2026-01-01T09:00:00Z",
+        updatedAt: "2026-01-03T10:20:30Z",
+        messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+      },
+      {
+        id: "7d1e0b52-0000-4000-8000-bbbbbbbbbbbb",
+        title: "Old\x1b[31m title\nwith newline",
+        provider: "openai",
+        model: "gpt-5",
+        createdAt: "2026-01-02T08:00:00Z",
+        messages: [],
+      },
+      {
+        id: "99999999-0000-4000-8000-cccccccccccc",
+        title: "Oldest",
+        provider: "ollama",
+        model: "qwen3",
+        createdAt: "2026-01-01T07:00:00Z",
+        messages: [],
+      },
+    ];
+
+    async function runList(args: string[]): Promise<{ code: number; out: string }> {
+      const chunks: string[] = [];
+      const stdoutSpy = vi.spyOn(process.stdout, "write").mockImplementation((chunk, _encoding, callback) => {
+        chunks.push(String(chunk));
+        if (typeof callback === "function") callback();
+        return true;
+      });
+      try {
+        const code = await runSessionsCommand("list", args);
+        return { code, out: chunks.join("") };
+      } finally {
+        stdoutSpy.mockRestore();
+      }
+    }
+
+    it("prints one aligned line per session, most recent first", async () => {
+      vi.mocked(history.listSessions).mockResolvedValue(listSessionsFixture);
+      const { code, out } = await runList([]);
+      expect(code).toBe(0);
+      expect(out).toBe([
+        "0f3c9a1e  2026-01-03 10:20  claude-sonnet-4-5  Fix the flaky test",
+        "7d1e0b52  2026-01-02 08:00  gpt-5              Old title with newline",
+        "99999999  2026-01-01 07:00  qwen3              Oldest",
+        "",
+      ].join("\n"));
+    });
+
+    it("says so when there are no saved sessions", async () => {
+      vi.mocked(history.listSessions).mockResolvedValue([]);
+      const { code, out } = await runList([]);
+      expect(code).toBe(0);
+      expect(out).toBe("No saved sessions.\n");
+    });
+
+    it("limits the list with -n, --max-count and --max-count=", async () => {
+      for (const args of [["-n", "2"], ["--max-count", "2"], ["--max-count=2"]]) {
+        vi.mocked(history.listSessions).mockResolvedValue(listSessionsFixture);
+        const { code, out } = await runList(args);
+        expect(code).toBe(0);
+        expect(out.trim().split("\n").map((line) => line.slice(0, 8))).toEqual(["0f3c9a1e", "7d1e0b52"]);
+      }
+    });
+
+    it("prints the same metadata as show --json for each session with --json or --format json", async () => {
+      for (const args of [["--json"], ["--format", "json"], ["--format=json", "-n", "1"]]) {
+        vi.mocked(history.listSessions).mockResolvedValue(listSessionsFixture);
+        const { code, out } = await runList(args);
+        expect(code).toBe(0);
+        const parsed = JSON.parse(out);
+        expect(parsed[0]).toEqual({
+          id: "0f3c9a1e-2b4d-4c6e-8f00-aaaaaaaaaaaa",
+          title: "Fix the flaky test",
+          provider: "anthropic",
+          model: "claude-sonnet-4-5",
+          createdAt: "2026-01-01T09:00:00Z",
+          updatedAt: "2026-01-03T10:20:30Z",
+          messageCount: 1,
+        });
+        expect(parsed).toHaveLength(args.includes("-n") ? 1 : 3);
+      }
+    });
+
+    it("prints an empty JSON array when there are no saved sessions", async () => {
+      vi.mocked(history.listSessions).mockResolvedValue([]);
+      const { code, out } = await runList(["--json"]);
+      expect(code).toBe(0);
+      expect(JSON.parse(out)).toEqual([]);
+    });
+
+    it.each([
+      [["-n", "0"], "-n requires a positive integer"],
+      [["-n"], "-n requires a positive integer"],
+      [["--max-count", "abc"], "--max-count requires a positive integer"],
+      [["--max-count=1.5"], "--max-count requires a positive integer"],
+      [["--format", "yaml"], "Unsupported list format 'yaml'"],
+      [["--bogus"], "Unknown option '--bogus'"],
+      [["extra"], "Unexpected argument 'extra'"],
+    ])("rejects %j", async (args, message) => {
+      vi.mocked(history.listSessions).mockResolvedValue(listSessionsFixture);
+      const { code, out } = await runList(args);
+      expect(code).toBe(1);
+      expect(out).toBe("");
+      expect(consoleErrorMock).toHaveBeenCalledWith(expect.stringContaining(message));
+      expect(history.listSessions).not.toHaveBeenCalled();
+    });
+  });
+
   describe("export", () => {
     const exportSessions: history.SessionRecord[] = [
       {
