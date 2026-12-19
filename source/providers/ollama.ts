@@ -98,6 +98,8 @@ export class OllamaProvider implements LLMProvider {
         Array.isArray(capabilities) && capabilities.includes("thinking");
     } catch {
       // Older servers or restricted endpoints — fall back to the cap and omit think.
+      // Don't cache the failure so a later call can recover once Ollama responds.
+      return { contextSize: cap, supportsThinking: false };
     }
 
     const resolved: ModelInfo = {

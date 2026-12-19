@@ -22,9 +22,12 @@ function replay(chunks: unknown[]): void {
 
 const done = { done: true, done_reason: "stop", prompt_eval_count: 10, eval_count: 5 };
 
-async function collect(model = "llama3.2:1b"): Promise<StreamEvent[]> {
+async function collect(
+  model = "llama3.2:1b",
+  provider = new OllamaProvider("http://localhost:11434"),
+): Promise<StreamEvent[]> {
   const events: StreamEvent[] = [];
-  for await (const event of new OllamaProvider("http://localhost:11434").stream({
+  for await (const event of provider.stream({
     model,
     messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
     systemPrompt: "sys",
@@ -227,6 +230,44 @@ describe("OllamaProvider thinking capability", () => {
 
     expect(chat.mock.calls[0]?.[0]).not.toHaveProperty("think");
     expect(events).toContainEqual({ type: "text_delta", text: "Hello" });
+  });
+
+  it("retries /api/show after a failure and caches the successful result", async () => {
+    show
+      .mockRejectedValueOnce(new Error("503"))
+      .mockResolvedValueOnce({
+        model_info: { "qwen3.context_length": 131_072 },
+        capabilities: ["completion", "thinking"],
+      });
+    replay([{ message: { content: "Hello" } }, done]);
+    const provider = new OllamaProvider("http://localhost:11434");
+
+    await collect("qwen3:8b", provider);
+    expect(show).toHaveBeenCalledTimes(1);
+    expect(chat.mock.calls[0]?.[0]).not.toHaveProperty("think");
+
+    replay([{ message: { thinking: "Checking" } }, done]);
+    await collect("qwen3:8b", provider);
+    expect(show).toHaveBeenCalledTimes(2);
+    expect(chat.mock.calls[1]?.[0].think).toBe(true);
+
+    await collect("qwen3:8b", provider);
+    expect(show).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not cache a failed /api/show probe from getContextWindow", async () => {
+    show
+      .mockRejectedValueOnce(new Error("503"))
+      .mockResolvedValueOnce({
+        model_info: { "qwen3.context_length": 8_192 },
+        capabilities: ["completion", "thinking"],
+      });
+    const provider = new OllamaProvider("http://localhost:11434");
+
+    expect(await provider.getContextWindow("qwen3:8b")).toBe(32_768);
+    expect(show).toHaveBeenCalledTimes(1);
+    expect(await provider.getContextWindow("qwen3:8b")).toBe(8_192);
+    expect(show).toHaveBeenCalledTimes(2);
   });
 
   it("omits think when the show response has no capabilities", async () => {
