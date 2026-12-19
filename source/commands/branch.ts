@@ -1,5 +1,7 @@
 import type { SlashCommand, CommandResult, CommandContext } from "./types.js";
 import { listSessions, saveSession, type SessionRecord } from "../config/history.js";
+import { loadResumableSession } from "../sessions/history.js";
+import { applySession } from "./history.js";
 
 /**
  * Return a session's top-level chat, following parent links defensively.
@@ -59,9 +61,38 @@ export const branchCommand: SlashCommand = {
   name: "branch",
   description: "Fork a new session or list branches",
   argumentHint: "[name]",
-  usage: "Usage: /branch [name]\n\n  /branch              List all branches of this session\n  /branch experiment   Fork current session into a new branch\n\nBranching creates a copy of the current conversation so you can\nexplore a different approach without losing the original.",
+  usage: "Usage: /branch [name] | /branch checkout <id-or-prefix>\n\n  /branch                        List all branches of this session\n  /branch experiment             Fork current session into a new branch\n  /branch checkout 1a2b3c4d      Load one of this chat's saved branches\n\nBranching creates a copy of the current conversation so you can\nexplore a different approach without losing the original.",
   async execute(args: string, context: CommandContext): Promise<CommandResult> {
-    const name = args.trim();
+    const trimmed = args.trim();
+    if (trimmed === "checkout" || trimmed.startsWith("checkout ")) {
+      const prefix = trimmed.slice("checkout".length).trim();
+      if (!prefix) return { type: "message", text: "Usage: /branch checkout <id-or-prefix>" };
+
+      const sessions = await listSessions();
+      const byId = new Map(sessions.map((session) => [session.id, session]));
+      const current = context.currentSessionId ? byId.get(context.currentSessionId) : undefined;
+      const root = current ? getBranchRoot(current, byId) : undefined;
+      const related = root ? sessions.filter((session) => getBranchRoot(session, byId) === root) : [];
+      const matching = related.filter((session) => session.id === prefix || session.id.startsWith(prefix));
+      const exact = matching.find((session) => session.id === prefix);
+      if (!exact && matching.length === 0) {
+        return { type: "message", text: `No branch in this chat matches "${prefix}". Use /branch to list them.` };
+      }
+      if (!exact && matching.length > 1) {
+        const list = matching.slice(0, 5)
+          .map((session) => `  ${session.id.slice(0, 8)}  ${session.title.slice(0, 50)}`)
+          .join("\n");
+        const more = matching.length > 5 ? `\n  ... and ${matching.length - 5} more` : "";
+        return { type: "message", text: `Branch prefix "${prefix}" is ambiguous:\n${list}${more}\nUse more characters.` };
+      }
+      const target = exact ?? matching[0]!;
+      const loaded = await loadResumableSession(target.id);
+      if (!loaded) return { type: "message", text: "Failed to load branch." };
+      applySession(loaded, context);
+      context.activateSession(loaded.id, loaded.title);
+      return { type: "message", text: `Checked out branch ${loaded.id.slice(0, 8)}: ${loaded.title}` };
+    }
+    const name = trimmed;
     if (!name) return listBranches(context);
 
     const messages = context.conversation.getMessages().map(message => ({

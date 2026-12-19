@@ -530,3 +530,62 @@ it("marks the whole archived fork as inherited and resumes only retained provide
   restored.addUserMessage("child only");
   expect(restored.getTranscript().filter(message => !message.inherited)).toHaveLength(1);
 });
+
+describe("branch checkout", () => {
+  const checkoutContext = (currentSessionId: string) => {
+    const context = {
+      conversation: new ConversationState(),
+      currentSessionId,
+      config: { model: "fallback-model", provider: "openai" },
+      loadSession: vi.fn(),
+      activateSession: vi.fn(),
+      setModel: vi.fn(() => null),
+      setProvider: vi.fn(() => null),
+    };
+    return context;
+  };
+
+  it("checks out a unique branch prefix and restores its model and provider", async () => {
+    await saveSession(messages, "model-a", "openai", "root1111");
+    await saveSession(messages, "model-b", "anthropic", "child222", tokens, false, "experiment", "root1111", undefined, true);
+    const context = checkoutContext("child222");
+    const result = await branchCommand.execute("checkout root1", context as unknown as CommandContext);
+    expect(result).toMatchObject({ type: "message", text: expect.stringContaining("Checked out branch root1111") });
+    expect(context.loadSession).toHaveBeenCalledWith(expect.objectContaining({ id: "root1111" }));
+    expect(context.setModel).toHaveBeenCalledWith("model-a");
+    expect(context.setProvider).toHaveBeenCalledWith("openai");
+    expect(context.activateSession).toHaveBeenCalledWith("root1111", expect.any(String));
+  });
+
+  it("rejects ambiguous prefixes without changing the active session", async () => {
+    await saveSession(messages, "model-a", "openai", "root1111");
+    await saveSession(messages, "model-b", "anthropic", "abcd1111", tokens, false, "one", "root1111", undefined, true);
+    await saveSession(messages, "model-c", "anthropic", "abcd2222", tokens, false, "two", "root1111", undefined, true);
+    const context = checkoutContext("root1111");
+    const result = await branchCommand.execute("checkout abcd", context as unknown as CommandContext);
+    expect(result).toMatchObject({ type: "message", text: expect.stringContaining("ambiguous") });
+    expect(context.loadSession).not.toHaveBeenCalled();
+    expect(context.activateSession).not.toHaveBeenCalled();
+  });
+
+  it("rejects branches from unrelated chats and unknown ids", async () => {
+    await saveSession(messages, "model-a", "openai", "root1111");
+    await saveSession(messages, "model-b", "openai", "other111", tokens, false, "other", "otherroot", undefined, true);
+    const context = checkoutContext("root1111");
+    expect(await branchCommand.execute("checkout other111", context as unknown as CommandContext)).toMatchObject({
+      text: expect.stringContaining("No branch in this chat matches"),
+    });
+    expect(await branchCommand.execute("checkout missing", context as unknown as CommandContext)).toMatchObject({
+      text: expect.stringContaining("No branch in this chat matches"),
+    });
+    expect(context.loadSession).not.toHaveBeenCalled();
+  });
+
+  it("prints usage when checkout has no id", async () => {
+    const context = checkoutContext("root1111");
+    expect(await branchCommand.execute("checkout", context as unknown as CommandContext)).toEqual({
+      type: "message",
+      text: "Usage: /branch checkout <id-or-prefix>",
+    });
+  });
+});
