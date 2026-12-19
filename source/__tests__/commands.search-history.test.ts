@@ -261,7 +261,7 @@ describe("commands/search-history", () => {
     const result = await run("needle");
 
     const text = (result as { text: string }).text;
-    expect(text).toContain("10 sessions match");
+    expect(text.split("\n")[0]).toBe('More than 10 sessions match "needle"; showing the first 10:');
     expect(text.match(/needle session/g)).toHaveLength(10);
     expect(text).not.toContain("needle session 10");
     expect(text).not.toContain("needle session 11");
@@ -275,6 +275,7 @@ describe("commands/search-history", () => {
     ]);
 
     const text = (await run("--limit 11 provider bug") as { text: string }).text;
+    expect(text.split("\n")[0]).toBe('11 sessions match "provider bug":');
     expect(text).toContain("11. provider bug 10");
     expect(text).not.toContain("More matches available");
   });
@@ -288,18 +289,28 @@ describe("commands/search-history", () => {
 
     const result = await searchHistoryCommand.execute("--limit 1 provider bug", context);
     const text = (result as { text: string }).text;
+    expect(text.split("\n")[0]).toBe('More than 1 session matches "provider bug"; showing the first:');
     expect(text).toContain("fix [provider bug]");
     expect(text).toContain("/resume first");
     expect(text).not.toContain("/resume last");
     expect(text).toContain("More matches available. Increase --limit");
   });
 
-  it.each(["0 bug", "-1 bug", "1.5 bug", "2x bug", "101 bug", "25", ""])(
+  it.each(["0 bug", "-1 bug", "1.5 bug", "2x bug", "101 bug", ""])(
     "rejects invalid --limit arguments before loading sessions: %s", async (args) => {
-      expect(await run(`--limit ${args}`)).toMatchObject({ text: expect.stringContaining("--limit 1-100") });
+      expect(await run(`--limit ${args}`)).toMatchObject({
+        text: "--limit must be a whole number from 1 to 100.\nUsage: /search [--limit 1-100] <query>",
+      });
       expect(listSessionsMock).not.toHaveBeenCalled();
     },
   );
+
+  it.each(["--limit 25", "--limit=25"])("asks for a query after a valid limit: %s", async (args) => {
+    expect(await run(args)).toMatchObject({
+      text: "Enter a search query after --limit.\nUsage: /search [--limit 1-100] <query>",
+    });
+    expect(listSessionsMock).not.toHaveBeenCalled();
+  });
 
   it("accepts the maximum limit and keeps flags within the query literal", async () => {
     listSessionsMock.mockResolvedValue([session({ title: "try --limit 5" })]);

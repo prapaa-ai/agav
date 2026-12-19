@@ -48,12 +48,15 @@ export const searchCommand: SlashCommand = {
     let query = args.trim()
     let limit = DEFAULT_LIMIT
     if (/^--limit(?:\s|=|$)/.test(query)) {
-      const match = /^--limit(?:\s+|=)(\d+)\s+([\s\S]+)$/.exec(query)
+      const match = /^--limit(?:\s+|=)(\d+)(?:\s+([\s\S]+))?$/.exec(query)
       limit = Number(match?.[1])
       if (!match || limit < 1 || limit > MAX_LIMIT) {
-        return { type: "message", text: `Usage: /search ${SEARCH_ARGS}` }
+        return { type: "message", text: `--limit must be a whole number from 1 to ${MAX_LIMIT}.\nUsage: /search ${SEARCH_ARGS}` }
       }
-      query = match[2]!
+      if (!match[2]) {
+        return { type: "message", text: `Enter a search query after --limit.\nUsage: /search ${SEARCH_ARGS}` }
+      }
+      query = match[2]
     }
     query = query.toLowerCase()
     if (!query) {
@@ -149,9 +152,11 @@ export const searchCommand: SlashCommand = {
       return context ? `${header}\n${meta}\n${context}\n${resume}` : `${header}\n${meta}\n${resume}`
     })
 
-    const summary = matches.length === 1
-      ? `1 session matches "${query}":`
-      : `${matches.length} sessions match "${query}":`
+    const count = matches.length === 1 ? "1 session matches" : `${matches.length} sessions match`
+    const shown = matches.length === 1 ? "the first" : `the first ${matches.length}`
+    const summary = truncated
+      ? `More than ${count} "${query}"; showing ${shown}:`
+      : `${count} "${query}":`
 
     if (truncated) {
       const hint = limit < MAX_LIMIT ? "Increase --limit or narrow your search." : "Narrow your search."
