@@ -417,6 +417,8 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
   const historyRef = useRef<string[]>([]);
   const historyLoadedRef = useRef(false);
   const historyIndexRef = useRef(-1);
+  const historySaveSeqRef = useRef(0);
+  const pendingMergedRef = useRef<string[] | null>(null);
   /** Saves the in-progress input when the user first presses Up, so Down can restore it. */
   const draftRef = useRef<string | null>(null);
   const [selectedSuggestion, setSelectedSuggestion] = useState(0);
@@ -554,20 +556,35 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
     return [start, end];
   };
 
+  const sessionSubmittedRef = useRef<string[]>([]);
+
+  const normalizePromptHistory = (diskEntries: string[]): string[] => {
+    const isAutoContinue = (s: string) => s.startsWith("Do Step ");
+    const rawSession = [
+      ...(resumeUserMessages ?? []).filter((s) => s && !isAutoContinue(s)),
+      ...sessionSubmittedRef.current.filter((s) => s && !isAutoContinue(s)),
+    ];
+    // Keep only the latest occurrence of each session prompt so re-submitting a
+    // resumed prompt moves it to the very end (most recent).
+    const sessionOrdered: string[] = [];
+    for (let i = 0; i < rawSession.length; i++) {
+      const item = rawSession[i]!;
+      if (rawSession.lastIndexOf(item) === i) sessionOrdered.push(item);
+    }
+    const sessionSet = new Set(sessionOrdered);
+    // Resumed and submitted prompts from *this* session go at the end (most
+    // recent) so Up-arrow recalls this session first, while filtering out
+    // auto-continue "Do Step ..." entries from disk history.
+    const merged = diskEntries.filter((s) => !isAutoContinue(s) && !sessionSet.has(s));
+    merged.push(...sessionOrdered);
+    return merged;
+  };
+
   useEffect(() => {
     if (historyLoadedRef.current) return;
     historyLoadedRef.current = true;
     loadPromptHistory().then((saved) => {
-      const isAutoContinue = (s: string) => s.startsWith("Do Step ");
-      const resumed = (resumeUserMessages ?? []).filter((s) => s && !isAutoContinue(s));
-      // Resumed session messages go at the end (most recent) so the first
-      // Up-arrow recall shows the last message from *this* session, not
-      // whatever was typed last in a different session. Remove duplicates
-      // from their earlier position so they are not shown twice.
-      const resumedSet = new Set(resumed);
-      const merged = saved.filter((s) => !isAutoContinue(s) && !resumedSet.has(s));
-      merged.push(...resumed);
-      historyRef.current = merged;
+      historyRef.current = normalizePromptHistory(saved);
     });
   }, []);
 
@@ -1039,6 +1056,10 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
       // While already browsing, a recalled multiline entry must still allow Up
       // once its caret is on the top row (the caret branch above handles the rest).
       if (match.action === "historyUp" && (historyIndexRef.current >= 0 || !value.includes("\n")) && !suppressHistory) {
+        if (historyIndexRef.current === -1 && pendingMergedRef.current) {
+          historyRef.current = normalizePromptHistory(pendingMergedRef.current);
+          pendingMergedRef.current = null;
+        }
         const prefix = historyIndexRef.current === -1 ? value : (draftRef.current ?? "");
         const matches = matchingHistoryEntries(historyRef.current, prefix);
         if (matches.length === 0) return;
@@ -1094,12 +1115,29 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
             // Covers a /login carrying a key AND a bare key pasted into the text
             // (e.g. repeat-paste expansion). These inputs should not be remembered.
             if (!submissionCarriesApiKey(value)) {
+              sessionSubmittedRef.current = [
+                ...sessionSubmittedRef.current.filter((h) => h !== value),
+                value,
+              ];
               const deduped = historyRef.current.filter((h) => h !== value);
               deduped.push(value);
               historyRef.current = deduped;
               historyIndexRef.current = -1;
               draftRef.current = null;
-              savePromptHistory(deduped);
+              const saveSeq = ++historySaveSeqRef.current;
+              pendingMergedRef.current = null;
+              // Existing test suites mock savePromptHistory to return undefined
+              // (not a Promise or array); Promise.resolve + Array.isArray keep
+              // those mocks working and skip updates on unreadable-file aborts.
+              Promise.resolve(savePromptHistory(value)).then((merged) => {
+                if (historySaveSeqRef.current !== saveSeq || !Array.isArray(merged)) return;
+                if (historyIndexRef.current === -1) {
+                  historyRef.current = normalizePromptHistory(merged);
+                } else {
+                  // Mid-recall: keep it and apply when the next recall starts (historyUp).
+                  pendingMergedRef.current = merged;
+                }
+              });
             } else {
               historyIndexRef.current = -1;
               draftRef.current = null;
