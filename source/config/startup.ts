@@ -254,7 +254,6 @@ export function isAuthFailure(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
   const { status, statusCode } = error as { status?: unknown; statusCode?: unknown };
   if (status === 401 || status === 403 || statusCode === 401 || statusCode === 403) return true;
-  // Fetch-based providers (Gemini, Vertex AI) put the status in the message only.
   const message = error instanceof Error ? error.message : "";
   if (message.includes("API_KEY_INVALID") || message.includes("authentication failed (")) return true;
   return /\bAPI error\s*(?:401|403)\b/.test(message);
