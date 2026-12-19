@@ -189,11 +189,33 @@ describe("InputPrompt cross-session prompt history merge", () => {
       await settle(instance);
       expect(currentValue).toBe("submitted");
 
-      // Late resolution with extra entries from another window arrives mid-navigation
-      resolveSave(["older", "from other window 1", "from other window 2", "previous", "submitted"]);
+      // Late resolution with an entry from another window between "previous" and "submitted"
+      resolveSave(["older", "previous", "from other window", "submitted"]);
       await settle(instance);
 
-      // Next Up should still step cleanly to "previous" without jumping/repeating
+      // Next Up must still step cleanly to "previous" (guard prevents mid-recall jump)
+      stdin.emit("data", Buffer.from("\x1b[A"));
+      await settle(instance);
+      expect(currentValue).toBe("previous");
+
+      // Walk back down to the empty draft so recall resets
+      stdin.emit("data", Buffer.from("\x1b[B"));
+      await settle(instance);
+      expect(currentValue).toBe("submitted");
+
+      stdin.emit("data", Buffer.from("\x1b[B"));
+      await settle(instance);
+      expect(currentValue).toBe("");
+
+      // Next recall applies the deferred merged list: submitted -> from other window -> previous
+      stdin.emit("data", Buffer.from("\x1b[A"));
+      await settle(instance);
+      expect(currentValue).toBe("submitted");
+
+      stdin.emit("data", Buffer.from("\x1b[A"));
+      await settle(instance);
+      expect(currentValue).toBe("from other window");
+
       stdin.emit("data", Buffer.from("\x1b[A"));
       await settle(instance);
       expect(currentValue).toBe("previous");

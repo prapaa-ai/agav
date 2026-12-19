@@ -418,6 +418,7 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
   const historyLoadedRef = useRef(false);
   const historyIndexRef = useRef(-1);
   const historySaveSeqRef = useRef(0);
+  const pendingMergedRef = useRef<string[] | null>(null);
   /** Saves the in-progress input when the user first presses Up, so Down can restore it. */
   const draftRef = useRef<string | null>(null);
   const [selectedSuggestion, setSelectedSuggestion] = useState(0);
@@ -1055,6 +1056,10 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
       // While already browsing, a recalled multiline entry must still allow Up
       // once its caret is on the top row (the caret branch above handles the rest).
       if (match.action === "historyUp" && (historyIndexRef.current >= 0 || !value.includes("\n")) && !suppressHistory) {
+        if (historyIndexRef.current === -1 && pendingMergedRef.current) {
+          historyRef.current = normalizePromptHistory(pendingMergedRef.current);
+          pendingMergedRef.current = null;
+        }
         const prefix = historyIndexRef.current === -1 ? value : (draftRef.current ?? "");
         const matches = matchingHistoryEntries(historyRef.current, prefix);
         if (matches.length === 0) return;
@@ -1120,16 +1125,17 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
               historyIndexRef.current = -1;
               draftRef.current = null;
               const saveSeq = ++historySaveSeqRef.current;
+              pendingMergedRef.current = null;
               // Existing test suites mock savePromptHistory to return undefined
               // (not a Promise or array); Promise.resolve + Array.isArray keep
               // those mocks working and skip updates on unreadable-file aborts.
               Promise.resolve(savePromptHistory(value)).then((merged) => {
-                if (
-                  historySaveSeqRef.current === saveSeq &&
-                  historyIndexRef.current === -1 &&
-                  Array.isArray(merged)
-                ) {
+                if (historySaveSeqRef.current !== saveSeq || !Array.isArray(merged)) return;
+                if (historyIndexRef.current === -1) {
                   historyRef.current = normalizePromptHistory(merged);
+                } else {
+                  // Mid-recall: keep it and apply when the next recall starts (historyUp).
+                  pendingMergedRef.current = merged;
                 }
               });
             } else {
