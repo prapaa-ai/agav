@@ -98,7 +98,7 @@ const agentState = {
   addDisplayMessage: vi.fn(), cancel: () => {}, detachSession: () => {}, canDetach: false,
   isWorkerAttached: false, steer: async () => {}, cancelSubagent: () => {}, clearMessages: () => {},
   confirmTool: () => {}, getEffectivePermissionMode: () => "ask", effectivePermissionMode: "ask",
-  setSessionPermissionMode: () => {}, conversation: { getMessages: () => [] }, toolRegistry: {},
+  setSessionPermissionMode: () => {}, conversation: { getMessages: () => [] }, toolRegistry: { list: () => [], getSchemas: () => [] },
   saveNow: async () => {}, saveDraft: async () => {}, refreshDisplay: () => {}, addTokenUsage: () => {},
   getUsageAttribution: () => undefined, addUsageAttribution: () => {}, loadSession: async () => {},
   activateSession: async () => {}, renameSession: async () => {}, sessionId: undefined, sessionName: undefined,
