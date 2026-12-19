@@ -31,7 +31,7 @@ import { mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeSync } fr
 import { spawn, execFile } from "node:child_process";
 import { dirname, join } from "node:path";
 import { platform, tmpdir } from "node:os";
-import { shellTool } from "../tools/shell.js";
+import { shellTool, sanitizeLiveOutputLine } from "../tools/shell.js";
 import { runInSandbox } from "../utils/sandbox.js";
 
 const directories = new Set<string>();
@@ -456,5 +456,66 @@ describe("sandbox streaming option", () => {
     if (backend === "seatbelt") expect(args).toContain(`HOME_SSH=${process.env.HOME ?? "/tmp"}/.ssh`);
     else expect(args?.join(" ")).toContain(`--tmpfs ${process.env.HOME ?? "/tmp"}/.ssh`);
     expect(options?.env).not.toHaveProperty("GITHUB_TOKEN");
+  });
+
+  it("streams cleaned latest non-empty lines to onOutput without changing final output", async () => {
+    vi.mocked(spawn).mockImplementationOnce((() => {
+      const child = new EventEmitter() as any;
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.kill = vi.fn();
+      queueMicrotask(() => {
+        child.stdout.write("\x1b[32mstep 1\x1b[0m\n   \n");
+        child.stdout.write("loading 10%\rloading 50%");
+        child.stdout.write(" done\n");
+        child.stderr.write("warn\x07: check \x1b[");
+        child.stderr.write("33mconfig\x1b[0m\n\n");
+        child.emit("close", 0, null);
+      });
+      return child;
+    }) as typeof spawn);
+
+    const lines: string[] = [];
+    const result = await shellTool.execute(
+      { command: "build", sandbox: "none" },
+      { onOutput: (line) => lines.push(line) },
+    );
+
+    expect(lines).toEqual([
+      "step 1",
+      "loading 50%",
+      "loading 50% done",
+      "warn: check",
+      "warn: check config",
+    ]);
+    expect(result).toEqual({
+      output: "\x1b[32mstep 1\x1b[0m\n   \nloading 10%\rloading 50% done\n\nwarn\x07: check \x1b[33mconfig\x1b[0m\n\n",
+      isError: false,
+    });
+  });
+
+  it("does not invoke onOutput when a command produces no visible output", async () => {
+    vi.mocked(spawn).mockImplementationOnce((() => {
+      const child = new EventEmitter() as any;
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.kill = vi.fn();
+      queueMicrotask(() => {
+        child.stdout.write("\x1b[2m   \x1b[0m\n\t\r\n");
+        child.emit("close", 0, null);
+      });
+      return child;
+    }) as typeof spawn);
+
+    const onOutput = vi.fn();
+    const result = await shellTool.execute({ command: "true", sandbox: "none" }, { onOutput });
+    expect(onOutput).not.toHaveBeenCalled();
+    expect(result.isError).toBe(false);
+  });
+
+  it("strips ANSI escape sequences and control characters in sanitizeLiveOutputLine", () => {
+    expect(sanitizeLiveOutputLine("\x1b[1;31mFAIL\x1b[0m\t\u0007 src/app.tsx\x1b[?25h")).toBe("FAIL src/app.tsx");
+    expect(sanitizeLiveOutputLine("\x1b]0;Window Title\x07Building...")).toBe("Building...");
+    expect(sanitizeLiveOutputLine("partial \x1b[38;5;")).toBe("partial");
   });
 });

@@ -2,7 +2,7 @@ import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runAgentLoop, MAX_FEEDBACK_LENGTH, countGraphemes } from "../agent/loop.js";
+import { runAgentLoop, MAX_FEEDBACK_LENGTH, countGraphemes, TOOL_OUTPUT_THROTTLE_MS } from "../agent/loop.js";
 import { ConversationState } from "../agent/conversation.js";
 import { ConfirmationQueue } from "../agent/confirmation-queue.js";
 import { ToolRegistry } from "../tools/registry.js";
@@ -1578,5 +1578,65 @@ describe("runAgentLoop", () => {
     expect(toolResultMsg?.content).toHaveLength(2);
     expect(toolResultMsg?.content[0]?.toolCallId).toBe("call-a");
     expect(toolResultMsg?.content[1]?.toolCallId).toBe("call-b");
+  });
+
+  it("throttles run_command live output and disposes timers when the command finishes", async () => {
+    vi.useFakeTimers();
+    try {
+      const provider = new MockProvider([
+        [
+          { type: "tool_call_start", toolCallId: "sh-1", toolName: "run_command" },
+          { type: "tool_call_delta", toolCallId: "sh-1", argsJson: JSON.stringify({ command: "npm test" }) },
+          { type: "message_end", stopReason: "tool_use" },
+        ],
+        [{ type: "text_delta", text: "all good" }, { type: "message_end", stopReason: "end_turn" }],
+      ]);
+
+      const conversation = new ConversationState();
+      conversation.setModel("gpt-4");
+      conversation.addUserMessage("run tests");
+
+      const toolRegistry = new ToolRegistry();
+      toolRegistry.register(createTool("run_command", async (_input, context) => {
+        // Burst 1: first line fires immediately; yield a tick so the loop can emit it.
+        context?.onOutput?.("line 1");
+        await Promise.resolve();
+        await vi.advanceTimersByTimeAsync(50);
+        context?.onOutput?.("line 2");
+        context?.onOutput?.("line 3");
+        // Trailing timer fires after the remaining 150ms.
+        await vi.advanceTimersByTimeAsync(TOOL_OUTPUT_THROTTLE_MS);
+        // Burst 2 after a full throttle interval: line 4 fires immediately, line 5's trailing timer is cancelled on exit.
+        await vi.advanceTimersByTimeAsync(TOOL_OUTPUT_THROTTLE_MS);
+        context?.onOutput?.("line 4");
+        await vi.advanceTimersByTimeAsync(20);
+        context?.onOutput?.("line 5");
+        return { output: "final output", isError: false };
+      }));
+
+      const events = await collectEvents(
+        runAgentLoop({
+          provider,
+          conversation,
+          toolRegistry,
+          model: "gpt-4",
+          permissionMode: "auto-accept",
+          iterationsBudget: { remaining: 5, total: 5 },
+        }),
+      );
+
+      const liveOutputs = events.filter((e) => e.type === "tool_output");
+      expect(liveOutputs).toEqual([
+        { type: "tool_output", toolCallId: "sh-1", output: "line 1" },
+        { type: "tool_output", toolCallId: "sh-1", output: "line 3" },
+        { type: "tool_output", toolCallId: "sh-1", output: "line 4" },
+      ]);
+      // Advancing timers after exit must not leave any stray work, and tool_result stays intact.
+      vi.advanceTimersByTime(TOOL_OUTPUT_THROTTLE_MS * 2);
+      const toolResult = events.find((e) => e.type === "tool_result");
+      expect(toolResult).toMatchObject({ type: "tool_result", toolCallId: "sh-1", output: "final output", isError: false });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
