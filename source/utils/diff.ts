@@ -4,6 +4,8 @@ export interface DiffLine {
   text: string;
 }
 
+const MAX_LCS_CELLS = 4_000_000;
+
 export function computeDiff(
   oldStr: string,
   newStr: string,
@@ -12,10 +14,72 @@ export function computeDiff(
   const oldLines = oldStr.split("\n");
   const newLines = newStr.split("\n");
 
-  const lcs = buildLCS(oldLines, newLines);
-  const rawOps = buildOps(oldLines, newLines, lcs);
+  // Strip shared prefix and suffix so small edits in large files only diff the middle.
+  let prefix = 0;
+  const minLen = Math.min(oldLines.length, newLines.length);
+  while (prefix < minLen && oldLines[prefix] === newLines[prefix]) {
+    prefix++;
+  }
 
-  return buildHunks(rawOps, contextLines);
+  let oldEnd = oldLines.length;
+  let newEnd = newLines.length;
+  while (
+    oldEnd > prefix &&
+    newEnd > prefix &&
+    oldLines[oldEnd - 1] === newLines[newEnd - 1]
+  ) {
+    oldEnd--;
+    newEnd--;
+  }
+
+  if (oldEnd === prefix && newEnd === prefix) {
+    return [];
+  }
+
+  const oldMid = oldLines.slice(prefix, oldEnd);
+  const newMid = newLines.slice(prefix, newEnd);
+
+  let middleOps: Op[];
+  if ((oldMid.length + 1) * (newMid.length + 1) > MAX_LCS_CELLS) {
+    middleOps = [
+      ...oldMid.map((text, idx): Op => ({
+        type: "delete",
+        oldLineNo: prefix + idx + 1,
+        newLineNo: 0,
+        text,
+      })),
+      ...newMid.map((text, idx): Op => ({
+        type: "insert",
+        oldLineNo: 0,
+        newLineNo: prefix + idx + 1,
+        text,
+      })),
+    ];
+  } else {
+    const lcs = buildLCS(oldMid, newMid);
+    middleOps = buildOps(oldMid, newMid, lcs).map((op) => ({
+      ...op,
+      oldLineNo: op.oldLineNo > 0 ? op.oldLineNo + prefix : 0,
+      newLineNo: op.newLineNo > 0 ? op.newLineNo + prefix : 0,
+    }));
+  }
+
+  const ops: Op[] = [];
+  for (let i = 0; i < prefix; i++) {
+    ops.push({ type: "equal", oldLineNo: i + 1, newLineNo: i + 1, text: oldLines[i]! });
+  }
+  ops.push(...middleOps);
+  const suffixLen = oldLines.length - oldEnd;
+  for (let i = 0; i < suffixLen; i++) {
+    ops.push({
+      type: "equal",
+      oldLineNo: oldEnd + i + 1,
+      newLineNo: newEnd + i + 1,
+      text: oldLines[oldEnd + i]!,
+    });
+  }
+
+  return buildHunks(ops, contextLines);
 }
 
 export function computeEditDiff(

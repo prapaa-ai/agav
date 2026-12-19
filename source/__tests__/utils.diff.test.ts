@@ -68,4 +68,31 @@ describe("diff line numbers and boundaries", () => {
     expect(computeDiff("a\nb\nc", "x\nb\nz", 0)).toEqual([...first, { type: "separator", text: "..." }, ...last]);
     expect(computeDiff("a\nb\nc", "x\nb\nz", 1)).toEqual([...first, { type: "context", lineNo: 2, text: "b" }, ...last]);
   });
+
+  it("strips shared prefix and suffix on large files while preserving line numbers", () => {
+    const lines = Array.from({ length: 6_000 }, (_, i) => `line ${i + 1}`);
+    const updated = [...lines];
+    updated[3_000] = "changed line 3001";
+    const diff = computeDiff(lines.join("\n"), updated.join("\n"), 2);
+    expect(diff).toEqual([
+      { type: "context", lineNo: 2999, text: "line 2999" },
+      { type: "context", lineNo: 3000, text: "line 3000" },
+      { type: "remove", lineNo: 3001, text: "line 3001" },
+      { type: "add", lineNo: 3001, text: "changed line 3001" },
+      { type: "context", lineNo: 3002, text: "line 3002" },
+      { type: "context", lineNo: 3003, text: "line 3003" },
+    ]);
+  });
+
+  it("falls back to a single remove/add hunk when the changed middle exceeds the cell budget", () => {
+    const oldLines = ["head", ...Array.from({ length: 2_100 }, (_, i) => `old ${i}`), "tail"];
+    const newLines = ["head", ...Array.from({ length: 2_100 }, (_, i) => `new ${i}`), "tail"];
+    const diff = computeDiff(oldLines.join("\n"), newLines.join("\n"), 1);
+    expect(diff[0]).toEqual({ type: "context", lineNo: 1, text: "head" });
+    expect(diff[1]).toEqual({ type: "remove", lineNo: 2, text: "old 0" });
+    expect(diff[2_100]).toEqual({ type: "remove", lineNo: 2_101, text: "old 2099" });
+    expect(diff[2_101]).toEqual({ type: "add", lineNo: 2, text: "new 0" });
+    expect(diff[4_200]).toEqual({ type: "add", lineNo: 2_101, text: "new 2099" });
+    expect(diff[4_201]).toEqual({ type: "context", lineNo: 2_102, text: "tail" });
+  });
 });
