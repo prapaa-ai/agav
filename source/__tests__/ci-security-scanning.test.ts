@@ -238,3 +238,33 @@ describe("recorded tool checksums are well-formed", () => {
     for (const h of hashes) expect(h).toMatch(digestShape);
   });
 });
+
+describe("TLS verification in compiled binaries", () => {
+  // Built from parts so this file never matches the pr-checks TLS pattern itself.
+  const tlsRejectVar = ["NODE", "TLS", "REJECT", "UNAUTHORIZED"].join("_");
+
+  it("never turns off certificate verification at startup", () => {
+    expect(read("source/cli.tsx")).not.toContain(tlsRejectVar);
+  });
+
+  it("builds every binary to trust the system CA store instead", () => {
+    const sources = [
+      ...readdirSync(workflowsDir).filter((f) => f.endsWith(".yml")).map((f) => `.github/workflows/${f}`),
+      "scripts/build-binary.sh",
+    ];
+    const compiles = sources.flatMap((file) => read(file).split("\n")
+      .filter((line) => /\bbun build\b.*--compile\b/.test(line) && !/^\s*#/.test(line))
+      .map((line) => ({ file, line: line.trim() })));
+    expect(compiles.length).toBeGreaterThanOrEqual(5);
+    for (const { file, line } of compiles) {
+      expect(line, file).toContain("--compile-exec-argv=--use-system-ca");
+    }
+  });
+
+  it("applies the disabled-TLS check to every source file", () => {
+    const raw = read(".github/workflows/pr-checks.yml");
+    const rule = raw.slice(raw.lastIndexOf("if grep", raw.indexOf("TLS verification disabled")), raw.indexOf("TLS verification disabled"));
+    expect(rule).toContain("source/");
+    expect(rule).not.toContain("grep -v");
+  });
+});

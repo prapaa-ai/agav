@@ -21,6 +21,7 @@ import { WorkflowStore } from "../workflows/store.js";
 import { createBuiltinToolRegistry } from "../tools/registry-factory.js";
 import { getSharedCoordinator, reconcileWorkflowRunsNow, type WorkflowReconcileOptions } from "../background-jobs-integration.js";
 import { isSandboxRequired } from "../utils/sandbox.js";
+import { joinHints, keyHint } from "../utils/key-labels.js";
 
 /** The app's real dependencies: the shared coordinator, the user's run store and the cwd's workflows. */
 export function defaultWorkflowResourceDeps(config: WorkflowsTUIProps["config"]): WorkflowResourceDeps {
@@ -39,7 +40,7 @@ export const WORKFLOW_TABS = ["workflows", "runs", "inbox"] as const;
 export type WorkflowTab = typeof WORKFLOW_TABS[number];
 const TAB_LABELS: Record<WorkflowTab, string> = { workflows: "Workflows", runs: "Runs", inbox: "Inbox" };
 /** Footer for a confirmation that names the chosen action, so `n/ESC` never reads as the action itself. */
-export function confirmControls(yes: string, no = "Go back"): string { return `y: Yes, ${yes} · n/ESC: ${no}`; }
+export function confirmControls(yes: string, no = "Go back"): string { return joinHints([keyHint("y", `Yes, ${yes}`), keyHint(["n", "escape"], no)]); }
 const RUN_REFRESH_MS = 1000;
 const BADGE_POLL_MS = 5000;
 const RESUMABLE = new Set(["interrupted", "waiting_approval", "queued", "pending"]);
@@ -106,7 +107,7 @@ function InputForm({ stage, onChange, onSubmit, onCancel }: {
       <Text dimColor>    {f.hint}</Text>
     </Box>)}
     {stage.error && <Text color="yellow">{stage.error}</Text>}
-    <Text dimColor>Tab/↑↓: Field | ENTER: Continue to consent | ESC: Cancel</Text>
+    <Text dimColor>{joinHints([keyHint(["tab", "up", "down"], "Field"), keyHint("enter", "Continue to consent"), keyHint("escape", "Cancel")])}</Text>
   </Box>;
 }
 
@@ -256,7 +257,7 @@ export function WorkflowsTUI({ onExit, config, deps: provided, initialTab = "wor
     const decisionOf = (item: ResourceItem) => item.values?.decisionId;
     actions.push(
       { key: "x", label: "Cancel", inDetail: true, when: (item) => item.stoppable === true, run: async (item: Target) => item ? cancelWithConfirm(item.id) : undefined },
-      { key: "a", label: "Approve", hint: "a/D: Approve/Deny", inDetail: true, when: (item) => Boolean(decisionOf(item)), run: async (item: Target) => item ? decideWithConfirm(item.id, decisionOf(item)!, true) : undefined },
+      { key: "a", label: "Approve", hint: keyHint(["a", "D"], "Approve/Deny"), inDetail: true, when: (item) => Boolean(decisionOf(item)), run: async (item: Target) => item ? decideWithConfirm(item.id, decisionOf(item)!, true) : undefined },
       { key: "D", label: "Deny", hint: "", inDetail: true, when: (item) => Boolean(decisionOf(item)), run: async (item: Target) => item ? decideWithConfirm(item.id, decisionOf(item)!, false) : undefined },
       { key: "l", label: "Logs", run: async (item: Target) => item ? { detail: await formatRunLogs(deps.store, deps.registry, item.id) } : undefined },
       { key: "R", label: "Re-run", run: async (item: Target) => {
@@ -268,7 +269,7 @@ export function WorkflowsTUI({ onExit, config, deps: provided, initialTab = "wor
     );
   }
   if (tab === "inbox") actions.push(
-    { key: "a", label: "Approve", hint: "a/D: Approve/Deny", inDetail: true, run: async (item: Target) => item ? decideWithConfirm(item.values!.runId!, item.values!.decisionId!, true) : undefined },
+    { key: "a", label: "Approve", hint: keyHint(["a", "D"], "Approve/Deny"), inDetail: true, run: async (item: Target) => item ? decideWithConfirm(item.values!.runId!, item.values!.decisionId!, true) : undefined },
     { key: "D", label: "Deny", hint: "", inDetail: true, run: async (item: Target) => item ? decideWithConfirm(item.values!.runId!, item.values!.decisionId!, false) : undefined },
   );
 

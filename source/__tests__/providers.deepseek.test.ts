@@ -61,6 +61,7 @@ describe("DeepSeekProvider client configuration", () => {
     expect(provider.name).toBe("deepseek");
     expect(capturedClientOptions).toEqual({
       apiKey: "test-deepseek-key",
+      maxRetries: 0,
       baseURL: "https://api.deepseek.com",
       defaultHeaders: undefined,
     });

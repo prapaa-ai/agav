@@ -12,7 +12,7 @@ import { inputHash } from "../workflows/decisions.js";
 import type { JobSummary } from "../background-jobs/types.js";
 
 vi.mock("../config/history.js", () => ({ listSessions: vi.fn(), loadSession: vi.fn() }));
-const coordinator = vi.hoisted(() => ({ get: vi.fn(), poll: vi.fn(), job: vi.fn() }));
+const coordinator = vi.hoisted(() => ({ get: vi.fn(), poll: vi.fn(), job: vi.fn(), findByRequestId: vi.fn() }));
 vi.mock("../background-jobs-integration.js", () => ({ getSharedCoordinator: coordinator.get }));
 let root: string;
 let store: SessionRuntimeStore;
@@ -26,7 +26,8 @@ beforeEach(async () => {
   vi.mocked(loadSession).mockImplementation(async id => id === saved.id ? saved : null);
   coordinator.poll.mockReset().mockRejectedValue(new Error("not found"));
   coordinator.job.mockReset().mockResolvedValue(undefined);
-  coordinator.get.mockReset().mockResolvedValue({ poll: coordinator.poll, stop: vi.fn(), repositories: { jobs: { get: coordinator.job } } });
+  coordinator.findByRequestId.mockReset().mockResolvedValue(undefined);
+  coordinator.get.mockReset().mockResolvedValue({ poll: coordinator.poll, stop: vi.fn(), findByRequestId: coordinator.findByRequestId, repositories: { jobs: { get: coordinator.job } } });
 });
 afterEach(async () => { vi.restoreAllMocks(); await rm(root, { recursive: true, force: true }); });
 const create = (id: string) => store.create({ id, cwd: root, model: "live", provider: "openai", permissionMode: "ask", sandboxRequired: false,
@@ -299,5 +300,70 @@ describe("resumable history", () => {
     const listed = await listResumableSessions();
     const record = listed.find(r => r.id === session.id);
     expect(record?.runtime?.status).toBe("completed");
+  });
+
+  it("reconciles stuck starting + admissionPending + cancelRequested when coordinator confirms no job exists", async () => {
+    const session = await create("stuck-starting-cancelled");
+    await store.update(session.id, session.generation, current => {
+      current.admissionPending = true;
+      current.cancelRequested = true;
+    });
+    const listed = await listResumableSessions();
+    expect(listed.find(r => r.id === session.id)?.runtime?.status).toBe("interrupted");
+    const savedRuntime = await store.read(session.id);
+    expect(savedRuntime).toMatchObject({ status: "interrupted", cancelRequested: true });
+    expect(savedRuntime?.admissionPending).toBeUndefined();
+    expect(coordinator.findByRequestId).toHaveBeenCalledWith(sessionWorkerRequestId(session));
+  });
+
+  it("attaches discovered job when reconciling starting + cancelRequested instead of dropping ownership", async () => {
+    const session = await create("stuck-starting-active-job");
+    await store.update(session.id, session.generation, current => {
+      current.admissionPending = true;
+      current.cancelRequested = true;
+    });
+    coordinator.findByRequestId.mockResolvedValueOnce(workerJob(session, "running"));
+    const listed = await listResumableSessions();
+    expect(listed.find(r => r.id === session.id)?.runtime?.status).toBe("starting");
+    const savedRuntime = await store.read(session.id);
+    expect(savedRuntime?.jobId).toBe(`job-${session.id}`);
+    expect(savedRuntime?.admissionPending).toBeUndefined();
+  });
+
+  it("marks starting + cancelRequested interrupted when coordinator reports a terminal job", async () => {
+    const session = await create("stuck-starting-terminal-job");
+    await store.update(session.id, session.generation, current => {
+      current.admissionPending = true;
+      current.cancelRequested = true;
+    });
+    coordinator.findByRequestId.mockResolvedValueOnce(workerJob(session, "failed"));
+    const listed = await listResumableSessions();
+    expect(listed.find(r => r.id === session.id)?.runtime?.status).toBe("interrupted");
+    const savedRuntime = await store.read(session.id);
+    expect(savedRuntime?.jobId).toBe(`job-${session.id}`);
+    expect(savedRuntime?.admissionPending).toBeUndefined();
+  });
+
+  it("fails closed when coordinator is unavailable during starting + cancelRequested reconciliation", async () => {
+    const session = await create("stuck-starting-offline");
+    await store.update(session.id, session.generation, current => {
+      current.admissionPending = true;
+      current.cancelRequested = true;
+    });
+    coordinator.get.mockRejectedValueOnce(new Error("offline"));
+    const listed = await listResumableSessions();
+    expect(listed.find(r => r.id === session.id)?.runtime?.status).toBe("starting");
+    expect((await store.read(session.id))?.admissionPending).toBe(true);
+  });
+
+  it("keeps uncancelled starting + admissionPending sessions intact", async () => {
+    const session = await create("starting-uncancelled");
+    await store.update(session.id, session.generation, current => {
+      current.admissionPending = true;
+    });
+    const listed = await listResumableSessions();
+    expect(listed.find(r => r.id === session.id)?.runtime?.status).toBe("starting");
+    expect((await store.read(session.id))?.admissionPending).toBe(true);
+    expect(coordinator.findByRequestId).not.toHaveBeenCalled();
   });
 });

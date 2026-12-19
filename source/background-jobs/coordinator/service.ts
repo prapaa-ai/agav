@@ -348,6 +348,9 @@ export async function createCoordinator(opts?: CreateCoordinatorOptions): Promis
       if (approved === undefined) {
         await authorizeOrThrow("start", consentSpec, session, { headless });
       }
+      if (session.signal?.aborted) {
+        throw new BackgroundJobError("authorization-denied", "Background action cancelled.");
+      }
 
       // Request identity, capacity check and job creation share one coordinator-lock transaction so
       // concurrent identical requests cannot both observe "not found" and launch twice.

@@ -15,7 +15,7 @@ order: 3
 | `agav --name <title>` | Start a new interactive session with an initial name. |
 | `agav sessions show <id-or-prefix>` | Show saved session metadata without resuming it. |
 | `agav sessions export <id-or-prefix\|--all> [-o <path>] [--sanitize] [--format jsonl\|openai]` | Export saved sessions as distillation JSONL or strict OpenAI SFT JSONL. |
-| `agav sessions delete <id>` | Delete a saved session by ID or unique prefix (alias: `rm`). |
+| `agav sessions delete <id>` | Delete a saved session by ID or unique prefix (alias: `rm`). Add `--dry-run` to preview the resolved ID and title without deleting. |
 | `/resume [id]` | List saved sessions, or resume one by ID or prefix match. |
 | `/history [list]` | Browse saved sessions; use `list` for plain text. |
 | `/history list --limit <count>` | Show the most recent saved sessions in a plain-text list. |
@@ -23,10 +23,10 @@ order: 3
 | `/search <query>` | Find saved sessions that match `<query>`. |
 | `/name <name>` | Give the active session a recognizable name. |
 | `/clear` or `/new` | Start a clean chat while keeping saved sessions. |
-| `/export [json\|jsonl\|openai\|--full] [sanitize\|--sanitize] [--branch-only]` | Export the conversation as Markdown, JSON, or tool-calling JSONL, optionally limited to the active branch or with best-effort redaction. |
+| `/export [json\|jsonl\|openai\|--full] [sanitize\|--sanitize] [--branch-only] [--dir <directory>]` | Export the conversation as Markdown, JSON, or tool-calling JSONL, optionally limited to the active branch, saved to a directory, or redacted. |
 | `/exit` | Save the current session and exit. |
 
-Agav auto-saves interactive conversations after each completed turn under `~/.agav/history`. To keep a task executing after closing the UI, set `backgroundJobsEnabled: true` in global config before submitting it and use `/detach` or the configurable `detachSession` shortcut (default Ctrl+D); see [Detached sessions](/features/detached-sessions). The resume picker also includes live runtimes and their pending approval counts. Workers checkpoint visible conversation history and token usage; live and saved session totals include subagent and skill usage. Resuming observes that progress without replaying the task.
+Agav auto-saves interactive conversations after each completed turn under `~/.agav/history`. To keep a task executing after closing the UI, set `backgroundJobsEnabled: true` in global config before submitting it and use `/detach` or the configurable `detachSession` shortcut (default Ctrl+D); see [Detached sessions](/features/detached-sessions). The resume picker also includes live runtimes and their pending approval counts. Workers checkpoint visible conversation history and token usage; live and saved session totals include subagent and skill usage. Resuming observes that progress without replaying the task. On exit, Agav prints the most recent resumable session and any still-running background jobs; with `exitSummary: true` in config it also prints a one-line summary of the session (duration, turns, files edited, token usage).
 
 Ordinary `/exit` or Ctrl+C requests durable, generation-bound cancellation of a selected worker; Esc requests cancellation without leaving Agav when no focused UI consumes it. Cancellation is asynchronous, not proof that all effects stopped. Switching sessions or unmounting the presentation does not cancel execution or answer approvals. There is no separate public session stop command; resume and interrupt instead.
 
@@ -57,6 +57,7 @@ A session also remembers its permission mode. If you changed the mode mid-sessio
 /export --branch-only    Markdown of messages added to the active branch
 /export json --branch-only JSON of messages added to the active branch
 /export jsonl --branch-only JSONL of messages added to the active branch
+/export json --dir "~/agav exports" Save JSON in an existing directory under your home directory
 ```
 
 You can also export saved sessions in batch or headless runs directly from the CLI:
@@ -78,7 +79,7 @@ attachments). It exports a snapshot of the committed, retained conversation at
 dispatch time, excluding in-flight streaming output and tool results not yet
 committed. It does not wait for the active turn to finish.
 
-Interactive exports are saved in the working directory with the extension `.md`, `.json`, or `.jsonl`.
+Interactive exports are saved in the working directory with the extension `.md`, `.json`, or `.jsonl`, unless `--dir <directory>` selects another destination. The directory must already exist. Relative paths are resolved from Agav's working directory; absolute paths are also accepted. A leading `~` or `~/` expands to your home directory. Quote paths containing spaces, as in `/export json --dir "~/agav exports"`.
 Sanitized filenames include `-sanitized`. Existing files are never overwritten;
 collisions get a numeric suffix. The command reports the saved path or a useful
 failure message. New files request owner-only read/write permissions on POSIX;

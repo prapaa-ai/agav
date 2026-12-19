@@ -3,6 +3,8 @@ import { join } from "node:path";
 import { warnSessionDiscovery } from "./approvals.js";
 import { listSessions, loadSession, type SessionRecord } from "../config/history.js";
 import { isInternalUserMessage } from "../agent/internal-prompts.js";
+import { isTerminalLifecycle, type JobSummary } from "../background-jobs/types.js";
+import { sessionWorkerRequestId } from "./launch.js";
 import { SessionRuntimeStore, assertSessionRuntimeId, type SessionRuntimeRecord } from "./store.js";
 import { readSessionSnapshot, readSessionListingSnapshot } from "./client.js";
 
@@ -34,34 +36,77 @@ async function isSessionProcessAlive(pid: number, expectedStartTime?: string): P
 }
 
 /**
- * Reconcile a session that appears stuck in "running" with cancelRequested=true.
- * If the owner process is dead, mark it as "interrupted" so it doesn't appear stuck forever.
+ * Reconcile a session that appears stuck in an active state with cancelRequested=true.
+ * - If an owner PID is recorded and confirmed dead, mark it as "interrupted".
+ * - If it is stuck in "starting" with no jobId or ownerPid (e.g. process exited or launch
+ *   failed ambiguously after setting admissionPending), query the coordinator by requestId:
+ *   attach the job if one exists, or mark it "interrupted" if no job was admitted.
  */
-async function reconcileSession(
+export async function reconcileSession(
   store: SessionRuntimeStore,
   record: SessionRuntimeRecord,
 ): Promise<SessionRuntimeRecord> {
-  // Active statuses that can have an owner PID and be cancelled
-  const activeStatuses = new Set(["running", "needs-approval"]);
-  if (!activeStatuses.has(record.status) || !record.cancelRequested || !record.ownerPid) {
+  const activeStatuses = new Set(["starting", "running", "needs-approval"]);
+  if (!activeStatuses.has(record.status) || !record.cancelRequested) {
     return record;
   }
-  const expectedPid = record.ownerPid;
-  const expectedStartTime = record.ownerProcessStartTime;
-  const alive = await isSessionProcessAlive(expectedPid, expectedStartTime);
-  if (alive === "alive") return record;
-  if (alive === "unknown") return record; // Cannot verify identity; don't mark interrupted
 
-  // alive === "dead" - process confirmed dead
-  // Re-validate inside the lock to prevent race with worker completion
-  const updated = await store.update(record.id, record.generation, r => {
-    if (!activeStatuses.has(r.status) || !r.cancelRequested || r.ownerPid !== expectedPid || r.ownerProcessStartTime !== expectedStartTime) {
-      return; // Worker completed or state changed; don't overwrite
+  if (record.ownerPid) {
+    const expectedPid = record.ownerPid;
+    const expectedStartTime = record.ownerProcessStartTime;
+    const alive = await isSessionProcessAlive(expectedPid, expectedStartTime);
+    if (alive === "alive") return record;
+    if (alive === "unknown") return record; // Cannot verify identity; don't mark interrupted
+
+    // alive === "dead" - process confirmed dead
+    // Re-validate inside the lock to prevent race with worker completion
+    return store.update(record.id, record.generation, r => {
+      if (!activeStatuses.has(r.status) || !r.cancelRequested || r.ownerPid !== expectedPid || r.ownerProcessStartTime !== expectedStartTime) {
+        return; // Worker completed or state changed; don't overwrite
+      }
+      r.status = "interrupted";
+      delete r.admissionPending;
+      r.error ??= "Session process died after cancellation was requested";
+    });
+  }
+
+  if (record.status !== "starting" || record.jobId) {
+    return record;
+  }
+
+  let found: JobSummary | undefined;
+  const requestId = sessionWorkerRequestId(record);
+  try {
+    const { getSharedCoordinator } = await import("../background-jobs-integration.js");
+    const coordinator = await getSharedCoordinator();
+    if (!coordinator.findByRequestId) return record;
+    found = await coordinator.findByRequestId(requestId);
+  } catch {
+    return record; // Coordinator unavailable; fail closed and keep durable state.
+  }
+
+  if (found) {
+    if (found.requestId !== requestId) return record;
+    return store.update(record.id, record.generation, r => {
+      if (r.status !== "starting" || r.jobId) return;
+      r.jobId = found.jobId;
+      delete r.admissionPending;
+      if (isTerminalLifecycle(found.state)) {
+        r.status = "interrupted";
+        r.error ??= `Session worker ended (${found.state}) before recording completion.`;
+      }
+    });
+  }
+
+  // Coordinator confirmed no job was admitted for this cancelled starting generation.
+  return store.update(record.id, record.generation, r => {
+    if (r.status !== "starting" || !r.cancelRequested || r.jobId || r.ownerPid) {
+      return; // Launch completed or state changed; don't overwrite
     }
     r.status = "interrupted";
-    r.error ??= "Session process died after cancellation was requested";
+    delete r.admissionPending;
+    r.error ??= "Session launch was cancelled before a worker started.";
   });
-  return updated;
 }
 
 /**

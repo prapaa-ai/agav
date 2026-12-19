@@ -1,10 +1,15 @@
 import { EventEmitter } from "node:events";
 import { createElement as h } from "react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, beforeAll, afterAll } from "vitest";
 import type { AgentDefinition, AgentOrigin, AgentType } from "../agents/types.js";
 import { ConfigEditView } from "../components/agents-inspect.js";
 import { getConfigItems } from "../components/agents-types.js";
 import render from "../ink/render.js";
+import { setKeyLabelStyle } from "../utils/key-labels.js";
+
+// Pin how keys are written so these assertions read the same on every platform.
+beforeAll(() => setKeyLabelStyle({ platform: "mac", glyphs: true }));
+afterAll(() => setKeyLabelStyle());
 
 const ROWS = 30;
 const COLS = 200;
@@ -104,7 +109,7 @@ describe("edit-agent native tools", () => {
     expect(frame).toMatch(/\d+ tool\(s\) available — 1 selected/);
     expect(frame).toContain("› [x] read_file");
     expect(frame).toContain("  [ ] write_file");
-    expect(frame).toContain("SPACE: Toggle | ENTER: Save | ESC: Cancel");
+    expect(frame).toContain("Space Toggle · ⏎ Save · Esc Cancel");
 
     stdout.chunks.length = 0;
     instance.rerender(h(ConfigEditView, { ...editor.props, nativeToolsIndex: 10 }));

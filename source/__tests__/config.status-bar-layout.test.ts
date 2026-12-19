@@ -59,7 +59,7 @@ describe("normalizeStatusBarLayout", () => {
       const entry = result.find((i) => i.id === id)!;
       expect(entry).toBeDefined();
       if (id === "model") continue;
-      expect(entry.enabled).toBe(id !== "speed");
+      expect(entry.enabled).toBe(id !== "speed" && id !== "context");
     }
     expect(result).toHaveLength(ALL_IDS.length);
   });
@@ -109,6 +109,28 @@ describe("permission segment", () => {
     // A saved hide survives later normalization.
     const hidden = result.map((i) => (i.id === "permission" ? { ...i, enabled: false } : i));
     expect(normalizeStatusBarLayout(hidden)).toEqual(hidden);
+  });
+});
+
+describe("context segment", () => {
+  it("is an inline segment, off by default, placed after the token usage", () => {
+    expect(INLINE_STATUS_BAR_ITEMS).toContain("context");
+    const layout = defaultStatusBarLayout();
+    const index = layout.findIndex((i) => i.id === "context");
+    expect(layout[index]).toEqual({ id: "context", enabled: false });
+    expect(layout[index - 1]!.id).toBe("usage");
+  });
+
+  it("is appended, hidden, after everything a layout saved before it existed", () => {
+    const saved = ALL_IDS.filter((id) => id !== "context").reverse()
+      .map((id) => ({ id, enabled: id !== "usage" })) as StatusBarLayout;
+    const result = normalizeStatusBarLayout(saved);
+    expect(result.slice(0, saved.length)).toEqual(saved);
+    expect(result.slice(saved.length)).toEqual([{ id: "context", enabled: false }]);
+    expect(enabledStatusBarItems(result)).toEqual(enabledStatusBarItems(saved));
+    // Showing it afterwards survives later normalization.
+    const shown = result.map((i) => (i.id === "context" ? { ...i, enabled: true } : i));
+    expect(normalizeStatusBarLayout(shown)).toEqual(shown);
   });
 });
 

@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import { createElement as h } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi, beforeAll, afterAll } from "vitest";
 import render from "../ink/render.js";
 import App from "../app.js";
 import { DEFAULT_KEYBINDINGS } from "../config/keybindings.js";
@@ -10,6 +10,11 @@ import { CommandRegistry } from "../commands/registry.js";
 import { ensureVoiceRuntime } from "../utils/voice-runtime.js";
 import { hasVoiceModel, downloadVoiceModel } from "../utils/voice-model.js";
 import { RESERVED_COMMAND_NAMES } from "../commands/reserved-names.js";
+import { setKeyLabelStyle } from "../utils/key-labels.js";
+
+// Pin how keys are written so these assertions read the same on every platform.
+beforeAll(() => setKeyLabelStyle({ platform: "mac", glyphs: true }));
+afterAll(() => setKeyLabelStyle());
 
 const boundary = vi.hoisted(() => ({ start: vi.fn(), submit: vi.fn(), busy: false, prompt: undefined as any, confirmation: null as any, confirm: vi.fn(), voicePanel: undefined as any }));
 vi.mock("../components/input-prompt.js", async original => {
@@ -490,7 +495,7 @@ describe("offline /voice command", () => {
     try {
       await ui.key("/voice"); await ui.key("\r");
       await vi.waitFor(() => expect(boundary.start).toHaveBeenCalledTimes(1));
-      expect(ui.output()).toContain(process.platform === "darwin" ? "Option+S Stop to edit" : "Alt+S Stop to edit");
+      expect(ui.output()).toContain("⌥S Stop to edit");
       session.partial("draft text"); await ui.settle();
       await ui.key("\x1bs"); // Alt+S
       expect(session.stop).toHaveBeenCalledTimes(1);

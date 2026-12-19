@@ -2,20 +2,31 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { main } from "../main.js";
 import { loadConfig, type AgavConfig } from "../config/config.js";
 import { BackgroundJobError, type JobSummary } from "../background-jobs/types.js";
+import type { SessionExitSummary } from "../utils/turn-summary.js";
 
-const { list, poll } = vi.hoisted(() => ({
+const { list, poll, exitGetter } = vi.hoisted(() => ({
   list: vi.fn<() => Promise<JobSummary[]>>(),
   poll: vi.fn<(id: string) => Promise<JobSummary>>(),
+  // Stands in for App registering its getExitSummary on mount (app.tsx).
+  exitGetter: { current: null as null | (() => SessionExitSummary) },
 }));
 vi.mock("../background-jobs-integration.js", () => ({ getSharedCoordinator: async () => ({ list, poll }) }));
 vi.mock("../config/config.js", async original => ({ ...await original<typeof import("../config/config.js")>(), loadConfig: vi.fn() }));
-vi.mock("../config/history.js", () => ({ listSessions: async () => [{ id: "previous-session" }] }));
+vi.mock("../config/history.js", () => ({ findLatestSession: async () => ({ id: "previous-session" }) }));
 vi.mock("../config/keybindings.js", () => ({ setKeyHintCapabilities: () => {}, loadKeybindings: async () => ({}) }));
 vi.mock("../config/launch-state.js", () => ({ consumeChangelogDisplay: async () => false }));
 vi.mock("../config/session-state.js", () => ({ markCleanExit: async () => {}, markCleanExitSync: () => {} }));
-vi.mock("../ink/index.js", () => ({ render: () => ({ waitUntilExit: async () => {} }) }));
+vi.mock("../ink/index.js", () => ({
+  render: (element: { props: { exitSummaryRef?: { current: typeof exitGetter.current } } }) => {
+    if (element.props.exitSummaryRef) element.props.exitSummaryRef.current = exitGetter.current;
+    return { waitUntilExit: async () => {} };
+  },
+}));
 vi.mock("../utils/auto-update.js", () => ({ checkAndUpdate: async () => {} }));
-vi.mock("../utils/git.js", () => ({ getGitContext: async () => null }));
+vi.mock("../utils/git.js", () => ({
+  getGitContext: async () => null,
+  getCurrentBranchLabel: async () => null,
+}));
 vi.mock("../utils/terminal-keyboard.js", () => ({ detectKittyKeyboard: async () => false }));
 
 const config: AgavConfig = {
@@ -32,6 +43,7 @@ const abandonment: JobSummary["abandonment"] = {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  exitGetter.current = null;
   vi.mocked(loadConfig).mockResolvedValue({ ...config });
   process.argv = [process.execPath, "agav"];
   vi.spyOn(process, "exit").mockImplementation(() => { throw exited; });
@@ -92,5 +104,30 @@ describe("background jobs in the interactive exit hint", () => {
     expect(output).toContain("To resume: agav --resume previous-session");
     expect(output).not.toContain("background jobs:");
     expect(list).not.toHaveBeenCalled();
+  });
+});
+
+describe("session exit summary gating", () => {
+  const summary: SessionExitSummary = {
+    sessionName: "Fix login flow", durationMs: 90_000, turns: 3, filesEdited: 1, inputTokens: 1_000, outputTokens: 500,
+  };
+
+  it("prints only the resume hint when exitSummary is unset", async () => {
+    exitGetter.current = () => summary;
+    list.mockResolvedValue([]);
+
+    const output = await exitOutput();
+    expect(output).toContain("To resume: agav --resume previous-session");
+    expect(output).not.toContain("Session");
+  });
+
+  it("prints the session summary above the resume hint when exitSummary is true", async () => {
+    exitGetter.current = () => summary;
+    list.mockResolvedValue([]);
+    vi.mocked(loadConfig).mockResolvedValue({ ...config, exitSummary: true });
+
+    const output = await exitOutput();
+    expect(output).toContain('Session "Fix login flow"');
+    expect(output.indexOf('Session "Fix login flow"')).toBeLessThan(output.indexOf("To resume:"));
   });
 });

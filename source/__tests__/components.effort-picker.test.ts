@@ -1,11 +1,16 @@
 import { EventEmitter } from "node:events";
 import { createElement as h } from "react";
 import stringWidth from "string-width";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi, beforeAll, afterAll } from "vitest";
 import render from "../ink/render.js";
 import { EffortPicker } from "../components/effort-picker.js";
 import { effortCommand } from "../commands/effort.js";
 import { EFFORT_LEVELS, type EffortLevel } from "../config/config.js";
+import { setKeyLabelStyle } from "../utils/key-labels.js";
+
+// Pin how keys are written so these assertions read the same on every platform.
+beforeAll(() => setKeyLabelStyle({ platform: "mac", glyphs: true }));
+afterAll(() => setKeyLabelStyle());
 
 async function mount(current: EffortLevel = "high", columns = 100) {
   const chunks: string[] = [];
@@ -49,7 +54,7 @@ describe("EffortPicker", () => {
         expect(description.length).toBeGreaterThan(0);
         expect(effortCommand.usage!.split("\n"), level).toContain(`  ${`/effort ${level}`.padEnd(15)}  ${description}`);
       }
-      expect(ui.frame()).toContain("Enter Apply");
+      expect(ui.frame()).toContain("⏎ Apply");
       expect(ui.frame()).toContain("Esc Cancel");
       expect(lines.filter(line => /^[╭│╰]/.test(line))).toHaveLength(11);
     } finally { ui.stop(); }
@@ -107,7 +112,7 @@ describe("EffortPicker", () => {
       expect(highlighted(ui.frame())).toEqual([expect.stringContaining("❯ low ")]);
       expect(ui.frame()).toMatch(/│ {3}high .* · current/);
       expect(ui.onDone).not.toHaveBeenCalled();
-      await ui.click("Enter Apply");
+      await ui.click("⏎ Apply");
       expect(ui.onDone).toHaveBeenCalledExactlyOnceWith("low");
     } finally { ui.stop(); }
   });
@@ -135,7 +140,7 @@ describe("EffortPicker", () => {
     try {
       for (const level of EFFORT_LEVELS) expect(ui.frame()).toMatch(new RegExp(`^│ [❯ ] ${level} `, "m"));
       expect(ui.frame()).toMatch(/❯ medium +Balanced · current/);
-      expect(ui.frame()).toContain("Enter Apply");
+      expect(ui.frame()).toContain("⏎ Apply");
       expect(ui.frame()).toContain("Esc Cancel");
     } finally { ui.stop(); }
   });

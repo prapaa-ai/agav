@@ -1,9 +1,11 @@
+import { promises as fs } from "node:fs";
+import { join } from "node:path";
 import { readTranscriptPrefix } from "../config/session-transcript.js";
 import type { Message } from "../providers/types.js";
 import { randomUUID } from "node:crypto";
 import type { ConfirmResult, SteerDrainOptions } from "../agent/loop.js";
 import { isTerminalLifecycle, type CoordinatorClient, type JobSummary, type SessionPolicySnapshot } from "../background-jobs/types.js";
-import { decideSessionApproval, listPendingApprovals, type PendingSessionApproval } from "./approvals.js";
+import { decideSessionApproval, listPendingApprovalsForRecord, type PendingSessionApproval } from "./approvals.js";
 import { sessionWorkerRequestId } from "./launch.js";
 import { SessionRuntimeStore, type SessionRuntimeRecord } from "./store.js";
 
@@ -62,14 +64,15 @@ async function settleSnapshot(id: string, store: SessionRuntimeStore, observed: 
       latest.error = `Session worker ended (${job.state}) before recording completion.`;
     });
   }
-  return { record, approvals: await listPendingApprovals(store, id) };
+  return { record, approvals: await listPendingApprovalsForRecord(store, record) };
 }
 
 /** Observe an existing execution only. Missing or uncertain supervisor evidence is not termination. */
 export async function readSessionSnapshot(id: string, store = new SessionRuntimeStore()): Promise<SessionSnapshot> {
   const observed = await requireRecord(id, store);
   const job = await observeWorker(observed);
-  return store.lock(id, () => settleSnapshot(id, store, observed, job));
+  if (job && isTerminalLifecycle(job.state)) return store.lock(id, () => settleSnapshot(id, store, observed, job));
+  return { record: observed, approvals: await listPendingApprovalsForRecord(store, observed) };
 }
 
 /**
@@ -87,7 +90,26 @@ export async function readSessionListingSnapshot(id: string, store = new Session
   const observed = await requireRecord(id, store);
   const job = await observeWorker(observed, recordedJob);
   if (job && isTerminalLifecycle(job.state)) return store.lock(id, () => settleSnapshot(id, store, observed, job));
-  return { record: observed, approvals: await listPendingApprovals(store, id) };
+  return { record: observed, approvals: await listPendingApprovalsForRecord(store, observed) };
+}
+
+async function statKey(filePath: string): Promise<string | undefined> {
+  try {
+    const info = await fs.stat(filePath, { bigint: true });
+    return `${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "missing";
+    return undefined;
+  }
+}
+
+async function snapshotFingerprint(store: SessionRuntimeStore, id: string): Promise<string | undefined> {
+  const dir = store.directory(id);
+  const runtimeKey = await statKey(join(dir, "runtime.json"));
+  if (!runtimeKey || runtimeKey === "missing") return undefined;
+  const approvalsKey = await statKey(join(dir, "approvals"));
+  if (!approvalsKey) return undefined;
+  return `${runtimeKey}|${approvalsKey}`;
 }
 
 /** Presentation-only polling: disconnecting never cancels execution or answers consent. */
@@ -99,20 +121,50 @@ export function subscribeSession(id: string, callbacks: {
   const intervalMs = Math.max(1, options.intervalMs ?? 250);
   let prefix: Message[] | undefined;
   let previousHead: string | undefined;
+  let lastSnapshot: SessionSnapshot | undefined;
+  let lastFingerprint: string | undefined;
   let disposed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const attachPrefix = async (snapshot: SessionSnapshot): Promise<void> => {
+    if (snapshot.record.transcriptTailStart !== undefined) {
+      if (!prefix || previousHead !== snapshot.record.transcriptHead) {
+        prefix = await readTranscriptPrefix(id, snapshot.record.transcriptHead, store.root);
+        previousHead = snapshot.record.transcriptHead;
+      }
+      snapshot.transcriptPrefix = prefix;
+    }
+  };
   const poll = async (): Promise<void> => {
     try {
-      const snapshot = await readSessionSnapshot(id, store);
-      if (snapshot.record.transcriptTailStart !== undefined) {
-        if (!prefix || previousHead !== snapshot.record.transcriptHead) {
-          prefix = await readTranscriptPrefix(id, snapshot.record.transcriptHead, store.root);
-          previousHead = snapshot.record.transcriptHead;
+      let fingerprint: string | undefined;
+      if (lastSnapshot && lastFingerprint !== undefined) {
+        fingerprint = await snapshotFingerprint(store, id);
+        if (fingerprint === lastFingerprint) {
+          if (!active(lastSnapshot.record)) return;
+          // Runtime and approval files are unchanged, but an active worker may have ended without writing.
+          const job = await observeWorker(lastSnapshot.record);
+          if (!job || !isTerminalLifecycle(job.state)) return;
+          const settled = await store.lock(id, () => settleSnapshot(id, store, lastSnapshot!.record, job));
+          await attachPrefix(settled);
+          lastSnapshot = settled;
+          lastFingerprint = await snapshotFingerprint(store, id);
+          if (!disposed) callbacks.onSnapshot(settled);
+          return;
         }
-        snapshot.transcriptPrefix = prefix;
       }
+      // On the initial poll, kick off readSessionSnapshot synchronously before any await
+      // so callers/tests observing the immediate read see it without an extra microtask delay.
+      const initialFpPromise = lastSnapshot ? undefined : snapshotFingerprint(store, id).catch(() => undefined);
+      const snapshot = await readSessionSnapshot(id, store);
+      if (initialFpPromise) fingerprint = await initialFpPromise;
+      await attachPrefix(snapshot);
+      lastSnapshot = snapshot;
+      // Record the pre-read fingerprint so any concurrent disk change is picked up on the next poll.
+      lastFingerprint = fingerprint;
       if (!disposed) callbacks.onSnapshot(snapshot);
     } catch (error) {
+      lastSnapshot = undefined;
+      lastFingerprint = undefined;
       if (!disposed) callbacks.onError(error instanceof Error ? error : new Error(String(error)));
     } finally {
       // Schedule only after the previous read/callback settles, never overlapping polls.

@@ -1,4 +1,5 @@
 import { getClipboardText } from "../utils/clipboard-text.js";
+import { formatKeys } from "../utils/key-labels.js";
 
 /** Isolated no-echo input. The caller suspends Ink until this promise settles. */
 export interface SecretPromptOptions {
@@ -171,7 +172,7 @@ export function readSecretFromTty(options: SecretPromptOptions): Promise<string 
       input.setRawMode(true); // Fail closed before accepting any secret input.
       out.write("\x1b[?2004h");
       pasteEnabled = true;
-      out.write("Ctrl-C cancels; Esc then Enter also cancels. An unfinished paste remains isolated until its closing marker or EOF.\n" + options.label);
+      out.write(`${formatKeys("ctrl+c")} cancels; ${formatKeys("escape")} then ${formatKeys("enter")} also cancels. An unfinished paste remains isolated until its closing marker or EOF.\n` + options.label);
       input.on("data", onData);
       input.on("error", onError);
       input.once("end", onEnd);

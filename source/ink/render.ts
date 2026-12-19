@@ -1,6 +1,7 @@
 import process from "node:process";
 import {type ReactNode} from "react";
 import Ink, {type InkOptions} from "./ink.js";
+import {type SuspendOptions} from "./components/contexts.js";
 
 export type RenderOptions = {
 	/** Output stream where the app is rendered. @default process.stdout */
@@ -41,7 +42,7 @@ export type Instance = {
 	 * Synchronously hand the terminal to a caller that draws to stdout itself.
 	 * Call the returned function to give it back and force a repaint.
 	 */
-	suspendTerminal: () => () => void;
+	suspendTerminal: (options?: SuspendOptions) => () => void;
 	/** Resolves once any frame held by the FPS throttle has been written. */
 	waitUntilRenderFlush: () => Promise<void>;
 	/** Erase the screen and repaint the app from scratch. */
@@ -85,7 +86,7 @@ const render = (node: ReactNode, options?: RenderOptions): Instance => {
 		clear: () => {
 			instance.clear();
 		},
-		suspendTerminal: () => instance.suspend(),
+		suspendTerminal: options => instance.suspend(options),
 		waitUntilRenderFlush: () => instance.waitUntilRenderFlush(),
 		resetDisplay: () => {
 			instance.resetDisplay();

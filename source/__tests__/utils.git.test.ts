@@ -73,6 +73,65 @@ describe("utils/git", () => {
     await expect(getGitContext()).resolves.toBeNull();
   });
 
+  it("preserves the index and working-tree columns of the first status entry", async () => {
+    mockGit({
+      "rev-parse --abbrev-ref HEAD": { out: "main\n" },
+      "status --short": { out: " M changed.ts\nA  staged.ts\n" },
+    });
+    await expect(getGitContext()).resolves.toMatchObject({ status: " M changed.ts\nA  staged.ts" });
+  });
+
+  it("reports clean only when git status succeeds with empty output", async () => {
+    mockGit({
+      "rev-parse --abbrev-ref HEAD": { out: "main\n" },
+      "status --short": { out: "" },
+    });
+    await expect(getGitContext()).resolves.toMatchObject({ status: "(clean)" });
+  });
+
+  it("reports unavailable status without presenting partial stdout as current changes", async () => {
+    mockGit({
+      "rev-parse --abbrev-ref HEAD": { out: "main\n" },
+      "status --short": { err: true, out: "?? partial.ts\n" },
+      "log --oneline -5": { out: "a1b2c3 keep working\n" },
+    });
+    const context = await getGitContext();
+    expect(context).toMatchObject({ status: "(status unavailable)", remoteUrl: "" });
+    expect(formatGitPrompt(context!)).toBe(
+      "Git branch: main\nGit status:\n(status unavailable)\nRecent commits:\na1b2c3 keep working",
+    );
+  });
+
+  it("keeps a clean status block unchanged", () => {
+    expect(formatGitPrompt({
+      isRepo: true,
+      branch: "main",
+      status: "(clean)",
+      recentCommits: "",
+      remoteUrl: "",
+    })).toBe("Git branch: main\nGit status:\n(clean)");
+  });
+
+  it("caps long status blocks and counts all status categories", () => {
+    const status = [
+      " M modified.ts", "A  staged.ts", "MM both.ts", "UU conflicted.ts",
+      ...Array.from({ length: 60 }, (_, i) => `?? generated-${i}.ts`),
+    ].join("\n");
+    const prompt = formatGitPrompt({
+      isRepo: true,
+      branch: "main",
+      status,
+      recentCommits: "a1b2c3 fix bug",
+      remoteUrl: "",
+    });
+
+    expect(prompt).toContain("?? generated-45.ts");
+    expect(prompt).not.toContain("?? generated-46.ts");
+    expect(prompt).toContain("… and 14 more status entries");
+    expect(prompt).toContain("Status totals: 2 staged, 2 unstaged, 60 untracked, 1 conflicted");
+    expect(prompt).toContain("Recent commits:\na1b2c3 fix bug");
+  });
+
   it("formats git prompt with status and commits", () => {
     const prompt = formatGitPrompt({
       isRepo: true,

@@ -2,6 +2,7 @@ import React from "react";
 import { Box, Text, ScrollBox, useInput, useStdout } from "../ink/index.js";
 import type { ScrollBoxControls } from "../ink/index.js";
 import { getSandboxName } from "../utils/sandbox.js";
+import { keyHint } from "../utils/key-labels.js";
 import { detailViewport } from "./background-confirmation.js";
 import { useConfirmSurface, WorkflowConfirmControls, workflowConfirmAction } from "./confirm-control.js";
 
@@ -42,8 +43,8 @@ function ToolPrompt({ toolName, input, onConfirm, surface }: Props & { surface: 
       <Text>{text}</Text>
     </ScrollBox>
     <Text dimColor>Single invocation only. Workflow approvals grant no tool permissions.</Text>
-    {view.overflows && <Text dimColor>↑↓: inspect full inputs</Text>}
+    {view.overflows && <Text dimColor>{keyHint(["up", "down"], "inspect full inputs")}</Text>}
     <WorkflowConfirmControls surface={surface} approve={approve} deny={deny} />
-    <Text dimColor>Ctrl+C / Esc: cancel workflow</Text>
+    <Text dimColor>{keyHint(["ctrl+c", "escape"], "cancel workflow")}</Text>
   </Box>;
 }

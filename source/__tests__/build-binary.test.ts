@@ -36,6 +36,7 @@ function fixture(platform = 'win32', failure = true, args: string[] = [], powers
       }
       if (command !== 'bun' && command !== 'bun.exe') return original(command, args, options);
       if (args[0] === '--version') return { status: 0 };
+      writeFileSync(${JSON.stringify(join(root, 'bun-args.json'))}, JSON.stringify(args));
       const output = args[args.indexOf('--outfile') + 1];
       if (${failure}) {
         process.stderr.write('failed to move executable to ' + output + ': EPERM\\n');
@@ -215,5 +216,13 @@ function Stop-Process { param($Id, [switch]$Force, $ErrorAction); Write-Output "
     expect(result.stderr).toBe('');
     expect(result.stdout).toContain('Built: dist/agav.exe');
     expect(readFileSync(join(root, 'dist/agav.exe'), 'utf8')).toBe('compiled executable');
+  });
+
+  it('compiles the binary to trust the system CA store', () => {
+    const { root, result } = fixture('linux', false);
+    expect(result.status, result.stderr).toBe(0);
+    const args = JSON.parse(readFileSync(join(root, 'bun-args.json'), 'utf8')) as string[];
+    expect(args.slice(0, 3)).toEqual(['build', 'source/cli.tsx', '--compile']);
+    expect(args).toContain('--compile-exec-argv=--use-system-ca');
   });
 });

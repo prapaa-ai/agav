@@ -114,6 +114,66 @@ describe("buildStatusBarText", () => {
       "anthropic/claude · effort: high · 3 msgs · 10 ↑ 5 ↓ · ⏱ 1.2s · sandbox: seatbelt · session: abc12345 · agav (feat/footer)",
     );
   });
+
+  it("keeps wide footers identical when maxWidth is ample", () => {
+    expect(buildStatusBarText(FULL, undefined, 200)).toBe(buildStatusBarText(FULL));
+  });
+
+  it("drops lowest-priority segments first until the line fits", () => {
+    const withSpeed: StatusBarSegments = { ...FULL, speed: "42 tok/s" };
+    const layout = defaultStatusBarLayout().map((item) =>
+      item.id === "speed" ? { ...item, enabled: true } : item,
+    );
+    // Dropping session (133 -> 113), speed (113 -> 102), sandbox (102 -> 82), ...
+    expect(buildStatusBarText(withSpeed, layout, 102)).toBe(
+      "anthropic/claude · effort: high · 3 msgs · 10 ↑ 5 ↓ · ⏱ 1.2s · sandbox: seatbelt · agav (feat/footer)",
+    );
+    expect(buildStatusBarText(withSpeed, layout, 82)).toBe(
+      "anthropic/claude · effort: high · 3 msgs · 10 ↑ 5 ↓ · ⏱ 1.2s · agav (feat/footer)",
+    );
+    expect(buildStatusBarText(withSpeed, layout, 60)).toBe(
+      "anthropic/claude · 10 ↑ 5 ↓ · ⏱ 1.2s · agav (feat/footer)",
+    );
+    expect(buildStatusBarText(withSpeed, layout, 40)).toBe(
+      "anthropic/claude · agav (feat/footer)",
+    );
+  });
+
+  it("never drops model or non-default permission mode, truncating model with …", () => {
+    const segments: StatusBarSegments = {
+      ...FULL,
+      model: "anthropic/claude-sonnet-4-5",
+      permission: "auto-accept",
+    };
+    expect(buildStatusBarText(segments, undefined, 45)).toBe(
+      "anthropic/claude-sonnet-4-5 · auto-accept",
+    );
+    const narrowed = buildStatusBarText(segments, undefined, 28);
+    expect(narrowed).toMatch(/^anthropic\/.*… · auto-accept$/);
+    expect(narrowed.length).toBe(28);
+  });
+
+  it("truncates model with … when model alone exceeds maxWidth", () => {
+    const segments: StatusBarSegments = {
+      model: "anthropic/claude-sonnet-4-5-20250929",
+      workspace: "agav",
+    };
+    const text = buildStatusBarText(segments, undefined, 16);
+    expect(text).toBe("anthropic/claud…");
+  });
+
+  it("measures visible width rather than string length for CJK and emoji", () => {
+    // "test/你好世界" has length 9, but visible width 5 + 4*2 = 13.
+    const segments: StatusBarSegments = {
+      model: "test/你好世界",
+      workspace: "agav",
+    };
+    // Total visible width is 13 + 3 + 4 = 20; at 19 it must drop workspace.
+    expect(buildStatusBarText(segments, undefined, 20)).toBe("test/你好世界 · agav");
+    expect(buildStatusBarText(segments, undefined, 19)).toBe("test/你好世界");
+    // At 12 visible columns, "test/你好世界" (width 13) truncates to "test/你好世…" (width 12).
+    expect(buildStatusBarText(segments, undefined, 12)).toBe("test/你好世…");
+  });
 });
 
 describe("formatWorkspaceSegment", () => {

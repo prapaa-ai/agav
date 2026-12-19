@@ -4,7 +4,8 @@ import type { ConsentRequest } from "../workflows/consent-prompt.js";
 import ConfirmControl, { useConfirmSurface, WorkflowConfirmControls, workflowConfirmAction } from "./confirm-control.js";
 import { pointerSelect } from "./hover-text.js";
 import { wheelSelect } from "./wheel-select.js";
-const CHECKLIST_CONTROLS = "↑↓: Move · Space: Toggle · a: Select all · x: Deselect all · Enter: Approve";
+import { joinHints, keyHint } from "../utils/key-labels.js";
+const checklistControls = () => joinHints([keyHint(["up", "down"], "Move"), keyHint("space", "Toggle"), keyHint("a", "Select all"), keyHint("x", "Deselect all"), keyHint("enter", "Approve")]);
 
 /**
  * Per-invocation consent for a background workflow run: capabilities plus an env-var checklist.
@@ -93,8 +94,8 @@ function ConsentPrompt({ request, onDecide, surface }: Parameters<typeof Workflo
         })}
         {start + rows < names.length && <Text dimColor>  ↓ {names.length - start - rows} more</Text>}
       </Box>
-      <Text dimColor>{CHECKLIST_CONTROLS}</Text>
-    </> : <Text dimColor>Enter: Approve</Text>}
+      <Text dimColor>{checklistControls()}</Text>
+    </> : <Text dimColor>{keyHint("enter", "Approve")}</Text>}
     <WorkflowConfirmControls surface={surface} approve={approve} deny={deny} />
   </Box>;
 }

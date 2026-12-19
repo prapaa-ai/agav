@@ -7,6 +7,7 @@ import { AccountAcknowledgementError, signInWithBrowser } from "../account/brows
 import { accountEndpoint } from "../account/account-client.js";
 import { HoverText, pointerSelect, usePointerMotion } from "./hover-text.js";
 import { wheelSelect } from "./wheel-select.js";
+import { formatKeys, HINT_SEPARATOR, joinHints, keyHint } from "../utils/key-labels.js";
 
 export type LoginWizardResult = { cancelled: boolean; message?: string };
 export interface LoginTUIProps {
@@ -131,7 +132,7 @@ export function LoginTUI({ accountService, openBrowser, onDone }: LoginTUIProps)
       try {
         stdout.write(`Sign in to Agav · API key\nCreate a key at ${accountUrl} if you don't have one.\nThe key stays hidden and is not sent to the model or saved in prompt history.\n`);
         key = await readSecretFromTty({
-          label: "Paste your Agav API key, then Enter: ",
+          label: `Paste your Agav API key, then press ${formatKeys("enter")}: `,
           signal: controller.signal, input: stdin, out: stdout,
           restoreBracketedPaste: "enabled",
         });
@@ -193,7 +194,7 @@ export function LoginTUI({ accountService, openBrowser, onDone }: LoginTUIProps)
     else if (key.return) choose(selectedRef.current);
   });
 
-  const cancelAction = <HoverText onClick={cancel}>Esc / Ctrl-C Cancel</HoverText>;
+  const cancelAction = <HoverText onClick={cancel}>{keyHint(["escape", "ctrl+c"], "Cancel")}</HoverText>;
 
   return (
     <Box flexDirection="column" borderStyle="round" borderColor={theme.bannerColor} paddingX={1}>
@@ -207,9 +208,9 @@ export function LoginTUI({ accountService, openBrowser, onDone }: LoginTUIProps)
           ))}
         </Box>
         <Box flexWrap="wrap">
-          <Text dimColor>↑/↓ Navigate · 1/2 Select · </Text>
-          <HoverText onClick={() => choose(selectedRef.current)}>Enter Choose</HoverText>
-          <Text dimColor> · </Text>
+          <Text dimColor>{joinHints([keyHint(["up", "down"], "Navigate"), keyHint(["1", "2"], "Select")]) + HINT_SEPARATOR}</Text>
+          <HoverText onClick={() => choose(selectedRef.current)}>{keyHint("enter", "Choose")}</HoverText>
+          <Text dimColor>{HINT_SEPARATOR}</Text>
           {cancelAction}
         </Box>
       </Box>}
@@ -233,7 +234,7 @@ export function LoginTUI({ accountService, openBrowser, onDone }: LoginTUIProps)
         <Box>{cancelAction}</Box>
       </Box>}
 
-      {phase === "entry" && <Text>Secure key entry · Ctrl-C cancels; Esc then Enter also cancels.</Text>}
+      {phase === "entry" && <Text>Secure key entry · {formatKeys("ctrl+c")} cancels; {formatKeys("escape")} then {formatKeys("enter")} also cancels.</Text>}
       {phase === "validating" && <Box flexWrap="wrap">
         <Text>Validating and saving your account… </Text>
         {cancelAction}
@@ -242,10 +243,10 @@ export function LoginTUI({ accountService, openBrowser, onDone }: LoginTUIProps)
       {phase === "retry" && <Box marginTop={1} flexDirection="column">
         <Text color={theme.errorColor}>{error}</Text>
         <Box flexWrap="wrap">
-          <HoverText onClick={retry}>Enter / R Try again</HoverText>
-          <Text dimColor> · </Text>
-          <HoverText onClick={back}>B Back to options</HoverText>
-          <Text dimColor> · </Text>
+          <HoverText onClick={retry}>{keyHint(["enter", "R"], "Try again")}</HoverText>
+          <Text dimColor>{HINT_SEPARATOR}</Text>
+          <HoverText onClick={back}>{keyHint("B", "Back to options")}</HoverText>
+          <Text dimColor>{HINT_SEPARATOR}</Text>
           {cancelAction}
         </Box>
       </Box>}

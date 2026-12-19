@@ -50,6 +50,17 @@ describe("/loop intervals", () => {
     expect(handleSubmit).toHaveBeenCalledTimes(1);
   });
 
+  it("preserves line breaks and spacing in the prompt after an interval", async () => {
+    await loopCommand.execute("5m check:\n- [ ] tests\n    indented  item", context);
+
+    expect(getLoopStatus()).toMatchObject({ prompt: "check:\n- [ ] tests\n    indented  item", interval: "5m" });
+    vi.advanceTimersByTime(5 * 60_000);
+    expect(handleSubmit).toHaveBeenCalledExactlyOnceWith(
+      "check:\n- [ ] tests\n    indented  item",
+      expect.objectContaining({ source: "loop" }),
+    );
+  });
+
   it("uses ten minutes when the command contains only a prompt", async () => {
     await loopCommand.execute("check status", context);
 

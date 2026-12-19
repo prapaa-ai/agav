@@ -76,6 +76,10 @@ describe("file-mentions token estimation", () => {
     const updatedContent = "token ".repeat(1200) + "NEW";
     expect(Buffer.byteLength(updatedContent)).toBe(Buffer.byteLength(initialContent));
     await writeFile(filePath, initialContent, "utf8");
+    // Pin a whole-second mtime: restoring a sub-millisecond mtime (APFS, ext4) is
+    // not exact, which would change the cache key and hide a stale-cache bug.
+    const pinnedTime = new Date("2025-01-01T00:00:00Z");
+    await utimes(filePath, pinnedTime, pinnedTime);
     const originalStat = await stat(filePath);
 
     const spy = vi.spyOn(fileContext, "readFileContext");
@@ -95,7 +99,11 @@ describe("file-mentions token estimation", () => {
 
     // Rewrite with same byte length and preserved timestamps (e.g. cp -p / rsync -t).
     await writeFile(filePath, updatedContent, "utf8");
-    await utimes(filePath, originalStat.atime, originalStat.mtime);
+    await utimes(filePath, pinnedTime, pinnedTime);
+    // Precondition: the rewrite must look unchanged to the (path, mtimeMs, size) cache key.
+    const rewrittenStat = await stat(filePath);
+    expect(rewrittenStat.mtimeMs).toBe(originalStat.mtimeMs);
+    expect(rewrittenStat.size).toBe(originalStat.size);
 
     // Submit path must always read fresh bytes and never send stale cached content.
     const expansion = await expandFileMentions("Summarize @context.txt", { cwd: dir });

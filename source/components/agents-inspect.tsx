@@ -4,6 +4,7 @@ import type { AgentDefinition, MarketplaceAgent } from "../agents/types.js";
 import type { AgentReadiness, ConfigItem } from "./agents-types.js";
 import { resolveConfigPath, parseFileUrl } from "./agents-types.js";
 import { createBuiltinToolRegistry, KNOWN_TOOL_NAMES } from "../tools/registry-factory.js";
+import { joinHints, keyHint } from "../utils/key-labels.js";
 
 const NATIVE_TOOLS = createBuiltinToolRegistry(KNOWN_TOOL_NAMES).list().map((tool) => tool.schema);
 
@@ -346,7 +347,7 @@ function NativeToolsEditor({ selectedNames, scrollIndex }: { selectedNames: Set<
         );
       })}
       {NATIVE_TOOLS.length > maxVisible && <Text dimColor>{scrollStart + 1}-{Math.min(scrollStart + maxVisible, NATIVE_TOOLS.length)} of {NATIVE_TOOLS.length}</Text>}
-      <Text dimColor>SPACE: Toggle | ENTER: Save | ESC: Cancel</Text>
+      <Text dimColor>{joinHints([keyHint("space", "Toggle"), keyHint("enter", "Save"), keyHint("escape", "Cancel")])}</Text>
     </Box>
   );
 }
@@ -404,7 +405,7 @@ export function MarketplaceInspectView({ marketplaceAgent, marketplaceUrl, isIns
           <Text dimColor> v{marketplaceAgent.version}</Text>
         </Box>
         <Text dimColor>Loading agent details...</Text>
-        <Box marginTop={1}><Text dimColor>b/ESC: Back | ENTER: Install</Text></Box>
+        <Box marginTop={1}><Text dimColor>{joinHints([keyHint(["b", "escape"], "Back"), keyHint("enter", "Install")])}</Text></Box>
       </Box>
     );
   }
@@ -413,7 +414,7 @@ export function MarketplaceInspectView({ marketplaceAgent, marketplaceUrl, isIns
     return (
       <Box flexDirection="column">
         <InspectView agent={loadedAgent} statusLabel="marketplace" />
-        <Box marginTop={1}><Text dimColor>b/ESC: Back | ENTER: Install</Text></Box>
+        <Box marginTop={1}><Text dimColor>{joinHints([keyHint(["b", "escape"], "Back"), keyHint("enter", "Install")])}</Text></Box>
       </Box>
     );
   }
@@ -441,7 +442,7 @@ export function MarketplaceInspectView({ marketplaceAgent, marketplaceUrl, isIns
         </Box>
       )}
       <Box marginTop={1}>
-        <Text dimColor>b/ESC: Back{isInstalled ? "" : " | ENTER: Install"}</Text>
+        <Text dimColor>{joinHints([keyHint(["b", "escape"], "Back"), !isInstalled && keyHint("enter", "Install")])}</Text>
       </Box>
     </Box>
   );

@@ -33,7 +33,7 @@ Ordinary immediate slash dispatch requires **no pending attachments**. With atta
 | `/help --search <query>` | Find loaded commands by a literal phrase in their name or description, ignoring case. |
 | `/help --category <name>` | List loaded commands in a built-in category, ignoring case. Omit the name to see available categories. |
 | `/clear`, `/new` | Start a clean chat without deleting saved sessions. |
-| `/model [name]` | Open the model picker or switch to a specific model. In the picker, press Ctrl+Y to copy the highlighted model ID or drag to copy selected text. Enter selects the model and switches provider when needed. If the conversation already fills 80% or more of the new model's known context window, the confirmation includes a warning to run `/compact`. |
+| `/model [name]` | Open the model picker or switch to a specific model. In the picker, press Ctrl+Y to copy the highlighted model ID or drag to copy selected text. Each provider's model list is reused for 10 minutes within a session, also by `/model <name>`; press Ctrl+R in the picker to refetch the lists, and changed credentials or provider settings refetch automatically. Enter selects the model and switches provider when needed. If the conversation already fills 80% or more of the new model's known context window, the confirmation includes a warning to run `/compact`. |
 | `/effort [minimal\|low\|medium\|high\|max]` | Show or set reasoning effort. Run bare `/effort` to open an interactive picker with the current level highlighted; without an interactive terminal it prints the current level. |
 | `/fast`, `/deep` | Switch to the current provider's fast or most capable model shortcut. Vertex AI `/deep` requires location `global`, `us`, or `eu`; regional locations are rejected without changing the model or location. Like `/model`, warns when the conversation nearly fills or exceeds the new model's context window. |
 | `/compact [instructions]` | Summarize older conversation content to free context-window space. Optional instructions say what the summary must keep, e.g. `/compact keep the API design decisions`. They only shape the summary; which messages are dropped does not change. |
@@ -69,7 +69,7 @@ Ordinary immediate slash dispatch requires **no pending attachments**. With atta
 | `/schedule update <id> [--cron "<five-field cron>"] [--prompt <text>]` | Change the cron expression, prompt, or both. At least one flag is required. Use the full ID or a unique prefix; exact matches take precedence, and ambiguous prefixes are rejected. See [Automation](/workflows/automation#schedule-persistent-tasks) for examples. |
 | `/job` | Open the background-jobs manager (requires `backgroundJobsEnabled`). Subcommands: `list`, `poll <id>`, `log <id> [--stderr] [--tail N]`, `stop <id>`, `schedule list\|create\|revoke`, and `capabilities`. See [Background jobs](/features/background-jobs). |
 | `/watch <path\|glob> <command>` | Run a shell command after matching files change. `/watch stop` cancels it; glob patterns are supported. |
-| `/undo`, `/undo list` | Revert the most recent tracked file change or inspect the current in-memory undo stack. Unknown arguments show usage without changing files or consuming an undo entry. |
+| `/undo`, `/undo list`, `/undo show <n>` | Revert the most recent tracked file change, inspect the current in-memory undo stack, or preview the diff that reverting entry `<n>` would apply. Unknown arguments show usage without changing files or consuming an undo entry. |
 
 ## Memory and skills
 

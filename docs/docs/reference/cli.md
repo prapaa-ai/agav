@@ -38,10 +38,10 @@ agav -P -c provider=ollama "summarize this repo"
 
 - Repeatable; when the same key is given twice, the later one wins.
 - Dotted paths set one nested value without touching its siblings: `-c theme.promptColor=blue`. Scalars take a whole value (`-c maxTokens.foo=1` is rejected) and arrays are edited by index (`-c statusBar.0.enabled=false`).
-- `true`/`false` and numbers are coerced; object and array values are JSON: `-c 'hooks={"afterEdit":"npm test"}'`.
+- `true`/`false` and numbers are coerced; object and array values are JSON: `-c 'hooks={"afterEdit":"npm test"}'`. Under a dotted path, a JSON string literal keeps the value a string: `-c 'theme.promptColor="false"'`. Any dotted value starting with `"` is parsed as JSON, so a command that begins with a quoted path must be wrapped as a JSON string: `-c 'hooks.afterEdit="\"/opt/my tools/lint\" --fix"'`.
 - Unknown keys, malformed entries, or invalid values fail fast with a clear error, including a "did you mean" hint for typos.
 - Dedicated flags still win on conflict (`-c effort=low --effort high` → `high`), and overrides are never written back to `config.json`.
-- `agav login`, `agav logout`, `agav job`, `agav mcp`, and `agav workflows` reject `-c` outright: they dispatch before any session exists, so an override would be silently dropped. Use `agav login --control-plane <url>` to point login at a control plane.
+- `agav login`, `agav logout`, `agav job`, `agav cloud`, `agav mcp`, and `agav workflows` reject `-c` outright: they dispatch before any session exists, so an override would be silently dropped. Use `agav login --control-plane <url>` (or `agav cloud --server <url>`) to point at a server.
 - Organization-managed policy outranks `-c` on every field it enforces; enforcement keys such as `orgManagedProvider` or `orgPermissionFloor` are rejected outright.
 
 Registered overrides also propagate privately to interactive session workers, using their effective values after dedicated flags and organization policy are applied. See [Detached sessions](/features/detached-sessions#security-and-process-lifetime).
@@ -124,8 +124,31 @@ When you start a plain `agav` session, the provider and model are resolved in th
 | `AGAV_MARKETPLACE_URL` | Override the default agent marketplace URL |
 | `LIBREOFFICE_PATH` | Office document conversion executable |
 | `AGAV_ORG_CONFIG` | Path to an organization-managed policy file (see [Configuration](./configuration#organization-managed-configuration)) |
+| `AGAV_CONTROL_PLANE` | Default control-plane / Agav Cloud base URL for `agav login` and `agav cloud` |
+| `AGAV_CLOUD_TOKEN` | Bearer token override for `agav cloud` in CI/scripts (defaults to the encrypted `idToken` saved by `agav login`) |
 | `AGAV_OIDC_TOKEN` | Pre-supplied OIDC token for `agav login --oidc` in automation |
 | `AGAV_AUDIT_SINK` | HTTPS endpoint that receives secret-free `agav login`/`logout` audit events (see [Audit events](#audit-events-siem)) |
+
+## Cloud subcommands
+
+Run remote tasks against a hosted or self-hosted Agav Cloud server (`/api/v1/*`). See [Cloud sessions](/features/cloud-sessions) for authentication, workspace archive rules, and non-TTY approval behavior.
+
+```bash
+agav cloud run "<task>"          # Pack workspace, sync, stream SSE output, prompt for approvals
+agav cloud sessions              # List remote sessions in the project
+agav cloud approvals             # List pending tool-approval interrupts
+agav cloud diff <session-id>     # Print changed files and unified git diff
+agav cloud apply <session-id>    # Apply remote unified diff locally via git apply
+agav cloud cancel <run-id>       # Cancel an active remote run
+```
+
+| Option | Description |
+| --- | --- |
+| `--server <url>` | Agav Cloud base URL (default: `AGAV_CONTROL_PLANE` or enrolled control plane) |
+| `--project <slug\|id>` | Project slug or UUID (auto-selected when only one project is accessible) |
+| `--agent <slug\|id>` | Target agent slug or UUID (`run` only) |
+| `--title <text>` | Optional session title (`run` only) |
+| `--no-sync` | Skip uploading the local workspace archive (`run` only) |
 
 ## Background job subcommands
 
@@ -183,9 +206,10 @@ agav sessions show <id-or-prefix>      # Show saved session metadata
 agav sessions show <id-or-prefix> --json  # Print the metadata as a JSON object
 agav sessions delete <id>              # Delete a saved session by ID or unique prefix
 agav sessions rm <id>                  # Alias for delete
+agav sessions delete <id> --dry-run    # Show which session would be deleted without deleting it
 ```
 
-`show` displays the ID, title, provider, model, creation time, and message count without resuming the session or printing its transcript. With `--json`, it writes a single JSON object (`id`, `title`, `provider`, `model`, `createdAt`, and a numeric `messageCount`) to stdout instead. It accepts an exact ID (which takes precedence) or a unique ID prefix. `delete` (and its `rm` alias) also accept an ID or unique prefix. An unknown ID returns an error; an ambiguous prefix that matches more than one session is rejected rather than guessing. List session IDs with `--resume` or the `/resume` slash command.
+`show` displays the ID, title, provider, model, creation time, and message count without resuming the session or printing its transcript. With `--json`, it writes a single JSON object (`id`, `title`, `provider`, `model`, `createdAt`, and a numeric `messageCount`) to stdout instead. It accepts an exact ID (which takes precedence) or a unique ID prefix. `delete` (and its `rm` alias) also accept an ID or unique prefix. An unknown ID returns an error; an ambiguous prefix that matches more than one session is rejected rather than guessing. Add `--dry-run` to `delete` or `rm` to print the resolved full ID and title and confirm that nothing was removed. List session IDs with `--resume` or the `/resume` slash command.
 
 ## Enterprise login subcommands
 

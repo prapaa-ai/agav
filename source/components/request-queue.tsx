@@ -1,10 +1,15 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Box, Text, useInput } from "../ink/index.js";
 import { wrapToWidth } from "../utils/wrap-text.js";
+import { formatKeyChoices, joinHints, keyHint } from "../utils/key-labels.js";
 
 interface Props {
   requests: { id: number; text: string; attachmentCount: number }[];
   onCancel: (id: number) => void;
+  /** Enter on the selected request: move it back into the composer. */
+  onEdit?: (id: number) => void;
+  /** Move the selected request one place earlier (-1) or later (+1) in the queue. */
+  onMove?: (id: number, delta: -1 | 1) => void;
   active: boolean;
   onClose: () => void;
   onActivate: () => void;
@@ -31,10 +36,12 @@ function selectedIndex(requests: Props["requests"], selection: Selection) {
 }
 
 /** A bounded footer queue with stable-ID cancellation, independent of the editor. */
-export default function RequestQueue({ requests, onCancel, active, onClose, onActivate, columns }: Props) {
+export default function RequestQueue({ requests, onCancel, onEdit, onMove, active, onClose, onActivate, columns }: Props) {
   const [selection, setSelection] = useState<Selection>(() => ({ id: requests[0]?.id, ids: requests.map(request => request.id) }));
   const index = selectedIndex(requests, selection);
   const selectedId = requests[index]?.id;
+  const activeIndexRef = useRef(index);
+  activeIndexRef.current = index;
   useEffect(() => {
     setSelection(prev => prev.id === selectedId && sameIds(prev.ids, requests)
       ? prev : { id: selectedId, ids: requests.map(request => request.id) });
@@ -45,11 +52,33 @@ export default function RequestQueue({ requests, onCancel, active, onClose, onAc
     if (request) setSelection({ id: request.id, ids: requests.map(r => r.id) });
   };
   useInput((input, key) => {
+    let current = activeIndexRef.current;
     if (key.escape || (key.ctrl && input === "q")) { onClose(); return; }
-    if (key.upArrow) select(Math.max(0, index - 1));
-    if (key.downArrow) select(Math.min(requests.length - 1, index + 1));
+    const delta = input === "[" || (key.shift && key.upArrow) ? -1
+      : input === "]" || (key.shift && key.downArrow) ? 1 : 0;
+    if (delta && onMove) {
+      // Reordering only changes queue order; the selection follows the request by ID.
+      const request = requests[current];
+      const target = current + delta;
+      if (request && target >= 0 && target < requests.length) onMove(request.id, delta);
+      return;
+    }
+    if (key.upArrow) {
+      current = Math.max(0, current - 1);
+      activeIndexRef.current = current;
+      select(current);
+    }
+    if (key.downArrow) {
+      current = requests.length ? Math.min(requests.length - 1, current + 1) : 0;
+      activeIndexRef.current = current;
+      select(current);
+    }
+    if (key.return && onEdit) {
+      const request = requests[current];
+      if (request) onEdit(request.id);
+    }
     if (key.delete || key.backspace) {
-      const request = requests[index];
+      const request = requests[current];
       if (request) onCancel(request.id);
     }
   }, { isActive: active });
@@ -61,7 +90,9 @@ export default function RequestQueue({ requests, onCancel, active, onClose, onAc
     return lines[0] + (lines.length > 1 || text.length > Math.max(16, width * 4) ? "…" : "");
   };
   return <Box flexDirection="column">
-    <Text color="cyan" onClick={onActivate}>Queued {requests.length} · {active ? "↑↓ select · Delete cancel · Esc back" : "Ctrl+Q manage · click × to cancel"}</Text>
+    <Text color="cyan" onClick={onActivate}>Queued {requests.length} · {active
+      ? joinHints([keyHint(["up", "down"], "select"), onMove && requests.length > 1 && `${formatKeyChoices(["[", "]"])} or ${keyHint(["shift+up", "shift+down"], "move")}`,onEdit && keyHint("enter", "edit"), keyHint("backspace", "cancel"), keyHint("escape", "back")])
+      : joinHints([keyHint("ctrl+q", "manage"), "click × to cancel"])}</Text>
     {visible.map((request, row) => <Box key={request.id} flexDirection="row">
       <Text color={active && start + row === index ? "cyan" : undefined}>{active && start + row === index ? "› " : "  "}{start + row + 1}. {summary(request.text || "Attached content", columns - 20)}{request.attachmentCount ? ` [${request.attachmentCount}]` : ""} </Text>
       <Text color="red" onClick={() => onCancel(request.id)}>×</Text>

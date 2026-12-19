@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { formatKeys } from "../utils/key-labels.js";
 
 export type KeybindingAction =
   | "detachSession"
@@ -16,15 +17,20 @@ export type KeybindingAction =
   | "interrupt"
   | "clearInput"
   | "deleteWordBackward"
+  | "undo"
+  | "redo"
   | "editLastPrompt"
+  | "editExternal"
   | "retryLastTurn"
   | "openCommandPalette"
   | "showKeybindings"
   | "clearScreen"
+  | "suspend"
   | "scrollUp"
   | "scrollDown"
   | "scrollTop"
   | "scrollBottom"
+  | "findInTranscript"
   | "exit";
 
 export type Keybindings = Record<KeybindingAction, string[]>;
@@ -43,15 +49,20 @@ const ACTIONS: KeybindingAction[] = [
   "interrupt",
   "clearInput",
   "deleteWordBackward",
+  "undo",
+  "redo",
   "editLastPrompt",
+  "editExternal",
   "retryLastTurn",
   "openCommandPalette",
   "showKeybindings",
   "clearScreen",
+  "suspend",
   "scrollUp",
   "scrollDown",
   "scrollTop",
   "scrollBottom",
+  "findInTranscript",
   "exit",
 ];
 
@@ -64,12 +75,12 @@ export const GLOBAL_ACTIONS: KeybindingAction[] = [
   "detachSession",
   "cancel", "interrupt", "toggleToolDetail", "togglePlanDetail",
   "toggleThinking", "togglePause", "retryLastTurn", "showKeybindings", "clearScreen",
-  "scrollUp", "scrollDown", "scrollTop", "scrollBottom", "exit",
+  "suspend", "scrollUp", "scrollDown", "scrollTop", "scrollBottom", "findInTranscript", "exit",
 ];
 
 export const PROMPT_ACTIONS: KeybindingAction[] = [
   "cancel", "newline", "submit", "historyUp", "historyDown", "clearInput",
-  "deleteWordBackward", "editLastPrompt", "openCommandPalette",
+  "deleteWordBackward", "undo", "redo", "editLastPrompt", "editExternal", "openCommandPalette",
 ];
 
 /**
@@ -98,15 +109,22 @@ export const DEFAULT_KEYBINDINGS: Keybindings = {
   interrupt: ["ctrl+c"],
   clearInput: ["ctrl+u"],
   deleteWordBackward: ["ctrl+w"],
+  undo: ["ctrl+_", "ctrl+shift+-"],
+  redo: ["ctrl+shift+_", "ctrl+y"],
   editLastPrompt:  ["ctrl+p"],
+  // Readline's edit-and-execute chord, minus the execute: the draft comes back
+  // to the composer for review instead of being sent.
+  editExternal: ["ctrl+x ctrl+e"],
   retryLastTurn: ["ctrl+r"],
   openCommandPalette: ["ctrl+k ctrl+p"],
   showKeybindings: ["ctrl+k ctrl+s"],
   clearScreen: ["ctrl+l"],
+  suspend: ["ctrl+z"],
   scrollUp: ["ctrl+up", "shift+up"],
   scrollDown: ["ctrl+down", "shift+down"],
-  scrollTop: ["shift+meta+up"],
-  scrollBottom: ["shift+meta+down"],
+  scrollTop: ["meta+shift+up"],
+  scrollBottom: ["meta+shift+down"],
+  findInTranscript: ["ctrl+f"],
   exit: ["ctrl+q"],
 };
 
@@ -155,7 +173,7 @@ async function loadKeybindingFile(path: string): Promise<Partial<Keybindings>> {
 
 export async function loadKeybindings(): Promise<Keybindings> {
   const defaults: Keybindings = Object.fromEntries(
-    ACTIONS.map((action) => [action, [...DEFAULT_KEYBINDINGS[action]]]),
+    ACTIONS.map((action) => [action, DEFAULT_KEYBINDINGS[action].map(normalizeBinding)]),
   ) as Keybindings;
   const globalBindings = await loadKeybindingFile(KEYBINDINGS_PATH);
   const projectBindings = await loadKeybindingFile(join(process.cwd(), ".agav", "keybindings.json"));
@@ -235,6 +253,8 @@ function patchKey<K extends InkKey>(key: K, patch: Partial<InkKey>): K {
  */
 export function normalizeKeyEvent<K extends InkKey>(input: string, key: K): { input: string; key: K } {
   if (input === "\n") return { input: "j", key: patchKey(key, { ctrl: true }) };
+  // Legacy terminals encode Ctrl+_ (and Ctrl+/) as ASCII 0x1f with no modifiers.
+  if (input === "\x1f") return { input: "_", key: patchKey(key, { ctrl: true }) };
 
   const withoutMouse = stripMouseReports(input);
   if (withoutMouse !== input) return { input: withoutMouse, key };
@@ -349,33 +369,30 @@ export function setKeyHintCapabilities({ enhancedKeyboard }: { enhancedKeyboard:
  * Pressing Cmd+Q for Agav's Ctrl+Q would quit the terminal, so these are never
  * offered as Cmd.
  */
-const MAC_RESERVED_CMD_KEYS = new Set(["q", "w", "c", "v", "x", "z", "a", "h", "m", "tab", "space"]);
+const MAC_RESERVED_CMD_KEYS = new Set(["q", "w", "c", "v", "x", "z", "a", "h", "m", "tab", "space", "-", "_"]);
 
-function formatStroke(stroke: string, ctrlName: string): string {
-  const names: Record<string, string> = {
-    ctrl: ctrlName,
-    shift: "Shift",
-    meta: process.platform === "darwin" ? "Option" : "Alt",
-    escape: "Esc",
-    enter: process.platform === "darwin" ? "Return" : "Enter",
-    tab: "Tab",
-    up: "Up",
-    down: "Down",
-  };
-  return stroke.split("+").map((part) => names[part] ?? (part.length === 1 ? part.toUpperCase() : part)).join("+");
+/**
+ * Format one configured stroke. A bare letter binding is still a key name here
+ * ("q" binds the Q key), so it is shown as on the keycap.
+ */
+function formatStroke(stroke: string): string {
+  return stroke.length === 1 ? stroke.toUpperCase() : formatKeys(stroke);
 }
 
 /** The display forms of one binding: the Ctrl form, plus a Cmd form where macOS can deliver it. */
 function formatBinding(binding: string): string[] {
   const strokes = binding.split(" ");
-  const ctrlForm = strokes.map((stroke) => formatStroke(stroke, "Ctrl")).join(" ");
+  const ctrlForm = strokes.map(formatStroke).join(" ");
   const usesCtrl = strokes.some((stroke) => stroke.split("+").includes("ctrl"));
   const reserved = strokes.some((stroke) => {
     const parts = stroke.split("+");
     return parts.includes("ctrl") && MAC_RESERVED_CMD_KEYS.has(parts[parts.length - 1]!);
   });
   if (!offerCmdForCtrl || !usesCtrl || reserved) return [ctrlForm];
-  return [ctrlForm, strokes.map((stroke) => formatStroke(stroke, "Cmd")).join(" ")];
+  const cmdForm = strokes
+    .map((stroke) => formatStroke(stroke.split("+").map((part) => (part === "ctrl" ? "cmd" : part)).join("+")))
+    .join(" ");
+  return [ctrlForm, cmdForm];
 }
 
 /**

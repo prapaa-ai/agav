@@ -1,6 +1,7 @@
 import React, { useRef, useState } from "react";
 import { Box, Text, useInput, usePaste } from "../ink/index.js";
 import { HoverText, usePointerMotion } from "./hover-text.js";
+import { formatKeys, HINT_SEPARATOR, keyHint } from "../utils/key-labels.js";
 
 /**
  * Normalizes a pasted token count to plain digits. Accepts plain digits and
@@ -82,7 +83,7 @@ export default function ContextWindowPrompt({ model, defaultValue, onSubmit }: P
       </Text>
       <Text dimColor>
         This model was not found in its provider's catalog — likely a stealth or
-        unlisted model. Enter its real context window in tokens, or press Esc to
+        unlisted model. Enter its real context window in tokens, or press {formatKeys("escape")} to
         assume {defaultValue.toLocaleString()}.
       </Text>
       <Box marginTop={1}>
@@ -92,9 +93,9 @@ export default function ContextWindowPrompt({ model, defaultValue, onSubmit }: P
       </Box>
       {error && <Text color="red">{error}</Text>}
       <Box marginTop={1} flexWrap="wrap">
-        <HoverText onClick={confirm}>Enter to confirm</HoverText>
-        <Text dimColor> · </Text>
-        <HoverText onClick={submitDefault}>Esc to use default ({defaultValue.toLocaleString()})</HoverText>
+        <HoverText onClick={confirm}>{keyHint("enter", "Confirm")}</HoverText>
+        <Text dimColor>{HINT_SEPARATOR}</Text>
+        <HoverText onClick={submitDefault}>{keyHint("escape", `Use default (${defaultValue.toLocaleString()})`)}</HoverText>
       </Box>
     </Box>
   );

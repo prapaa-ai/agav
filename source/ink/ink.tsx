@@ -43,6 +43,7 @@ import {
 	StdinContext,
 	StdoutContext,
 	StderrContext,
+	type SuspendOptions,
 } from "./components/contexts.js";
 import {type MouseEventData} from "./types.js";
 import {resolveFlags, type KittyFlagName} from "./kitty-keyboard.js";
@@ -627,8 +628,11 @@ export default class Ink {
 	 * repaints over whatever the caller drew — the frame is erased by line
 	 * count, so it also eats however many lines the caller had written.
 	 */
-	readonly suspend = (): (() => void) => {
+	readonly suspend = (options: SuspendOptions = {}): (() => void) => {
 		this.suspendCount++;
+		// Only the outermost suspension changes terminal modes, so only it
+		// decides whether resume has to undo a child-process hand-off.
+		const childProcess = this.suspendCount === 1 && Boolean(options.childProcess);
 
 		if (this.suspendCount === 1) {
 			// Drop any frame still queued behind the FPS throttle, then erase the
@@ -660,6 +664,10 @@ export default class Ink {
 			// deliver a paste into a suspended app. Re-armed on resume.
 			clearTimeout(this.pasteFlushTimer);
 			this.pasteFlushTimer = undefined;
+
+			if (childProcess) {
+				this.leaveTerminalForChild();
+			}
 		}
 
 		let resumed = false;
@@ -677,6 +685,10 @@ export default class Ink {
 			}
 
 			const {stdout, stdin} = this.options;
+
+			if (childProcess) {
+				this.reclaimTerminalFromChild();
+			}
 
 			stdin.on("data", this.handleInput);
 			stdin.on("error", this.handleStdinError);
@@ -717,6 +729,55 @@ export default class Ink {
 			}
 		};
 	};
+
+	/**
+	 * Give a full-screen child process (`$EDITOR`) a normal terminal: the main
+	 * screen, cooked mode, bracketed paste off, a visible cursor and stdin
+	 * paused so Node does not read the child's keystrokes. Mouse tracking and
+	 * the kitty keyboard flags are already off by the time this runs.
+	 */
+	private leaveTerminalForChild(): void {
+		const {stdout, stdin} = this.options;
+
+		if (this.isRawModeEnabled && stdin.isTTY && typeof stdin.setRawMode === "function") {
+			stdin.setRawMode(false);
+		}
+
+		stdin.pause();
+
+		if (this.isBracketedPasteEnabled) {
+			stdout.write(DISABLE_BRACKETED_PASTE);
+		}
+
+		stdout.write(SHOW_CURSOR);
+
+		if (this.alternateScreen) {
+			stdout.write(EXIT_ALT_SCREEN);
+		}
+	}
+
+	/**
+	 * Undo {@link leaveTerminalForChild}. Editors like vim and nano leave the
+	 * alternate screen and turn bracketed paste off when they exit, whatever
+	 * state they found, so both are re-armed rather than assumed. Re-entering
+	 * the alternate screen first keeps the repaint's scrollback erase off the
+	 * user's shell history.
+	 */
+	private reclaimTerminalFromChild(): void {
+		const {stdout, stdin} = this.options;
+
+		if (this.alternateScreen) {
+			stdout.write(ENTER_ALT_SCREEN);
+		}
+
+		if (this.isBracketedPasteEnabled) {
+			stdout.write(ENABLE_BRACKETED_PASTE);
+		}
+
+		if (this.isRawModeEnabled && stdin.isTTY && typeof stdin.setRawMode === "function") {
+			stdin.setRawMode(true);
+		}
+	}
 
 	private readonly onRender = (): void => {
 		if (this.isUnmounted || this.suspendCount > 0) {
@@ -1567,9 +1628,14 @@ export default class Ink {
 	};
 
 	readonly suspendTerminal = (async (
-		callback?: () => void | Promise<void>,
+		callbackOrOptions?: (() => void | Promise<void>) | SuspendOptions,
+		options?: SuspendOptions,
 	): Promise<unknown> => {
-		const resume = this.suspend();
+		const callback =
+			typeof callbackOrOptions === "function" ? callbackOrOptions : undefined;
+		const resume = this.suspend(
+			typeof callbackOrOptions === "function" ? options : callbackOrOptions,
+		);
 
 		if (callback) {
 			try {

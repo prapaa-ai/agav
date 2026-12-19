@@ -161,6 +161,56 @@ describe("session presentation polling", () => {
     expect(onSnapshot).not.toHaveBeenCalled();
     expect(onError).not.toHaveBeenCalled();
   });
+
+  it("reads runtime.json once and skips locking when no worker settlement is needed", async () => {
+    const lock = vi.spyOn(store, "lock");
+    const read = vi.spyOn(store, "read");
+    await readSessionSnapshot(record.id, store);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(lock).not.toHaveBeenCalled();
+
+    await store.update(record.id, record.generation, current => { current.status = "completed"; });
+    read.mockClear();
+    lock.mockClear();
+    await readSessionSnapshot(record.id, store);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(lock).not.toHaveBeenCalled();
+  });
+
+  it("skips redundant runtime reads and callbacks when disk state is unchanged, but still detects terminal workers and updates", async () => {
+    const read = vi.spyOn(store, "read");
+    const onSnapshot = vi.fn();
+    const onError = vi.fn();
+    const dispose = subscribeSession(record.id, { onSnapshot, onError }, { store, intervalMs: 5 });
+    try {
+      await vi.waitFor(() => expect(onSnapshot).toHaveBeenCalledTimes(1));
+      const readsAfterInitial = read.mock.calls.length;
+      await new Promise(resolve => setTimeout(resolve, 40));
+      // Active session with unchanged disk state: still polls coordinator, but skips re-reading runtime.json and emitting.
+      expect(read).toHaveBeenCalledTimes(readsAfterInitial);
+      expect(onSnapshot).toHaveBeenCalledTimes(1);
+      expect(poll.mock.calls.length).toBeGreaterThan(1);
+
+      // Worker dies in coordinator without writing runtime.json -> immediately settled and emitted.
+      job.state = "failed";
+      await vi.waitFor(() => expect(onSnapshot).toHaveBeenCalledTimes(2));
+      expect(onSnapshot.mock.calls[1]?.[0].record.status).toBe("interrupted");
+
+      // Terminal session with unchanged disk state: stops reading runtime.json and stops polling coordinator.
+      const readsAfterSettle = read.mock.calls.length;
+      const pollsAfterSettle = poll.mock.calls.length;
+      await new Promise(resolve => setTimeout(resolve, 40));
+      expect(read).toHaveBeenCalledTimes(readsAfterSettle);
+      expect(poll).toHaveBeenCalledTimes(pollsAfterSettle);
+      expect(onSnapshot).toHaveBeenCalledTimes(2);
+
+      // New generation written on disk is still detected immediately.
+      await store.create({ id: record.id, generation: "generation-2", cwd: root,
+        provider: "anthropic", model: "mock", permissionMode: "ask", sandboxRequired: false }, record.generation);
+      await vi.waitFor(() => expect(onSnapshot).toHaveBeenCalledTimes(3));
+      expect(onSnapshot.mock.calls[2]?.[0].record.generation).toBe("generation-2");
+    } finally { dispose(); }
+  });
 });
 
 describe("explicit session actions", () => {

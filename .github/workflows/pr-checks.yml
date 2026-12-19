@@ -158,7 +158,7 @@ jobs:
           # difference between targets is the embedded Bun runtime, which no
           # pull request can change.
           mkdir -p dist
-          bun build source/cli.tsx --compile --target=bun-linux-x64 --outfile dist/agav-linux-x64
+          bun build source/cli.tsx --compile --compile-exec-argv=--use-system-ca --target=bun-linux-x64 --outfile dist/agav-linux-x64
           gzip -9 -k -n dist/agav-linux-x64
 
           RAW=$(wc -c < dist/agav-linux-x64)
@@ -346,7 +346,7 @@ jobs:
           fi
           if grep -rn --include='*.ts' --include='*.tsx' \
             -E 'rejectUnauthorized\s*:\s*false|NODE_TLS_REJECT_UNAUTHORIZED.*0' source/ 2>/dev/null \
-            | grep -v 'cli.tsx' | strip_comments; then
+            | strip_comments; then
             echo "::error::TLS verification disabled — MITM risk"
             FAIL=1
           fi

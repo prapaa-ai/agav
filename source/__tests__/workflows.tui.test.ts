@@ -3,7 +3,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import chalk from "chalk";
 import { createElement as h } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, beforeAll, afterAll } from "vitest";
 import render from "../ink/render.js";
 import { WorkflowsTUI } from "../components/workflows-tui.js";
 import type { WorkflowResourceDeps } from "../resources/workflow-adapters.js";
@@ -11,6 +11,11 @@ import { createPendingDecision, readDecision, listPendingDecisions, resolvedInpu
 import { createRun, executeRun } from "../workflows/runtime.js";
 import type { WorkflowStore } from "../workflows/store.js";
 import { def, fakeHost, FakeCoordinator, registry, tempStore, testConfig } from "./helpers/workflow-fixtures.js";
+import { setKeyLabelStyle } from "../utils/key-labels.js";
+
+// Pin how keys are written so these assertions read the same on every platform.
+beforeAll(() => setKeyLabelStyle({ platform: "mac", glyphs: true }));
+afterAll(() => setKeyLabelStyle());
 
 let coordinator: FakeCoordinator;
 let store: WorkflowStore, root: string, cleanup: () => Promise<void>, deps: WorkflowResourceDeps;
@@ -92,18 +97,18 @@ describe("WorkflowsTUI", () => {
     try {
       expect(ui.frame()).toContain("Workflows · List");
       expect(ui.frame()).toContain("deployer  [project]");
-      expect(ui.frame()).toContain("R: Run");
+      expect(ui.frame()).toContain("R Run");
       expect(ui.frame()).toContain("Inbox (1)");
       await ui.key("\t");
       expect(ui.frame()).toContain("Workflow runs · List");
       expect(ui.frame()).toContain(`◐ ${run.id.slice(0, 8)} deployer`);
-      expect(ui.frame()).toContain("a/D: Approve/Deny");
+      expect(ui.frame()).toContain("a/D Approve/Deny");
       await ui.key("\t");
       expect(ui.frame()).toContain("Workflow inbox · List");
       expect(ui.frame()).toContain(`◐ gate · deployer ${run.id.slice(0, 8)}`);
       await ui.key("a");
       expect(ui.frame()).toContain("Approve this approval?");
-      expect(ui.frame()).toContain("y: Yes, approve · n/ESC: Go back");
+      expect(ui.frame()).toContain("y Yes, approve · n/Esc Go back");
       expect(ui.frame()).toContain("deploy?");
       expect((await readDecision(store, run.id, pending!.decisionId))?.decided).toBeUndefined();
       await ui.key("y");
@@ -151,16 +156,16 @@ describe("WorkflowsTUI", () => {
       expect(frame).toContain("Ship it?");
       expect(frame).toContain(`m2-approve ${run.id.slice(0, 8)}`);
       expect(frame).toContain("This does not grant tool permissions.");
-      expect(frame).toContain("y: Yes, deny · n/ESC: Go back");
+      expect(frame).toContain("y Yes, deny · n/Esc Go back");
       expect(frame).not.toContain("Approval grants no tool permissions");
-      expect(frame).not.toContain("y: Approve");
+      expect(frame).not.toContain("y Approve");
       expect(frame).not.toContain("Directory:");
       expect(frame).not.toContain("Permission mode:");
       expect(frame).not.toContain("Decision:");
       expect(frame).not.toMatch(/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}/);
       expect(frame.replace(/\n$/, "").split("\n").length).toBeLessThanOrEqual(24);
       // The confirmation itself (title through controls) is compact.
-      const confirmation = frame.slice(frame.indexOf("Deny this approval?"), frame.indexOf("y: Yes, deny"));
+      const confirmation = frame.slice(frame.indexOf("Deny this approval?"), frame.indexOf("y Yes, deny"));
       expect(confirmation.split("\n").length).toBeLessThanOrEqual(6);
     } finally { ui.instance.unmount(); }
   });
@@ -176,7 +181,7 @@ describe("WorkflowsTUI", () => {
       expect(ui.frame()).toContain("Allow bash in node build?");
       expect(ui.frame()).toContain('Tool call: bash {"command":"npm test"}');
       expect(ui.frame()).not.toContain("This does not grant tool permissions.");
-      expect(ui.frame()).toContain("y: Yes, deny · n/ESC: Go back");
+      expect(ui.frame()).toContain("y Yes, deny · n/Esc Go back");
     } finally { ui.instance.unmount(); }
   });
 
@@ -189,7 +194,7 @@ describe("WorkflowsTUI", () => {
       await ui.key("x");
       expect(ui.frame()).toContain("Cancel this run?");
       expect(ui.frame()).toContain(`deployer ${run.id.slice(0, 8)}`);
-      expect(ui.frame()).toContain("y: Yes, cancel run · n/ESC: Keep running");
+      expect(ui.frame()).toContain("y Yes, cancel run · n/Esc Keep running");
       expect(ui.frame()).not.toContain("Deny this");
       await ui.key("n");
       expect(ui.frame()).toContain("Not cancelled.");
@@ -215,7 +220,7 @@ describe("WorkflowsTUI", () => {
       await ui.key("bob");
       await ui.key("\r");
       expect(ui.frame()).toContain('Run workflow "greeter" in the background?');
-      expect(ui.frame()).toContain("y: Approve · n/ESC: Deny");
+      expect(ui.frame()).toContain("y Approve · n/Esc Deny");
       await ui.key("y");
       // The coordinator records the launch before React renders the Runs tab.
       await vi.waitFor(() => {
@@ -350,8 +355,8 @@ describe("WorkflowsTUI layout", () => {
       // The captured output holds every repaint; measure only the last full frame.
       const frame = ui.frame().slice(ui.frame().lastIndexOf("Workflows │ Runs"));
       expect(frame).toContain("Workflow runs · List");
-      expect(frame).toContain("a/D: Approve/Deny");
-      expect(frame.replaceAll("\n", "")).toContain("ESC: Exit/clear");
+      expect(frame).toContain("a/D Approve/Deny");
+      expect(frame.replaceAll("\n", "")).toContain("Esc Exit/clear");
       expect(frame).toContain("→ ◐");
       expect(frame.replace(/\n$/, "").split("\n").length).toBeLessThanOrEqual(24);
     } finally { ui.instance.unmount(); }

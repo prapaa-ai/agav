@@ -9,6 +9,15 @@ import { filterResources, resourcePage } from "../resources/types.js";
 import { useSearch, SearchBar } from "./agents-search.js";
 import { wheelSelect, stepIndex } from "./wheel-select.js";
 import wrapText from "../ink/wrap-text.js";
+import { HINT_SEPARATOR, joinHints, keyHint } from "../utils/key-labels.js";
+
+const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+function dropLastGrapheme(text: string): string {
+  const segments = [...graphemeSegmenter.segment(text)];
+  if (segments.length === 0) return "";
+  return text.slice(0, segments[segments.length - 1]!.index);
+}
 
 /** Returned by an action to open its own read-only view (e.g. a report) in the detail pane. */
 export interface ResourceActionView {
@@ -76,7 +85,11 @@ export function ResourceManager({ adapter, onExit, actions = [], onBusyChange, h
   const [scrollHeight, setScrollHeight] = useState(Math.max(2, availableRows - 8));
   const filtered = filterResources(items, searchQuery);
   const actionApplies = (a: ResourceAction, target: ResourceItem | undefined) => !a.when || (target !== undefined && a.when(target));
-  const actionHint = (a: ResourceAction) => a.hint ?? `${a.key}: ${a.label}`;
+  const actionHint = (a: ResourceAction) => a.hint ?? keyHint(a.key, a.label);
+  const inspectLabel = keyHint(["enter", "i"], adapter.inspectLabel ?? "Inspect");
+  const searchHint = keyHint("s", "Search");
+  const refreshHint = keyHint("r", "Refresh");
+  const backHint = keyHint(["b", "escape"], "Back");
   const fields = adapter.fields ?? [];
   const field = fields[fieldIndex];
   const form = view === "create" || view === "edit";
@@ -87,15 +100,15 @@ export function ResourceManager({ adapter, onExit, actions = [], onBusyChange, h
   // The footer depends on the selected item, whose page depends on the footer's height; the
   // widest footer (every action) sizes the page so paging stays stable while moving.
   const listHints = (target: ResourceItem | undefined, all: boolean) => [
-    "↑↓: Navigate", "←→: Page", `ENTER/i: ${adapter.inspectLabel ?? "Inspect"}`, "s: Search", "r: Refresh",
-    adapter.create && "n: Create", adapter.update && (all || target) && "e: Edit",
-    adapter.setEnabled && (all || target?.enabled !== undefined) && "t: Enable/disable",
-    adapter.remove && (all || (target && target.removable !== false)) && `d: ${removeLabel}`,
-    ...actions.filter((a) => all || actionApplies(a, target)).map(actionHint), "ESC: Exit/clear",
+    keyHint(["up", "down"], "Navigate"), keyHint(["left", "right"], "Page"), inspectLabel, searchHint, refreshHint,
+    adapter.create && keyHint("n", "Create"), adapter.update && (all || target) && keyHint("e", "Edit"),
+    adapter.setEnabled && (all || target?.enabled !== undefined) && keyHint("t", "Enable/disable"),
+    adapter.remove && (all || (target && target.removable !== false)) && keyHint("d", removeLabel),
+    ...actions.filter((a) => all || actionApplies(a, target)).map(actionHint), keyHint("escape", "Exit/clear"),
   ].filter((label): label is string => typeof label === "string" && label !== "");
   /** Rows a footer line wraps to at the terminal width (the layout budgets one). */
   const wrappedRows = (text: string) => Math.max(1, wrapText(text, columns, "wrap").split("\n").length);
-  const listHintExtraRows = wrappedRows(listHints(undefined, true).join(" | ")) - 1;
+  const listHintExtraRows = wrappedRows(listHints(undefined, true).join(HINT_SEPARATOR)) - 1;
   /** Leading part of `text` that fits `width` terminal cells, cut between graphemes. */
   const firstRow = (text: string, width: number) => wrapText(text, width, "hard").split("\n", 1)[0]!;
   const pageSize = Math.max(1, Math.floor((availableRows - 8 - listHintExtraRows) / 2));
@@ -119,11 +132,11 @@ export function ResourceManager({ adapter, onExit, actions = [], onBusyChange, h
     doneLabel: `${action.label} done.`,
   });
   const canToggle = Boolean(adapter.setEnabled && item?.enabled !== undefined);
-  const hints = form ? ["Tab/↑↓: Field", "ENTER: Save", "ESC: Cancel"] : view === "detail" ? [
-    "↑↓: Scroll", "b/ESC: Back", detailCanRemove && `d: ${removeLabel}`,
+  const hints = form ? [keyHint(["tab", "up", "down"], "Field"), keyHint("enter", "Save"), keyHint("escape", "Cancel")] : view === "detail" ? [
+    keyHint(["up", "down"], "Scroll"), keyHint(["pageup", "pagedown"], "Page"), backHint, detailCanRemove && keyHint("d", removeLabel),
     ...detailActions.map(actionHint),
-  ].filter((label): label is string => typeof label === "string" && label !== "") : view === "delete" ? [`y: ${pendingConfirm?.label ?? removeLabel}`, "n/ESC: Cancel"] : listHints(item, false);
-  const hintExtraRows = wrappedRows(hints.join(" | ")) - 1;
+  ].filter((label): label is string => typeof label === "string" && label !== "") : view === "delete" ? [keyHint("y", pendingConfirm?.label ?? removeLabel), keyHint(["n", "escape"], "Cancel")] : listHints(item, false);
+  const hintExtraRows = wrappedRows(hints.join(HINT_SEPARATOR)) - 1;
   // Capped viewport keeps the controls line on screen.
   const detailLines = prompt && promptDetails ? promptDetails.lines : undefined;
   const promptContentRows = detailLines
@@ -131,6 +144,8 @@ export function ResourceManager({ adapter, onExit, actions = [], onBusyChange, h
     : 0;
   // Split remaining height between detail scroll (above) and controls line (below).
   const promptRows = detailLines ? Math.min(promptContentRows, Math.max(3, Math.floor((availableRows - 7) / 2))) : 0;
+  const promptViewportRows = Math.max(0, Math.min(promptRows, scrollHeight - 2));
+  const promptPageScroll = Math.max(1, promptViewportRows - 1);
   const promptOverflows = promptContentRows > promptRows;
   const promptExtraRows = promptRows + (promptOverflows ? 1 : 0);
   const detailContentRows = view === "detail" && detail?.detail
@@ -151,7 +166,12 @@ export function ResourceManager({ adapter, onExit, actions = [], onBusyChange, h
 
   const reload = async () => {
     const loaded = await adapter.list();
-    if (mounted.current) { setItems(loaded); setIndex((i) => Math.min(i, Math.max(0, loaded.length - 1))); }
+    if (!mounted.current) return;
+    const { itemId, searchQuery: query } = live.current;
+    const visible = filterResources(loaded, query);
+    const at = itemId === undefined ? -1 : visible.findIndex((entry) => entry.id === itemId);
+    setItems(loaded);
+    setIndex((i) => at >= 0 ? at : Math.min(i, Math.max(0, visible.length - 1)));
   };
   const run = async (operation: () => Promise<void>) => {
     if (busyRef.current) return;
@@ -223,7 +243,6 @@ export function ResourceManager({ adapter, onExit, actions = [], onBusyChange, h
     if (form) append(text);
     else if (view === "list" && handleSearchPaste(text)) setIndex(0);
   });
-  const inspectLabel = `ENTER/i: ${adapter.inspectLabel ?? "Inspect"}`;
   const inspect = () => {
     if (busyRef.current || !item) return;
     void run(async () => {
@@ -260,6 +279,8 @@ export function ResourceManager({ adapter, onExit, actions = [], onBusyChange, h
     if (detailLines && busyRef.current) {
       if (key.upArrow) promptScroll.current?.scrollBy(1);
       else if (key.downArrow) promptScroll.current?.scrollBy(-1);
+      else if (key.pageUp) promptScroll.current?.scrollBy(promptPageScroll);
+      else if (key.pageDown) promptScroll.current?.scrollBy(-promptPageScroll);
       return;
     }
     if (busyRef.current) return;
@@ -288,14 +309,18 @@ export function ResourceManager({ adapter, onExit, actions = [], onBusyChange, h
           setView("list");
           setStatus(typeof result === "string" ? result : `Saved. ${adapter.notice ?? ""}`);
         });
-      } else if ((key.backspace || key.delete) && field) setValues((v) => ({ ...v, [field.name]: (v[field.name] ?? "").slice(0, -1) }));
+      } else if ((key.backspace || key.delete) && field) setValues((v) => ({ ...v, [field.name]: dropLastGrapheme(v[field.name] ?? "") }));
       else if (input && !key.ctrl && !key.meta) append(input);
       return;
     }
     if (view === "detail") {
+      // Only the main detail section scrolls here. The prompt section (detailLines) is scrolled
+      // by the busy branch above, so arrows and Page Up/Down both move the same section in each mode.
       if (key.escape || input === "b") back();
       else if (key.upArrow) scroll.current?.scrollBy(1);
       else if (key.downArrow) scroll.current?.scrollBy(-1);
+      else if (key.pageUp) scroll.current?.scrollBy(Math.max(1, scrollHeight - 1));
+      else if (key.pageDown) scroll.current?.scrollBy(-Math.max(1, scrollHeight - 1));
       else if (input === "d" && detailCanRemove && detailTarget) { confirmOrigin.current = { view: "detail", scrollOffset }; setPendingConfirm(removeConfirmation(detailTarget)); setView("delete"); }
       else {
         const action = detailActions.find((a) => a.key === input);
@@ -340,15 +365,15 @@ export function ResourceManager({ adapter, onExit, actions = [], onBusyChange, h
   const tabAction = actions.find((a) => a.key === "Tab" && !a.confirm && actionApplies(a, item));
   const footerClick = (label: string): (() => void) | undefined => {
     if (busy || searching) return;
-    if (view === "detail" && label === "b/ESC: Back") return back;
+    if (view === "detail" && label === backHint) return back;
     if (view !== "list") return;
     if (label === inspectLabel && item) return inspect;
-    if (label === "s: Search") return () => {
+    if (label === searchHint) return () => {
       if (busyRef.current) return;
       startSearch();
       setIndex(0);
     };
-    if (label === "r: Refresh") return () => { void run(reload); };
+    if (label === refreshHint) return () => { void run(reload); };
     if (tabAction && label === actionHint(tabAction)) return () => runListAction(tabAction);
   };
 
@@ -369,18 +394,18 @@ export function ResourceManager({ adapter, onExit, actions = [], onBusyChange, h
           <Text dimColor>  {firstRow(entry.description.replace(/\s+/g, " "), Math.max(20, columns - 6))}</Text>
         </Box>) : <Text dimColor>{emptyText}</Text>)}
         {view === "detail" && <Text>{detail?.detail}</Text>}
-        {view === "delete" && <Text color="yellow">{pendingConfirm?.label}{detail ? ` "${detail.title}"` : ""}? {pendingConfirm?.text} y: Confirm · n/ESC: Cancel</Text>}
+        {view === "delete" && <Text color="yellow">{pendingConfirm?.label}{detail ? ` "${detail.title}"` : ""}? {pendingConfirm?.text} {joinHints([keyHint("y", "Confirm"), keyHint(["n", "escape"], "Cancel")])}</Text>}
         {form && fields.map((f, i) => <Box key={f.name} flexDirection="column" alignItems="flex-start">
           <Text onMouseMove={busy ? undefined : pointerSelect(() => { if (!busyRef.current) setFieldIndex(i); })} onClick={busy ? undefined : () => { if (!busyRef.current) setFieldIndex(i); }} color={i === fieldIndex ? "cyan" : undefined} inverse={i === fieldIndex}>{i === fieldIndex ? "→ " : "  "}{f.label}{f.options ? ` (${f.options.join(" / ")})` : ""}: {values[f.name] ?? ""}{i === fieldIndex ? "█" : ""}</Text>
         </Box>)}
       </ScrollBox>
     </Box>
-    {detailLines && <ScrollBox height={Math.max(0, Math.min(promptRows, scrollHeight - 2))} controls={promptScroll} scrollOffset={promptOffset} onScrollChange={(offset) => {
+    {detailLines && <ScrollBox height={promptViewportRows} controls={promptScroll} scrollOffset={promptOffset} onScrollChange={(offset) => {
       if (Number.isFinite(promptOffset) || offset > 0) setPromptOffset(offset);
     }}>
       {detailLines.map((line, i) => <Text key={i} color="yellow">{line}</Text>)}
     </ScrollBox>}
-    {detailLines && promptOverflows && <Text dimColor>↑↓: Scroll details</Text>}
+    {detailLines && promptOverflows && <Text dimColor>{keyHint(["up", "down", "pageup", "pagedown"], "Scroll details")}</Text>}
     {prompt ? <Text color="yellow" wrap={detailLines ? "wrap" : "truncate-end"}>{detailLines ? promptDetails!.controls : prompt}</Text> : busy && <Text color="yellow">Working…</Text>}
     {status && <Text color="yellow">{status}</Text>}
     {view === "list" && <Text dimColor>Page {page + 1}/{pages}{adapter.notice ? ` · ${adapter.notice}` : ""}</Text>}
@@ -389,7 +414,7 @@ export function ResourceManager({ adapter, onExit, actions = [], onBusyChange, h
       {hints.map((label, i) => {
         const onClick = footerClick(label);
         return <React.Fragment key={i}>
-          {i > 0 && <Text dimColor>{" | "}</Text>}
+          {i > 0 && <Text dimColor>{HINT_SEPARATOR}</Text>}
           <HoverText dimColor onClick={onClick}>{label}</HoverText>
         </React.Fragment>;
       })}

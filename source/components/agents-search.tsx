@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { Box, Text } from "../ink/index.js";
 import type { Key } from "../ink/index.js";
 import type { AgentDefinition, MarketplaceAgent } from "../agents/types.js";
+import { joinHints, keyHint } from "../utils/key-labels.js";
 
 export function matchesQuery(query: string, ...fields: (string | string[])[]): boolean {
   const q = query.toLowerCase();
@@ -88,7 +89,7 @@ export function SearchBar({
         <Text>Search: </Text>
         <Text color="cyan">{query}</Text>
         <Text color="cyan">█</Text>
-        <Text dimColor>  (ENTER to confirm | ESC to reset)</Text>
+        <Text dimColor>  ({joinHints([keyHint("enter", "confirm"), keyHint("escape", "reset")])})</Text>
       </Box>
     );
   }
@@ -99,7 +100,7 @@ export function SearchBar({
         {query && <Text dimColor> matching "{query}"</Text>}
         {!query && <Text dimColor> total</Text>}
       </Text>
-      {query && <Text dimColor>  (ESC to clear filter)</Text>}
+      {query && <Text dimColor>  ({keyHint("escape", "clear filter")})</Text>}
     </Box>
   );
 }

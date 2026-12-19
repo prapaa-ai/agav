@@ -1,5 +1,6 @@
 import React from "react";
 import { Box, Text } from "../ink/index.js";
+import { HINT_SEPARATOR, keyHint } from "../utils/key-labels.js";
 import type { DEFAULT_VOICE_MODEL } from "../utils/voice-model.js";
 
 interface Props {
@@ -26,8 +27,8 @@ export default function VoiceModelSetup({ model, downloading, bytes, onDownload,
       <Text dimColor>Advanced: AGAV_VOICE_MODEL / AGAV_VOICE_HELPER_BIN select existing local files.</Text>
     </>}
     <Box>
-      {!downloading && <><Text color="cyan" onClick={onDownload}>Y download</Text><Text> · </Text></>}
-      <Text onClick={onCancel}>{downloading ? "Esc cancel" : "N / Esc cancel"}</Text>
+      {!downloading && <><Text color="cyan" onClick={onDownload}>{keyHint("Y", "download")}</Text><Text>{HINT_SEPARATOR}</Text></>}
+      <Text onClick={onCancel}>{keyHint(downloading ? ["escape"] : ["N", "escape"], "cancel")}</Text>
     </Box>
     {!downloading && <Text dimColor>No external tools to install. Recording starts after setup.</Text>}
   </Box>;

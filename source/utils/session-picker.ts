@@ -3,6 +3,8 @@ import stringWidth from "string-width";
 import { writeClipboard } from "../ink/termio/clipboard.js";
 import type { SessionRecord } from "../config/history.js";
 import { deleteSession, renameSession } from "../config/history.js";
+import { sessionPreview, wrapCells } from "./session-preview.js";
+import { formatKeyChoices, formatKeys, joinHints, keyHint } from "./key-labels.js";
 
 export interface PickSessionOptions {
   /**
@@ -38,6 +40,7 @@ export async function pickSession(
   const allItems = sessions.slice();
   let items: SessionRecord[] = allItems.slice();
   let selected = 0;
+  let pendingDeleteId: string | null = null;
 
   // ── Filter / sort state ──────────────────────────────────────────────────
   // Free-text name filter (req 1): a case-insensitive substring match over the
@@ -149,6 +152,7 @@ export async function pickSession(
     const next = priorId ? items.findIndex((s) => s.id === priorId) : -1;
     selected = next !== -1 ? next : Math.max(0, Math.min(selected, items.length - 1));
     if (selected >= items.length) selected = Math.max(0, items.length - 1);
+    if (pendingDeleteId !== null && items[selected]?.id !== pendingDeleteId) pendingDeleteId = null;
   }
   recomputeView();
 
@@ -167,7 +171,19 @@ export async function pickSession(
   // the 2-line footer, and one pad line.
   function currentCapacity(headerLines = headerLineCount()): number {
     const rows = process.stdout.rows || 21;
-    return Math.max(1, rows - headerLines - 3);
+    return Math.max(1, rows - headerLines - 3 - previewRowCount(headerLines));
+  }
+
+  // Rows reserved under the list for the highlighted session's preview: up to two
+  // lines each for its last prompt and last reply.
+  // Reserved only when the list would still keep MIN_LIST_ROWS rows without it.
+  // Like the capacity, this depends only on the terminal size, never on the
+  // selected session, so the frame height stays stable while the selection moves.
+  const PREVIEW_ROWS = 4;
+  const MIN_LIST_ROWS = 5;
+  function previewRowCount(headerLines = headerLineCount()): number {
+    const rows = process.stdout.rows || 21;
+    return rows - headerLines - 3 - PREVIEW_ROWS >= MIN_LIST_ROWS ? PREVIEW_ROWS : 0;
   }
 
   // Number of session rows actually DRAWN this frame: never more than match the
@@ -285,6 +301,27 @@ export async function pickSession(
     return out;
   }
 
+  // Preview of the highlighted session, drawn under the list: its last prompt and
+  // the start of its last reply, each cut to two lines. Always `rows` lines long.
+  function previewLines(cols: number, rows: number): string[] {
+    const out: string[] = [];
+    const session = items[selected];
+    if (session) {
+      const { prompt, reply } = sessionPreview(session.messages);
+      const entries: [string, string | undefined][] = [["You:  ", prompt], ["Agav: ", reply]];
+      for (const [label, text] of entries) {
+        const budget = Math.max(1, cols - 1 - 2 - label.length);
+        const wrapped = text ? wrapCells(text, budget, 2) : [];
+        for (let i = 0; i < 2; i++) {
+          const body = wrapped[i] ?? (i === 0 ? "\x1b[2m(none)\x1b[0m" : "");
+          out.push(`  \x1b[2m${i === 0 ? label : " ".repeat(label.length)}\x1b[0m${body}`);
+        }
+      }
+    }
+    while (out.length < rows) out.push("");
+    return out.slice(0, rows);
+  }
+
   function render(keepWindow = false) {
     // Move cursor up to overwrite previous output
     if (totalLinesRendered > 0) {
@@ -331,7 +368,7 @@ export async function pickSession(
     // Top border carries the "Search" label; a hint sits on the right when there
     // is room. The label/hint are embedded in the horizontal rule.
     const title = " Search ";
-    const topHint = searchActive ? " Esc done " : nameFilter ? " / edit " : " click or / ";
+    const topHint = searchActive ? ` ${keyHint("escape", "done")} ` : nameFilter ? " / edit " : " click or / ";
     const dashBudget = Math.max(0, boxWidth - 2 - title.length - topHint.length);
     const topRule = `${borderColor}┌${title}${"─".repeat(dashBudget)}${topHint}┐\x1b[0m`;
 
@@ -374,19 +411,57 @@ export async function pickSession(
       `\x1b[2m  [\x1b[0m\x1b[33mTab\x1b[0m\x1b[2m] Project: \x1b[0m\x1b[36m${projectChip}\x1b[0m`,
     );
 
+    // Normalize quotes/dashes/ellipsis to ASCII, drop control characters, line/
+    // paragraph separators and bidi embedding/isolate controls (which could
+    // visually reorder or spoof a row), keep every other character (any script,
+    // emoji), then fit by terminal cell width so wide glyphs keep columns aligned.
+    function sanitizeTitle(raw: string, maxCells: number, pad = true): string {
+      let text = "";
+      for (const ch of raw) {
+        const code = ch.codePointAt(0)!;
+        if (
+          code < 0x20 ||
+          (code >= 0x7F && code <= 0x9F) ||
+          code === 0x2028 || code === 0x2029 ||
+          (code >= 0x202A && code <= 0x202E) ||
+          (code >= 0x2066 && code <= 0x2069)
+        ) {
+          continue;
+        } else if (code === 0x2018 || code === 0x2019) {
+          text += "'";
+        } else if (code === 0x201C || code === 0x201D) {
+          text += '"';
+        } else if (code === 0x2014) {
+          text += "-";
+        } else if (code === 0x2026) {
+          text += "...";
+        } else {
+          text += ch;
+        }
+      }
+      return fitCells(text, maxCells, pad);
+    }
+
     // Header line 6: hint (or any pending operation error). When the search bar
     // is focused the hint is search-specific; otherwise it lists the plain list
     // shortcuts — delete/rename are bare "d"/"r", since typing only happens
     // inside the focused search bar. Facet keys (Tab/a/s) are advertised on the
     // facet bar above, so the hint stays short enough to clear 80-col clamping.
-    const runtime = items[selected]?.runtime;
+    const selectedSession = items[selected];
+    const runtime = selectedSession?.runtime;
     const active = runtime && ACTIVE_STATUSES.includes(runtime.status);
+    const isPendingDelete = pendingDeleteId !== null && selectedSession?.id === pendingDeleteId;
     const editHint = active ? "r rename" : "d del · r rename";
+    const confirmHint = isPendingDelete
+      ? `\x1b[1;31m  ⚠ Press d again to delete "${sanitizeTitle(selectedSession.title.replace(/\n/g, " "), Math.max(8, cols - 58), false)}"\x1b[0m\x1b[2m · esc to cancel\x1b[0m`
+      : "";
     lines.push(operationError
       ? `  \x1b[31m${operationError}\x1b[0m`
       : searchActive
-        ? `\x1b[2m  type to filter · Backspace delete · Enter/Esc done · Ctrl+N new\x1b[0m`
-        : `\x1b[2m  ↑↓/scroll · Enter/click resume · / search · ${editHint} · n new · q quit\x1b[0m`);
+        ? `\x1b[2m  ${joinHints(["type to filter", keyHint("backspace", "delete"), keyHint(["enter", "escape"], "done"), keyHint("ctrl+n", "new")])}\x1b[0m`
+        : isPendingDelete
+          ? confirmHint
+          : `\x1b[2m  ${joinHints([formatKeyChoices(["up", "down", "scroll"]), keyHint(["enter", "click"], "resume"), keyHint("/", "search"), editHint, keyHint("n", "new"), keyHint("q", "quit")])}\x1b[0m`);
 
     // Header line 7 (conditional): the approval CTA banner. Shown whenever ANY
     // session needs approval, regardless of the active filters, so pending
@@ -416,40 +491,10 @@ export async function pickSession(
     const prefixLen = 5; // "  ! ❯ " minus one — "  " + gutter + marker + " "
     const titleCol = Math.min(50, Math.max(16, cols - prefixLen - metaWidth - 2));
 
-    // Normalize quotes/dashes/ellipsis to ASCII, drop control characters, line/
-    // paragraph separators and bidi embedding/isolate controls (which could
-    // visually reorder or spoof a row), keep every other character (any script,
-    // emoji), then fit by terminal cell width so wide glyphs keep columns aligned.
-    function sanitizeTitle(raw: string, maxCells: number): string {
-      let text = "";
-      for (const ch of raw) {
-        const code = ch.codePointAt(0)!;
-        if (
-          code < 0x20 ||
-          (code >= 0x7F && code <= 0x9F) ||
-          code === 0x2028 || code === 0x2029 ||
-          (code >= 0x202A && code <= 0x202E) ||
-          (code >= 0x2066 && code <= 0x2069)
-        ) {
-          continue;
-        } else if (code === 0x2018 || code === 0x2019) {
-          text += "'";
-        } else if (code === 0x201C || code === 0x201D) {
-          text += '"';
-        } else if (code === 0x2014) {
-          text += "-";
-        } else if (code === 0x2026) {
-          text += "...";
-        } else {
-          text += ch;
-        }
-      }
-      return fitCells(text, maxCells, true);
-    }
-
     for (let i = scrollStart; i < scrollEnd; i++) {
       const s = items[i]!;
       const isSel = i === selected;
+      const rowPendingDelete = isSel && isPendingDelete;
       const age = relativeAge(recencyOf(s)).padStart(ageCol);
       const msgs = `${s.messages.length} msgs`.padStart(msgsCol);
       const id = s.id.slice(0, idCol);
@@ -476,13 +521,14 @@ export async function pickSession(
         // wrap the whole thing in a single reverse-video span. The status
         // gutter glyph still renders as a plain character so it stays visible
         // inside the highlight.
-        const gutterGlyph = needsApproval(s) ? "!" : isRunning(s) ? "●" : " ";
+        const gutterGlyph = rowPendingDelete ? "×" : needsApproval(s) ? "!" : isRunning(s) ? "●" : " ";
         const plainMeta = `  ${project} · ${age} · ${msgs} · ${id}`;
         const plain = `  ${gutterGlyph}❯ ${title}${plainMeta}`;
         // Pad to the clamp budget so the reverse background covers the full row.
         const budget = Math.max(1, cols - 1);
         const padded = fitCells(plain, budget, true);
-        lines.push(`\x1b[36m\x1b[7m${padded}\x1b[0m`);
+        const selColor = rowPendingDelete ? "\x1b[31m" : "\x1b[36m";
+        lines.push(`${selColor}\x1b[7m${padded}\x1b[0m`);
       } else {
         const suffix = `  \x1b[2m${project}\x1b[0m\x1b[2m · ${age} · ${msgs} · ${id}\x1b[0m`;
         lines.push(`  ${gutter}${marker} \x1b[2m${title}\x1b[0m${suffix}`);
@@ -495,7 +541,7 @@ export async function pickSession(
     if (items.length === 0) {
       lines.push("");
       lines.push("\x1b[2m  No sessions match the current filters.\x1b[0m");
-      lines.push(`\x1b[2m  Backspace to clear text · Tab/S/A to change facets · ${searchActive ? "Ctrl+N" : "n"} new session.\x1b[0m`);
+      lines.push(`\x1b[2m  ${formatKeys("backspace")} to clear text · ${formatKeyChoices(["tab", "S", "A"])} to change facets · ${formatKeys(searchActive ? "ctrl+n" : "n")} new session.\x1b[0m`);
     }
 
     if (items.length > pageSize) {
@@ -533,7 +579,16 @@ export async function pickSession(
     // drawn this pass: a filtered-short list must still pad to the full height so
     // its shorter frame overwrites every row of the previous (taller) frame
     // instead of leaving stale sessions on screen below it.
-    const frameHeight = capacity + headerLines + 3; // header + rows + footer + pad
+    const previewRows = previewRowCount(headerLines);
+    // List region: header + rows + 2-line footer. The preview sits below it at a
+    // fixed offset, so mouse row mapping and the footer never move.
+    const listHeight = headerLines + capacity + 2;
+    if (previewRows > 0) {
+      clamped.length = Math.min(clamped.length, listHeight);
+      while (clamped.length < listHeight) clamped.push("");
+      clamped.push(...previewLines(cols, previewRows));
+    }
+    const frameHeight = capacity + headerLines + 3 + previewRows; // header + rows + footer + preview + pad
     const rows = process.stdout.rows ?? frameHeight;
     const fixedHeight = Math.min(frameHeight, rows);
     while (clamped.length < fixedHeight) clamped.push("");
@@ -605,6 +660,7 @@ export async function pickSession(
 
     function cleanup(drainLF = false) {
       closed = true;
+      pendingDeleteId = null;
       disposeRenameEditor?.();
       stdin.removeListener("data", onData);
       removeResizeListener();
@@ -732,7 +788,7 @@ export async function pickSession(
         const title = session.title.replace(/[\x00-\x1f\x7f-\x9f]/g, " ");
         const headers = [
           `  Rename session "${title}"`,
-          "  Enter save · Esc cancel / back · click/drag select · release copies",
+          `  ${joinHints([keyHint("enter", "save"), keyHint("escape", "cancel / back"), "click/drag select", "release copies"])}`,
           "",
         ];
         let output = "\x1b[2J\x1b[H\x1b[?25h";
@@ -1071,9 +1127,13 @@ export async function pickSession(
     }): boolean | "resume" {
       const pressed = pressedRow;
       pressedRow = undefined;
+      // Plain pointer motion only cancels a pending delete if it moves the selection (below).
+      const motion = ev.button === 35;
+      const clearedPendingDelete = pendingDeleteId !== null && !motion;
+      if (!motion) pendingDeleteId = null;
       if (ev.release) {
         return ev.button === 0 && pressed && ev.x === pressed.x && ev.y === pressed.y
-          && items[visibleRowIndex(ev.y)] === pressed.session ? "resume" : false;
+          && items[visibleRowIndex(ev.y)] === pressed.session ? "resume" : clearedPendingDelete;
       }
 
       // Wheel events set bit 6 (button codes 64 = up, 65 = down) and report on
@@ -1081,13 +1141,13 @@ export async function pickSession(
       // reusing the same scrolling math as the arrow keys.
       if (ev.button === 64) {
         const next = Math.max(0, selected - 1);
-        if (next === selected) return false;
+        if (next === selected) return clearedPendingDelete;
         selected = next;
         return true;
       }
       if (ev.button === 65) {
         const next = Math.min(items.length - 1, selected + 1);
-        if (next === selected) return false;
+        if (next === selected) return clearedPendingDelete;
         selected = next;
         return true;
       }
@@ -1100,7 +1160,7 @@ export async function pickSession(
           ev.y >= searchBox.top && ev.y <= searchBox.bottom &&
           ev.x >= searchBox.left && ev.x <= searchBox.right;
         if (insideSearch) {
-          if (searchActive) return false; // already focused — no repaint needed
+          if (searchActive) return clearedPendingDelete; // already focused — repaint only if pending delete cleared
           searchActive = true;
           return true;
         }
@@ -1117,15 +1177,20 @@ export async function pickSession(
         //    an item index via the header offset and the visible window.
         const index = visibleRowIndex(ev.y);
         const session = items[index];
-        if (!session) return blurred;
+        if (!session) return blurred || clearedPendingDelete;
         pressedRow = { x: ev.x, y: ev.y, session };
         const changed = index !== selected;
         selected = index;
-        return changed || blurred;
+        return changed || blurred || clearedPendingDelete;
       }
 
       // Button-free motion selects without blurring search or activating a row.
-      return ev.button === 35 && selectVisibleRow(ev.y);
+      if (motion) {
+        const moved = selectVisibleRow(ev.y);
+        if (moved) pendingDeleteId = null;
+        return moved;
+      }
+      return clearedPendingDelete;
     }
 
     function visibleRowIndex(y: number): number {
@@ -1212,6 +1277,14 @@ export async function pickSession(
       }
 
       // ── List mode (search bar NOT focused) ──────────────────────────────
+      const clearedPendingDelete = pendingDeleteId !== null && key !== "d" && key !== "D";
+      if (clearedPendingDelete) pendingDeleteId = null;
+      // Esc first backs out of a pending delete; a second Esc closes the picker.
+      if (key === "\x1b" && clearedPendingDelete) {
+        render();
+        return false;
+      }
+
       // Esc or "q" cancels the picker. With the search bar unfocused, "q" is a
       // safe immediate-cancel alias (it can never be part of a typed query).
       if (key === "\x1b" || key === "q") {
@@ -1237,7 +1310,11 @@ export async function pickSession(
       }
 
       // Enter resumes the selected session (\r drains a trailing \n).
-      if (key === "\r" || key === "\n" || key === "\r\n") return resumeSelected(key === "\r");
+      if (key === "\r" || key === "\n" || key === "\r\n") {
+        if (resumeSelected(key === "\r")) return true;
+        if (clearedPendingDelete) render();
+        return false;
+      }
 
       // Navigation: arrows plus vim-style j/k (safe now that typing only happens
       // in the focused search bar).
@@ -1256,6 +1333,7 @@ export async function pickSession(
       // doesn't require re-entering the search bar).
       if (key === "\x7f" || key === "\b") {
         if (nameFilter.length > 0) { nameFilter = ""; recomputeView(); render(); }
+        else if (clearedPendingDelete) render();
         return false;
       }
 
@@ -1287,16 +1365,28 @@ export async function pickSession(
         return false;
       }
 
-      // "d"/"D" deletes the selected session. Safe as a bare key again: typing
-      // only edits the query while the search bar is focused, so pressing "d"
-      // here always means delete, never a filter character.
+      // "d"/"D" requires a second confirmation press on the same row before
+      // deleting. Safe as a bare key: typing only edits the query while the
+      // search bar is focused, so pressing "d" here never filters.
       if (key === "d" || key === "D") {
-        if (items.length === 0) return false;
-        const toDelete = items[selected]!;
-        if (toDelete.runtime && ["starting", "running", "needs-approval"].includes(toDelete.runtime.status)) return false;
-        if (deleting.has(toDelete.id)) return false;
+        const toDelete = items[selected];
+        if (!toDelete || isRunning(toDelete) || deleting.has(toDelete.id)) {
+          if (pendingDeleteId !== null) {
+            pendingDeleteId = null;
+            render();
+          }
+          return false;
+        }
+        if (pendingDeleteId !== toDelete.id) {
+          pendingDeleteId = toDelete.id;
+          operationError = undefined;
+          render();
+          return false;
+        }
+        pendingDeleteId = null;
         deleting.add(toDelete.id);
         operationError = undefined;
+        render();
         deleteSession(toDelete.id).then((ok) => {
           if (!ok && !closed) { operationError = "Cannot delete: session is active or no longer exists."; if (listActive) render(); }
           if (ok && !closed) {
@@ -1326,7 +1416,10 @@ export async function pickSession(
       // only reaches the query inside the focused search bar.
       if (key === "m" || key === "M" || key === "r" || key === "R") {
         const selectedSession = items[selected];
-        if (!selectedSession) return false;
+        if (!selectedSession) {
+          if (clearedPendingDelete) render();
+          return false;
+        }
         // Request the rename editor. onData actually opens it so it can hand
         // over any input left in the current chunk after this key (e.g. the
         // start of a mouse report), which the editor must consume rather than
@@ -1336,6 +1429,7 @@ export async function pickSession(
         return true;
       }
 
+      if (clearedPendingDelete) render();
       return false;
     }
 

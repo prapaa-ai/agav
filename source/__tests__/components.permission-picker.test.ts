@@ -1,10 +1,15 @@
 import { EventEmitter } from "node:events";
 import { createElement as h } from "react";
 import stringWidth from "string-width";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi, beforeAll, afterAll } from "vitest";
 import render from "../ink/render.js";
 import { PermissionPicker } from "../components/permission-picker.js";
 import type { PermissionMode } from "../config/config.js";
+import { setKeyLabelStyle } from "../utils/key-labels.js";
+
+// Pin how keys are written so these assertions read the same on every platform.
+beforeAll(() => setKeyLabelStyle({ platform: "mac", glyphs: true }));
+afterAll(() => setKeyLabelStyle());
 
 async function mount(current: PermissionMode = "ask", floor?: PermissionMode, columns = 100) {
   const chunks: string[] = [];
@@ -39,7 +44,7 @@ describe("PermissionPicker", () => {
     try {
       expect(ui.frame()).toContain("Session permissions");
       expect(ui.frame()).toContain("❯ deny-writes (current)");
-      expect(ui.frame()).toContain("Enter Apply");
+      expect(ui.frame()).toContain("⏎ Apply");
       expect(ui.frame()).toContain("Esc Cancel");
       expect(ui.frame()).toContain("saved for resume");
       await ui.key("\r");
@@ -87,7 +92,7 @@ describe("PermissionPicker", () => {
       await ui.key(ui.mouse("auto-accept", 65)); // wheel down over the list
       expect(ui.frame()).toContain("❯ deny-writes");
       expect(ui.onDone).not.toHaveBeenCalled();
-      await ui.click("Enter Apply");
+      await ui.click("⏎ Apply");
       expect(ui.onDone).toHaveBeenCalledExactlyOnceWith("deny-writes");
     } finally { ui.stop(); }
   });
@@ -108,7 +113,7 @@ describe("PermissionPicker", () => {
     try {
       await ui.click("auto-accept [blocked by organization]");
       expect(ui.frame()).toContain("❯ auto-accept [blocked by organization]");
-      await ui.click("Enter Apply");
+      await ui.click("⏎ Apply");
       expect(ui.frame()).toContain("Blocked by organization policy");
       expect(ui.onDone).not.toHaveBeenCalled();
       await ui.click("Esc Cancel");
@@ -131,7 +136,7 @@ describe("PermissionPicker", () => {
       expect(ui.frame()).toContain("ask (current)");
       expect(ui.frame()).toContain("auto-accept");
       expect(ui.frame()).toContain("deny-writes");
-      expect(ui.frame()).toContain("Enter Apply");
+      expect(ui.frame()).toContain("⏎ Apply");
     } finally { ui.stop(); }
   });
 });

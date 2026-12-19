@@ -149,9 +149,17 @@ function coerceValue(key: string, spec: KeySpec, raw: string): unknown {
 
 /**
  * Dotted-path values sit inside objects the template does not describe: only
- * obvious scalars are coerced; values starting with { or [ parse as JSON.
+ * obvious scalars are coerced; values starting with { or [ parse as JSON, and
+ * a JSON string literal ("false") forces a string.
  */
 function coerceNestedValue(keyPath: string, raw: string): unknown {
+  if (raw.startsWith('"')) {
+    try {
+      return JSON.parse(raw) as string;
+    } catch {
+      fail(`-c ${keyPath} has a malformed quoted value ${JSON.stringify(raw)}; a value starting with " must be one JSON string, e.g. -c '${keyPath}=${JSON.stringify(raw)}'.`);
+    }
+  }
   if (raw === "true") return true;
   if (raw === "false") return false;
   if (NUMBER_RE.test(raw)) return Number(raw);

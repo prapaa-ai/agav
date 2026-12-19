@@ -5,6 +5,7 @@ import {
   MID_TURN_SAFE_COMMANDS,
   isCommandAllowedMidTurn,
 } from "../commands/registry.js";
+import { getLoopStatus, stopActiveLoop } from "../commands/loop.js";
 import type { CommandContext, SlashCommand } from "../commands/types.js";
 
 const createContext = (): CommandContext => ({
@@ -161,6 +162,17 @@ describe("commands/registry mid-turn safety", () => {
 
     for (const name of MID_TURN_SAFE_COMMANDS) {
       expect(registered.has(name)).toBe(true);
+    }
+  });
+
+  it("passes a multiline /loop prompt through dispatch with its whitespace intact", async () => {
+    const registry = new CommandRegistry();
+    try {
+      await registry.execute("/loop 5m a\n  b", createContext());
+
+      expect(getLoopStatus()).toMatchObject({ prompt: "a\n  b", interval: "5m" });
+    } finally {
+      stopActiveLoop();
     }
   });
 });

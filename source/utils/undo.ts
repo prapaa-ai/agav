@@ -60,6 +60,28 @@ export async function performUndoAt(index: number): Promise<{ path: string; tool
   return result;
 }
 
+/**
+ * Read-only view of the entry at `index` (0 = oldest): the content `/undo`
+ * would restore (null means the file would be deleted) and the file's
+ * current content (null when it does not exist). Never mutates files.
+ */
+export async function previewUndoAt(
+  index: number,
+): Promise<{ path: string; tool: string; restore: string | null; current: string | null } | null> {
+  if (!Number.isInteger(index) || index < 0 || index >= undoStack.length) return null;
+  const entry = undoStack[index];
+  if (!entry) return null;
+  let current: string | null = null;
+  try {
+    current = await readFile(entry.path, "utf-8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+      throw err;
+    }
+  }
+  return { path: entry.path, tool: entry.tool, restore: entry.content, current };
+}
+
 export function getUndoStack(): Array<{ path: string; tool: string; timestamp: number }> {
   return undoStack.map(({ path, tool, timestamp }) => ({ path, tool, timestamp }));
 }

@@ -1,6 +1,7 @@
 import React, { useRef, useState } from "react";
 import { Box, Text, useInput } from "../ink/index.js";
 import { HoverText, pointerSelect, usePointerMotion } from "./hover-text.js";
+import { HINT_SEPARATOR, keyHint } from "../utils/key-labels.js";
 import { EFFORT_LEVELS, type EffortLevel } from "../config/config.js";
 import { getTheme } from "../config/theme.js";
 import { EFFORT_HELP } from "../commands/effort.js";
@@ -59,10 +60,10 @@ export function EffortPicker({ current, onDone }: Props) {
         })}
       </Box>
       <Box marginTop={1} flexWrap="wrap">
-        <Text dimColor>↑/↓ Navigate · </Text>
-        <HoverText onClick={() => apply()}>Enter Apply</HoverText>
-        <Text dimColor> · </Text>
-        <HoverText onClick={cancel}>Esc Cancel</HoverText>
+        <Text dimColor>{keyHint(["up", "down"], "Navigate") + HINT_SEPARATOR}</Text>
+        <HoverText onClick={() => apply()}>{keyHint("enter", "Apply")}</HoverText>
+        <Text dimColor>{HINT_SEPARATOR}</Text>
+        <HoverText onClick={cancel}>{keyHint("escape", "Cancel")}</HoverText>
       </Box>
     </Box>
   );

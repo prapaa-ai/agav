@@ -11,6 +11,7 @@ import Ink from "../ink/ink.js";
 import ToolConfirm from "../components/tool-confirm.js";
 import { DEFAULT_KEYBINDINGS } from "../config/keybindings.js";
 import stringWidth from "string-width";
+import { resolveShellCwd } from "../utils/shell-cwd.js";
 
 const writeClipboardMock = vi.mocked(writeClipboard);
 const prefixWidth = stringWidth("Feedback for agent: ");
@@ -116,6 +117,21 @@ describe("ToolConfirm shell commands", () => {
       expect(ui.getFrame()).toBe(compact);
       expect(ui.onConfirm).not.toHaveBeenCalled();
     } finally { ui.instance.unmount(); }
+  });
+
+  it("labels where a run_command starts, flagging a directory outside the workspace", async () => {
+    const outside = await mount({ toolName: "run_command", input: { command: "npm test", cwd: ".." } });
+    try {
+      expect(outside.getFrame()).toContain(`in ${resolveShellCwd("..").dir} (outside workspace)`);
+      expect(outside.onConfirm).not.toHaveBeenCalled();
+    } finally { outside.instance.unmount(); }
+
+    const inside = await mount({ toolName: "run_command", input: { command: "npm test", cwd: "source" } });
+    try {
+      const frame = inside.getFrame();
+      expect(frame).toContain(`in ${resolveShellCwd("source").dir}`);
+      expect(frame).not.toContain("outside workspace");
+    } finally { inside.instance.unmount(); }
   });
 
   it.each(["run_command", "skill_shell_block"])("only hints when the %s compact preview is truncated", async (toolName) => {
@@ -274,6 +290,78 @@ describe("ToolConfirm shell commands", () => {
       await clickRow(ui, "command:");
       expect(ui.getFrame()).toContain("printf '\\x1b[2J\\x0d\\x09end'");
     } finally { ui.instance.unmount(); }
+  });
+});
+
+describe("ToolConfirm diff preview", () => {
+  const renderAfterInput = async (instance: Ink, sendInput: () => void) => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    try {
+      await act(sendInput);
+      await instance.waitUntilRenderFlush();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  };
+  const editInput = { path: "src/long.ts", old_string: "a", new_string: "b" };
+  const diffOf = (count: number) => Array.from({ length: count }, (_, i) => ({ type: "add" as const, lineNo: i + 1, text: `LINE_${i + 1}_` }));
+
+  it("shows a diff that fits in full, without a scroll hint", async () => {
+    const { instance, getFrame } = await mount({ toolName: "edit_file", input: editInput, diffLines: diffOf(8) });
+    try {
+      for (let i = 1; i <= 8; i++) expect(getFrame()).toContain(`  ${i} + LINE_${i}_`);
+      expect(getFrame()).not.toContain("Scroll diff");
+      expect(getFrame()).not.toContain("more lines");
+    } finally { instance.unmount(); }
+  });
+
+  it("scrolls a long diff with the arrow keys and keeps Y working", async () => {
+    const { instance, stdin, onConfirm, getFrame } = await mount({ toolName: "edit_file", input: editInput, diffLines: diffOf(180) }, { columns: 80, rows: 24 });
+    try {
+      const frame = getFrame();
+      expect(frame).toContain("  1 + LINE_1_");
+      expect(frame).not.toContain("LINE_180_");
+      expect(frame).not.toContain("more lines");
+      const shown = Number(/↑↓: Scroll diff \((\d+) of 180 lines\)/.exec(frame)?.[1]);
+      expect(shown).toBeGreaterThanOrEqual(3);
+      expect(frame).toContain(`LINE_${shown}_`);
+      expect(frame).not.toContain(`LINE_${shown + 1}_`);
+      expect(frame).toContain("[Y]es");
+      expect(frame.split("\n").length).toBeLessThanOrEqual(24);
+
+      await renderAfterInput(instance, () => { stdin.emit("data", "\x1b[B"); });
+      expect(getFrame()).not.toContain("LINE_1_");
+      expect(getFrame()).toContain(`LINE_${shown + 1}_`);
+      expect(getFrame()).toContain(`Scroll diff (${shown + 1} of 180 lines)`);
+
+      await renderAfterInput(instance, () => { for (let i = 0; i < 200; i++) stdin.emit("data", "\x1b[B"); });
+      expect(getFrame()).toContain("180 + LINE_180_");
+      expect(getFrame()).toContain("Scroll diff (180 of 180 lines)");
+
+      await renderAfterInput(instance, () => { stdin.emit("data", "\x1b[A"); });
+      expect(getFrame()).not.toContain("LINE_180_");
+      expect(onConfirm).not.toHaveBeenCalled();
+
+      await renderAfterInput(instance, () => { stdin.emit("data", "y"); });
+      expect(onConfirm).toHaveBeenCalledExactlyOnceWith("yes");
+    } finally { instance.unmount(); }
+  });
+
+  it("scrolls with the mouse wheel and keeps the region and shortcuts usable in a small terminal", async () => {
+    const { instance, stdin, onConfirm, getFrame } = await mount({ toolName: "edit_file", input: editInput, diffLines: diffOf(60) }, { columns: 40, rows: 10 });
+    try {
+      expect(getFrame()).toContain("Scroll diff (3 of 60 lines)");
+      expect(getFrame()).toContain("[Y]es");
+      const row = getFrame().split("\n").findIndex((line) => line.includes("LINE_1_"));
+      expect(row).toBeGreaterThanOrEqual(0);
+      await renderAfterInput(instance, () => { stdin.emit("data", `\x1b[<65;5;${row + 1}M`); });
+      expect(getFrame()).toContain("Scroll diff (6 of 60 lines)");
+      expect(getFrame()).toContain("LINE_6_");
+      expect(getFrame()).not.toContain("LINE_3_");
+
+      await renderAfterInput(instance, () => { stdin.emit("data", "a"); });
+      expect(onConfirm).toHaveBeenCalledExactlyOnceWith("always");
+    } finally { instance.unmount(); }
   });
 });
 
@@ -1333,7 +1421,8 @@ describe("ToolConfirm clickable controls", () => {
     });
 
     it("answers the control under the pointer after a resize", async () => {
-      const input = { path: "test.txt", content: "data" };
+      // The path's summary line wraps at the narrow width, so the controls move down.
+      const input = { path: "source/some/longer/path/test.txt", content: "data" };
       const { instance, stdin, stdout, onConfirm } = await mount({ input }, { columns: 80, rows: 60 });
       try {
         const before = cellOf(instance, "[N]o");
@@ -1379,6 +1468,44 @@ describe("ToolConfirm reused across prompts", () => {
     } finally {
       errors.mockRestore();
       instance.unmount();
+    }
+  });
+});
+
+describe("ToolConfirm queue position", () => {
+  const headerLine = (frame: string) => frame.split("\n").find((line) => line.includes("Allow ")) ?? "";
+
+  it("shows the prompt's place in the header when more are waiting", async () => {
+    const { instance, getFrame } = await mount({ queuePosition: { position: 2, total: 4 } });
+    try {
+      expect(headerLine(getFrame())).toMatch(/Allow .*\? \(2 of 4\)/);
+    } finally {
+      instance.unmount();
+    }
+  });
+
+  it("shows no position for a single prompt and keeps the prompt's height", async () => {
+    const single = await mount({ queuePosition: { position: 1, total: 1 } });
+    const queued = await mount({ queuePosition: { position: 1, total: 3 } });
+    try {
+      expect(headerLine(single.getFrame())).not.toContain(" of ");
+      expect(queued.getFrame().split("\n")).toHaveLength(single.getFrame().split("\n").length);
+    } finally {
+      single.instance.unmount();
+      queued.instance.unmount();
+    }
+  });
+
+  it("keeps a long header to one row in a narrow terminal", async () => {
+    const toolName = "a_long_server_name_for_this_test__run_a_tool";
+    const single = await mount({ toolName, input: {} }, { columns: 40 });
+    const queued = await mount({ toolName, input: {}, queuePosition: { position: 12, total: 14 } }, { columns: 40 });
+    try {
+      expect(queued.getFrame().split("\n")).toHaveLength(single.getFrame().split("\n").length);
+      expect(headerLine(queued.getFrame())).toContain("Allow Run a tool? (12 of 14) (MCP: ");
+    } finally {
+      single.instance.unmount();
+      queued.instance.unmount();
     }
   });
 });

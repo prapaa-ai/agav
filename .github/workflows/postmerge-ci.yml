@@ -70,7 +70,7 @@ jobs:
         run: node scripts/check-voice-advisories.mjs
       - run: bun install react-devtools-core
       - name: Build binary
-        run: bun build source/cli.tsx --compile --outfile /tmp/agav-test
+        run: bun build source/cli.tsx --compile --compile-exec-argv=--use-system-ca --outfile /tmp/agav-test
       - name: Smoke test binary
         run: |
           /tmp/agav-test --version

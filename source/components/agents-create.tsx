@@ -14,6 +14,7 @@ import { assertPathContained } from "../agents/installer.js";
 import { loadTemplates, saveTemplate, removeTemplate, type AgentTemplate } from "../agents/templates.js";
 import { deleteAgentWithTemplate } from "../agents/agent-lifecycle.js";
 import { createBuiltinToolRegistry, KNOWN_TOOL_NAMES } from "../tools/registry-factory.js";
+import { formatKeys, joinHints, keyHint } from "../utils/key-labels.js";
 
 const SAFE_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 
@@ -503,7 +504,7 @@ Return ONLY the system prompt text, no explanation or markdown fencing.`;
         <Text bold>My Agents</Text>
         <Box flexDirection="column" marginY={1}>
           {listEntries.length === 1 && (
-            <Text dimColor>No agents created yet. Press ENTER to create one.</Text>
+            <Text dimColor>No agents created yet. Press {formatKeys("enter")} to create one.</Text>
           )}
           {listEntries.map((entry, i) => {
             const isCursor = i === listIndex;
@@ -546,7 +547,7 @@ Return ONLY the system prompt text, no explanation or markdown fencing.`;
           <Text color="yellow">Remove this {listEntries[listIndex]?.type === "template" ? "template" : "agent"}? (y/n)</Text>
         )}
         {removeStatus && <Text color={removeStatus.startsWith("Error") ? "red" : "green"}>{removeStatus}</Text>}
-        <Text dimColor>↑↓: Navigate | ENTER: Edit/Create | d: Remove | ESC: Exit</Text>
+        <Text dimColor>{joinHints([keyHint(["up", "down"], "Navigate"), keyHint("enter", "Edit/Create"), keyHint("d", "Remove"), keyHint("escape", "Exit")])}</Text>
       </Box>
     );
   }
@@ -662,8 +663,11 @@ function NameDescriptionStep({
         </Box>
       </Box>
       <Text dimColor>
-        ↑↓/TAB: Switch field | ENTER: Next{" "}
-        {activeField === "name" ? "(moves to description)" : "(advances)"} | ESC: Back to list
+        {joinHints([
+          keyHint(["up", "down", "tab"], "Switch field"),
+          keyHint("enter", `Next ${activeField === "name" ? "(moves to description)" : "(advances)"}`),
+          keyHint("escape", "Back to list"),
+        ])}
       </Text>
     </Box>
   );
@@ -680,7 +684,7 @@ function SystemPromptStep({
       <Box flexDirection="column">
         <Text color="red">LLM provider required for system prompt generation.</Text>
         <Text dimColor>Configure a provider in ~/.agav/config.json</Text>
-        <Text dimColor>ESC/b: Back</Text>
+        <Text dimColor>{keyHint(["b", "escape"], "Back")}</Text>
       </Box>
     );
   }
@@ -709,9 +713,9 @@ function SystemPromptStep({
       </Box>
       {error && <Text color="red">Error: {error}</Text>}
       {generated && !generating && (
-        <Text dimColor>ENTER: Accept & continue | r: Regenerate | ESC/b: Back</Text>
+        <Text dimColor>{joinHints([keyHint("enter", "Accept & continue"), keyHint("r", "Regenerate"), keyHint(["b", "escape"], "Back")])}</Text>
       )}
-      {generating && <Text dimColor>ESC: Cancel & go back</Text>}
+      {generating && <Text dimColor>{keyHint("escape", "Cancel & go back")}</Text>}
     </Box>
   );
 }
@@ -753,7 +757,7 @@ function NativeToolsStep({
           <Text dimColor>{scrollStart + 1}-{Math.min(scrollStart + maxVisible, tools.length)} of {tools.length}</Text>
         )}
       </Box>
-      <Text dimColor>SPACE: Toggle | ENTER: Next | ESC/b: Back</Text>
+      <Text dimColor>{joinHints([keyHint("space", "Toggle"), keyHint("enter", "Next"), keyHint(["b", "escape"], "Back")])}</Text>
     </Box>
   );
 }
@@ -797,8 +801,7 @@ function MCPServerStep({
         </Box>
       )}
       <Text dimColor>
-        {entries.length > 0 ? "SPACE: Toggle | " : ""}
-        ENTER: {selectedKeys.size > 0 ? "Next" : "Skip"} | ESC/b: Back
+        {joinHints([entries.length > 0 && keyHint("space", "Toggle"), keyHint("enter", selectedKeys.size > 0 ? "Next" : "Skip"), keyHint(["b", "escape"], "Back")])}
       </Text>
     </Box>
   );
@@ -872,7 +875,7 @@ function ReviewSaveStep({
         <Text color="green">{saveStatus}</Text>
       )}
       {!saving && !saveError && !saveStatus.includes("successfully") && (
-        <Text dimColor>ENTER: {isEdit ? "Update" : "Create"} agent | ESC/b: Back</Text>
+        <Text dimColor>{joinHints([keyHint("enter", `${isEdit ? "Update" : "Create"} agent`), keyHint(["b", "escape"], "Back")])}</Text>
       )}
     </Box>
   );

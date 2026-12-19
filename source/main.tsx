@@ -1,51 +1,13 @@
-import { render } from "./ink/index.js";
-import App from "./app.js";
-import { EFFORT_LEVELS, expandHome, isEffortLevel, loadConfig, validateProviderIdleTimeout, setSessionConfigOverrides, type AgavConfig} from "./config/config.js";
-import {
-  applyConfigOverrides,
-  describeConfigOverrides,
-  parseConfigOverride,
-  type ConfigOverride,
-} from "./config/cli-overrides.js";
+import { EFFORT_LEVELS, expandHome, isEffortLevel, loadConfig, validateProviderIdleTimeout, setSessionConfigOverrides, type AgavConfig } from "./config/config.js";
+import { applyConfigOverrides, describeConfigOverrides, parseConfigOverride, type ConfigOverride } from "./config/cli-overrides.js";
 import { findClosest } from "./utils/suggestions.js";
 import { parseMaxTurns, parseOllamaPort } from "./utils/cli-args.js";
-import { createProvider } from "./providers/registry.js";
 import type { LLMProvider } from "./providers/types.js";
-import { fetchAvailableModels, findMatchingModels, type FetchedModel } from "./commands/model.js";
-import { buildSystemPrompt } from "./utils/system-prompt.js";
-import { expandFileMentions } from "./utils/file-mentions.js";
-import { loadSessionState, markCleanExit, markCleanExitSync } from "./config/session-state.js";
-import { loadTheme } from "./config/theme.js";
-import { ConversationState } from "./agent/conversation.js";
-import { runAgentLoop } from "./agent/loop.js";
-import { writeAgavTrajectory, type AgavRunUsage } from "./utils/trajectory.js";
-import { buildOpenAISftRecord, describeMissingReasoning, formatOpenAISftJsonl, writeSftJsonlFile } from "./utils/sft-export.js";
-import { NO_EDITS_PROMPT, schemaRetryPrompt } from "./agent/internal-prompts.js";
-import { createToolRegistry } from "./tools/registry-factory.js";
-import { getToolLabel } from "./utils/tool-labels.js";
-import { tempOutputManager } from "./utils/temp-output.js";
-import { loadKeybindings, setKeyHintCapabilities } from "./config/keybindings.js";
-import { dim, icons } from "./utils/color.js";
-import { stopAllA2AAgents } from "./agents/a2a-client.js";
-import {
-  createOutputValidator,
-  formatValidationErrors,
-  loadOutputSchema,
-  validateOutput,
-  type OutputSchema,
-} from "./utils/output-schema.js";
-import {
-  defaultModelForProvider,
-  isProviderName,
-  noProviderCredentialsError,
-  providerConfigurationError,
-  resolveInitialSessionName,
-  resolveResumePermissionMode,
-  resolveStartupSelection,
-  selectConfiguredProvider,
-  type ProviderName,
-} from "./config/startup.js";
-import { applyGatewayToken, applyOrgConfig, clampPermissionMode, loadOrgPolicy } from "./config/org-config.js";
+import type { FetchedModel } from "./commands/model.js";
+import type { AgavRunUsage } from "./utils/trajectory.js";
+import type { OutputSchema } from "./utils/output-schema.js";
+import type { ProviderName } from "./config/startup.js";
+import type { SessionExitSummary } from "./utils/turn-summary.js";
 
 const KNOWN_FLAGS = [
   "--help", "-h", "--version", "-v", "--provider", "-p", "--model", "-m",
@@ -86,7 +48,8 @@ function parseProviderIdleTimeout(raw: string): number | null {
 }
 
 /** Choose between providers which expose the same model during interactive startup. */
-function pickProviderForModel(model: string, matches: FetchedModel[]): Promise<FetchedModel | null> {
+async function pickProviderForModel(model: string, matches: FetchedModel[]): Promise<FetchedModel | null> {
+  const { joinHints, keyHint } = await import("./utils/key-labels.js");
   const stdin = process.stdin;
   const wasRaw = stdin.isRaw;
   stdin.setRawMode(true);
@@ -99,7 +62,7 @@ function pickProviderForModel(model: string, matches: FetchedModel[]): Promise<F
     if (rendered) process.stdout.write(`\x1b[${lineCount}A`);
     rendered = true;
     process.stdout.write(`\x1b[2K  Select provider for ${model}\n`);
-    process.stdout.write("\x1b[2K  ↑↓ navigate · Enter select · Esc cancel\n");
+    process.stdout.write(`\x1b[2K  ${joinHints([keyHint(["up", "down"], "navigate"), keyHint("enter", "select"), keyHint("escape", "cancel")])}\n`);
     process.stdout.write("\x1b[2K\n");
     for (let i = 0; i < matches.length; i++) {
       process.stdout.write(`\x1b[2K${i === selected ? "  ❯" : "   "} ${matches[i]!.provider}\n`);
@@ -177,8 +140,8 @@ export function parseArgs(argv: string[]) {
       continue;
     }
     
-    if (flags.workflows) {
-      // Workflow operands/options belong to its own strict parser. Global flags go before workflows.
+    if (flags.workflows || flags.cloud) {
+      // Workflow / cloud operands and options belong to their own strict parsers.
       flags._.push(arg);
     } else if ((arg === "--help" || arg === "-h") && flags.job) {
       // `agav job [tick|daemon] --help` is handled by job-cli's own usage output.
@@ -386,8 +349,11 @@ export function parseArgs(argv: string[]) {
     } else if (arg === "job" && !subcommandSeen) {
       flags.job = true;
       subcommandSeen = true;
+    } else if (arg === "cloud" && !subcommandSeen) {
+      flags.cloud = true;
+      subcommandSeen = true;
     } else if (arg.startsWith("-")) {
-      if (subcommandSeen && (flags.agents || flags.skills || flags.mcp || flags.sessions || flags.job || flags.login || flags.logout)) {
+      if (subcommandSeen && (flags.agents || flags.skills || flags.mcp || flags.sessions || flags.job || flags.cloud || flags.login || flags.logout)) {
         flags._.push(arg);
       } else {
         const suggestion = findClosestFlag(arg);
@@ -440,7 +406,7 @@ export function parseArgs(argv: string[]) {
   // no other subcommand is active, so an argument to another command (for example
   // `agav mcp logout <name>`) is never mistaken for the enterprise subcommand.
   const anotherSubcommand = flags.update || flags.agents || flags.skills ||
-    flags.sessions || flags.mcp || flags.run || flags.job || flags.workflows || flags.print;
+    flags.sessions || flags.mcp || flags.run || flags.job || flags.cloud || flags.workflows || flags.print;
   if (!anotherSubcommand && !flags.login && !flags.logout && (pos[0] === "login" || pos[0] === "logout")) {
     flags[pos[0]] = true;
     pos.shift();
@@ -448,7 +414,7 @@ export function parseArgs(argv: string[]) {
 
   // These dispatch (and exit) before any session overlay exists, so a -c override
   // would be silently dropped. Reject instead.
-  const earlyExit = flags.login ? "login" : flags.logout ? "logout" : flags.job ? "job" : flags.mcp ? "mcp" : flags.workflows ? "workflows" : "";
+  const earlyExit = flags.login ? "login" : flags.logout ? "logout" : flags.job ? "job" : flags.cloud ? "cloud" : flags.mcp ? "mcp" : flags.workflows ? "workflows" : "";
   if (earlyExit && flags.configOverrides?.length) {
     const keys = (flags.configOverrides as ConfigOverride[]).map((o) => o.path.join(".")).join(", ");
     const hint = flags.login ? " Use --control-plane <url> to choose the control plane." : "";
@@ -456,7 +422,7 @@ export function parseArgs(argv: string[]) {
     process.exit(1);
   }
 
-  if (!flags.update && !flags.agents && !flags.skills && !flags.sessions && !flags.mcp && !flags.run && !flags.job && !flags.workflows && !flags.print && !flags.login && !flags.logout && pos.length > 0) {
+  if (!flags.update && !flags.agents && !flags.skills && !flags.sessions && !flags.mcp && !flags.run && !flags.job && !flags.cloud && !flags.workflows && !flags.print && !flags.login && !flags.logout && pos.length > 0) {
      process.stderr.write(`error: unexpected arguments: ${pos.join(" ")}\n`);
      process.exit(1);
   }
@@ -486,6 +452,7 @@ export async function runPipeMode(
   const { stream = false, outputSchema } = options;
   const stdinContent = options.stdinContent ?? await readStdin();
 
+  const { expandFileMentions } = await import("./utils/file-mentions.js");
   let expansion;
   try {
     expansion = await expandFileMentions(prompt, { cwd: process.cwd() });
@@ -505,6 +472,30 @@ export async function runPipeMode(
     process.stderr.write("Error: No prompt provided. Usage: agav run \"your prompt\" or agav -P \"your prompt\"\n");
     return 1;
   }
+
+  const [
+    { createToolRegistry },
+    { ConversationState },
+    { clampPermissionMode },
+    { runAgentLoop },
+    { icons },
+    { getToolLabel },
+    { NO_EDITS_PROMPT, schemaRetryPrompt },
+    { createOutputValidator, formatValidationErrors, validateOutput },
+    { writeAgavTrajectory },
+    { buildOpenAISftRecord, describeMissingReasoning, formatOpenAISftJsonl, writeSftJsonlFile },
+  ] = await Promise.all([
+    import("./tools/registry-factory.js"),
+    import("./agent/conversation.js"),
+    import("./config/org-config.js"),
+    import("./agent/loop.js"),
+    import("./utils/color.js"),
+    import("./utils/tool-labels.js"),
+    import("./agent/internal-prompts.js"),
+    import("./utils/output-schema.js"),
+    import("./utils/trajectory.js"),
+    import("./utils/sft-export.js"),
+  ]);
 
   const toolRegistry = createToolRegistry(config);
   // Headless execution has no session plan creation or plan context injection.
@@ -728,7 +719,6 @@ export function hasStartupFinished(): boolean {
 }
 
 export async function main() {
-  tempOutputManager.pruneStale();
   const flags = parseArgs(process.argv.slice(2));
   const startupCwd = process.cwd();
 
@@ -772,7 +762,7 @@ export async function main() {
     $ agav skills [command]        Manage skills
     $ agav sessions show <id-or-prefix> [--json]  Show saved session metadata
     $ agav sessions export <id|--all> [-o path] [--sanitize] [--format jsonl|openai]  Export training JSONL
-    $ agav sessions delete <id>    Delete a saved session (alias: rm)
+    $ agav sessions delete <id> [--dry-run]  Delete a saved session (alias: rm)
     $ agav mcp list [--json]       List configured MCP servers without connecting
     $ agav mcp auth <name>         Sign in to an OAuth-protected MCP server
     $ agav mcp logout <name>       Remove cached MCP OAuth credentials
@@ -912,6 +902,7 @@ export async function main() {
       process.exitCode = await runWorkflowsCli(flags._ as string[]);
       return;
     }
+    const { clampPermissionMode } = await import("./config/org-config.js");
     const config = await loadConfig();
     // Clamp to the org floor: `-y` must not loosen a managed permission policy.
     if (flags.autoAccept) config.permissionMode = clampPermissionMode("auto-accept", config.orgPermissionFloor);
@@ -967,6 +958,13 @@ export async function main() {
     return;
   }
 
+  // Remote Agav Cloud platform sessions: agav cloud <command>
+  if (flags.cloud) {
+    const { runCloudCli } = await import("./cli/cloud-cli.js");
+    process.exit(await runCloudCli([...(flags._ as string[])]));
+    return;
+  }
+
   // Agent management: agav agents <command>
   if (flags.agents) {
     const { runAgentsCommand } = await import("./cli/agents-cli.js");
@@ -1003,6 +1001,41 @@ export async function main() {
     return;
   }
 
+
+  const [
+    { tempOutputManager },
+    { createProvider },
+    { markCleanExit, markCleanExitSync },
+    { loadTheme },
+    { loadKeybindings, setKeyHintCapabilities },
+    { dim },
+    { stopAllA2AAgents },
+    { createOutputValidator, loadOutputSchema },
+    {
+      defaultModelForProvider,
+      isProviderName,
+      noProviderCredentialsError,
+      providerConfigurationError,
+      resolveInitialSessionName,
+      resolveResumePermissionMode,
+      resolveStartupSelection,
+      selectConfiguredProvider,
+    },
+    { applyGatewayToken, applyOrgConfig, clampPermissionMode, loadOrgPolicy },
+  ] = await Promise.all([
+    import("./utils/temp-output.js"),
+    import("./providers/registry.js"),
+    import("./config/session-state.js"),
+    import("./config/theme.js"),
+    import("./config/keybindings.js"),
+    import("./utils/color.js"),
+    import("./agents/a2a-client.js"),
+    import("./utils/output-schema.js"),
+    import("./config/startup.js"),
+    import("./config/org-config.js"),
+  ]);
+
+  tempOutputManager.pruneStale();
 
   // Auto-update check (silent on failure, skipped in CI/pipe mode)
   try {
@@ -1113,6 +1146,7 @@ export async function main() {
   }
 
   if (!config.systemPrompt) {
+    const { buildSystemPrompt } = await import("./utils/system-prompt.js");
     config.systemPrompt = await buildSystemPrompt();
   }
 
@@ -1257,6 +1291,7 @@ export async function main() {
   // provider that actually offers it.
   const cliModel = typeof flags.model === "string" && flags.model ? flags.model : undefined;
   if (!cliProvider && !resumeSelection && cliModel) {
+    const { fetchAvailableModels, findMatchingModels } = await import("./commands/model.js");
     const { models } = await fetchAvailableModels(config);
     const matches = findMatchingModels(models, cliModel);
     if (matches.length === 1) {
@@ -1426,29 +1461,40 @@ export async function main() {
   /** Print the most recent resumable session and any background job notices. */
   async function showResumeHint() {
     try {
-      const { listSessions } = await import("./config/history.js");
-      const sessions = await listSessions();
+      const { findLatestSession } = await import("./config/history.js");
+      const latestSession = await findLatestSession();
       const jobLines = await Promise.race([
         backgroundJobExitLines(),
         new Promise<string[]>((resolve) => setTimeout(() => resolve([]), 2000).unref()),
       ]);
       const lines: string[] = [];
+      const exitSummary = config.exitSummary ? exitSummaryRef.current?.() : null;
+      if (exitSummary) {
+        const { formatSessionSummary } = await import("./utils/turn-summary.js");
+        const summaryLine = formatSessionSummary(exitSummary);
+        if (summaryLine) lines.push(summaryLine);
+      }
       if (detachedSessionRef.current) {
         lines.push(`Session ${detachedSessionRef.current} continues in the background.`);
         lines.push(`To resume: agav --resume ${detachedSessionRef.current}`);
-      } else if (sessions.length > 0) lines.push(`To resume: agav --resume ${sessions[0]!.id}`);
+      } else if (latestSession) lines.push(`To resume: agav --resume ${latestSession.id}`);
       lines.push(...jobLines);
       if (lines.length > 0) process.stderr.write(`\n${lines.map((line) => dim(line)).join("\n")}\n\n`);
     } catch { }
   }
 
+  const { createTerminalTitle } = await import("./utils/terminal-title.js");
+  const terminalTitle = createTerminalTitle(process.stdout, config.terminalTitle);
+
   // Mark clean exits so crash recovery only offers truly interrupted sessions.
   process.on("exit", () => {
+    terminalTitle?.restore();
     markCleanExitSync();
     stopAllA2AAgents();
   });
   const shutdownRef: { current: (() => Promise<void>) | null } = { current: null };
   const detachedSessionRef: { current: string | null } = { current: null };
+  const exitSummaryRef: { current: (() => SessionExitSummary) | null } = { current: null };
   let unmount: (() => void) | undefined;
   let signalShutdown: Promise<void> | undefined;
   const handleSignal = () => {
@@ -1461,11 +1507,11 @@ export async function main() {
   process.on("SIGINT", handleSignal);
   process.on("SIGTERM", handleSignal);
 
-  const { getGitContext } = await import("./utils/git.js");
+  const { getCurrentBranchLabel } = await import("./utils/git.js");
   const { detectKittyKeyboard } = await import("./utils/terminal-keyboard.js");
   // The keyboard probe waits on the terminal, so overlap it with the git lookup
   // rather than adding its timeout to startup. Both settle rather than reject.
-  const [gitContext, enhancedKeyboard] = await Promise.all([getGitContext(), detectKittyKeyboard()]);
+  const [repoBranch, enhancedKeyboard] = await Promise.all([getCurrentBranchLabel(), detectKittyKeyboard()]);
   // Shortcut hints offer Cmd on macOS only when the terminal can report it.
   setKeyHintCapabilities({ enhancedKeyboard });
 
@@ -1486,7 +1532,12 @@ export async function main() {
     // Never block startup on changelog/launch-state failures.
   }
 
-  const instance = render(<App config={config} keybindings={keybindings} resumeMessages={resumeMessages} resumeExportContext={resumeSelection} resumeSessionId={resumeSessionId} resumeTokenUsage={resumeTokenUsage} resumeUsageAttribution={resumeUsageAttribution} resumeCompacted={resumeCompacted} resumeSessionName={initialSessionName} resumePermissionMode={resumePermissionMode} resumeDraft={resumeDraft} resumeRuntime={resumeRuntime} repoBranch={gitContext?.branch} enhancedKeyboard={enhancedKeyboard} showChangelogOnLaunch={showChangelogOnLaunch} startupWarning={startupWarning} shutdownRef={shutdownRef} detachedSessionRef={detachedSessionRef} />, {
+  const [{ render }, { default: App }] = await Promise.all([
+    import("./ink/index.js"),
+    import("./app.js"),
+  ]);
+
+  const instance = render(<App config={config} keybindings={keybindings} resumeMessages={resumeMessages} resumeExportContext={resumeSelection} resumeSessionId={resumeSessionId} resumeTokenUsage={resumeTokenUsage} resumeUsageAttribution={resumeUsageAttribution} resumeCompacted={resumeCompacted} resumeSessionName={initialSessionName} resumePermissionMode={resumePermissionMode} resumeDraft={resumeDraft} resumeRuntime={resumeRuntime} repoBranch={repoBranch ?? undefined} enhancedKeyboard={enhancedKeyboard} showChangelogOnLaunch={showChangelogOnLaunch} startupWarning={startupWarning} shutdownRef={shutdownRef} detachedSessionRef={detachedSessionRef} exitSummaryRef={exitSummaryRef} terminalTitle={terminalTitle} />, {
     // App owns Ctrl+C so foreground workflows can abort and checkpoint before exit.
     exitOnCtrlC: false,
     // Alt-screen keeps the UI self-contained (no scrollback pollution, no
@@ -1500,6 +1551,7 @@ export async function main() {
   // A signal received during startup must still close the newly mounted UI.
   if (signalShutdown) await signalShutdown.then(() => instance.unmount());
   await instance.waitUntilExit();
+  terminalTitle?.restore();
   await shutdownRef.current?.();
   await markCleanExit();
   stopAllA2AAgents();
