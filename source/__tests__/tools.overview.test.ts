@@ -342,18 +342,26 @@ describe("overview performance and safety guards", () => {
       ...Array.from({ length: 400 }, (_, i) => `const line_${i} = "ordinary code line ${i} with normal length";`),
       `const inlineSvg = "${"s".repeat(1500)}";`,
     ].join("\n");
+    // Hand-written >20 KB file with three 1.1k inline data URLs (still normal code)
+    const handWrittenWithAssets = [
+      "export function assetsFn() {}",
+      ...Array.from({ length: 500 }, (_, i) => `const v${i} = "ordinary hand-written line ${i}";`),
+      ...[1, 2, 3].map((k) => `const img${k} = "data:image/png;base64,${"A".repeat(1100)}";`),
+    ].join("\n");
 
     await file("vendor.min.js", minified);
     await file("normal-regex.ts", normalWithLongRegex);
     await file("large-handwritten.ts", largeHandWritten);
+    await file("hand-written-assets.ts", handWrittenWithAssets);
 
     const result = await overviewTool.execute({ path });
     expect(result.isError).toBe(false);
     expect(result.output).toBe(
       [
-        "3 files, 3 symbols",
+        "4 files, 4 symbols",
         "",
         "./",
+        "  hand-written-assets.ts — assetsFn()",
         "  large-handwritten.ts — largeHandWrittenFn()",
         "  normal-regex.ts — realApi(), version",
         "  vendor.min.js (symbols skipped: minified)",

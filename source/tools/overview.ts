@@ -17,7 +17,6 @@ const MAX_SYMBOL_FILE_BYTES = 512 * 1024;
 const MIN_MINIFIED_CHARS = 20 * 1024;
 const MAX_SYMBOL_LINE_LENGTH = 1000;
 const MINIFIED_AVG_LINE_LENGTH = 500;
-const MINIFIED_LONG_LINE_COUNT = 3;
 const SYMBOL_READ_CONCURRENCY = 16;
 
 const SOURCE_EXTS = new Set([
@@ -81,9 +80,6 @@ function looksMinified(content: string): boolean {
     if (lineLen > MAX_SYMBOL_LINE_LENGTH) {
       longLines++;
       longLineChars += lineLen;
-      if (longLines >= MINIFIED_LONG_LINE_COUNT) {
-        return true;
-      }
     }
     lineStart = lineEnd + 1;
   }
@@ -133,8 +129,9 @@ async function extractFileSymbols(
         if (bytesRead === 0) break;
         totalRead += bytesRead;
       }
-      if (totalRead > size || totalRead > MAX_SYMBOL_FILE_BYTES) {
-        return { symbols: [], skipReason: ">512 KB" };
+      if (totalRead > size) {
+        // Grew after stat: skip it without claiming it is over the size cap.
+        return { symbols: [] };
       }
       content = buffer.toString("utf-8", 0, totalRead);
     } finally {
