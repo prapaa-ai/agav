@@ -3,10 +3,11 @@ import { useApp } from "../ink/index.js";
 import type { DisplayMessage } from "../components/message-list.js";
 import { formatKeyStroke } from "../config/keybindings.js";
 import { ELAPSED_SHOW_AFTER_MS, type ToolCallInfo } from "../components/tool-call-display.js";
+import type { RetryStatus } from "../components/streaming-response.js";
 import type { LLMProvider, ContentBlock, InvocationReason, Message, ToolSchema } from "../providers/types.js";
 import type { AgavConfig } from "../config/config.js";
 import { ConversationState, type SessionExportContext } from "../agent/conversation.js";
-import { runAgentLoop } from "../agent/loop.js";
+import { runAgentLoop, type AgentEvent } from "../agent/loop.js";
 import { clampPermissionMode } from "../config/org-config.js";
 import { isAuthFailure, rejectedKeyHint } from "../config/startup.js";
 import { isInternalUserMessage } from "../agent/internal-prompts.js";
@@ -52,6 +53,37 @@ import { drainSteers, queueSteer, queueSubagentSteer } from "../commands/steer.j
 import { computeContextOccupancy, contextFillPercent } from "../commands/context-usage.js";
 import { useSessionAttachment } from "./use-session-attachment.js";
 import type { PendingSessionApproval } from "../sessions/approvals.js";
+
+/**
+ * Whether an event is output from the request being retried, which ends the retry line.
+ * A failed attempt can report usage or an empty text delta before its retry event, so those
+ * don't count. The switch is exhaustive: a new event type must be classified here.
+ */
+function endsRetry(event: AgentEvent): boolean {
+  switch (event.type) {
+    case "streaming_text":
+    case "thinking":
+      return event.text.length > 0;
+    case "retry":
+    case "usage":
+    case "error":
+      return false;
+    case "planning":
+    case "compacted":
+    case "tool_call_start":
+    case "tool_call_input_delta":
+    case "tool_confirmation_request":
+    case "tool_result":
+    case "assistant_message_complete":
+    case "turn_complete":
+    case "steer_applied":
+      return true;
+    default: {
+      const unhandled: never = event;
+      return unhandled;
+    }
+  }
+}
 
 function stepLimitNotice(limit: number): string {
   return `Stopped at the ${limit}-step limit. Reply "continue" to keep going, or raise maxIterations.`;
@@ -269,6 +301,8 @@ interface UseAgentReturn {
   turnStartTime: number | null;
   lastTurnDurationMs: number | null;
   outputTokensPerSecond: number | null;
+  /** The provider retry being waited on, shown as one live line instead of a transcript entry per attempt. */
+  retryStatus: RetryStatus | null;
   /** Context window fill as a whole percentage; undefined when the window or the usage is unknown. */
   contextPercent: number | undefined;
   iterationsBudget?: { remaining: number; total: number };
@@ -297,6 +331,7 @@ export function useAgent(
   const turnStartTimeRef = useRef<number | null>(null);
   const [lastTurnDurationMs, setLastTurnDurationMs] = useState<number | null>(null);
   const [outputSpeed, setOutputSpeed] = useState<number | null>(null);
+  const [retryStatus, setRetryStatus] = useState<RetryStatus | null>(null);
   /** Set turn start time in both state (for UI) and ref (for synchronous reads). */
   const updateTurnStart = useCallback((ts: number | null) => {
     turnStartTimeRef.current = ts;
@@ -772,6 +807,7 @@ export function useAgent(
     }
     isPausedRef.current = false;
     setIsGenerationPaused(false);
+    setRetryStatus(null);
     syncToolPause();
   }, [invalidateContinuation, syncToolPause]);
 
@@ -1235,6 +1271,7 @@ export function useAgent(
       setStreamingText("");
       activeToolCallsRef.current = [];
       setToolCalls([]);
+      setRetryStatus(null);
 
       const confirmToolCallback = (
         toolName: string,
@@ -1264,6 +1301,9 @@ export function useAgent(
           pausedDuringResponseRef.current = false;
         };
         resetSpeedWindow();
+        // The attempt number of the last provider retry, until a later attempt produces output.
+        let lastRetryAttempt = 0;
+        const failedAttemptsSuffix = () => lastRetryAttempt > 0 ? ` (failed after ${lastRetryAttempt + 1} attempts)` : "";
         let workerLaunch = false;
         // What this turn did, for the dim summary line shown below the reply
         // when it finishes. Display only: never sent to the model or exported.
@@ -1592,6 +1632,10 @@ export function useAgent(
             if (abortController.signal.aborted && event.type === "tool_result") continue;
             abortController.signal.throwIfAborted();
             if (requestEpoch !== requestEpochRef.current) throw new Error("Stale request");
+            if (lastRetryAttempt > 0 && endsRetry(event)) {
+              lastRetryAttempt = 0;
+              setRetryStatus(null);
+            }
             switch (event.type) {
               case "thinking":
                 responseFirstTokenAt ??= Date.now();
@@ -1880,12 +1924,19 @@ export function useAgent(
                 break;
               }
 
-              case "retry":
+              case "retry": {
                 resetSpeedWindow();
-                setMessages((prev) => [...prev, {
-                  id: nextId(), role: "system", content: event.message,
-                }]);
+                const { reason, attempt, maxRetries } = event;
+                if (reason === undefined || attempt === undefined || maxRetries === undefined) {
+                  setMessages((prev) => [...prev, {
+                    id: nextId(), role: "system", content: event.message,
+                  }]);
+                  break;
+                }
+                lastRetryAttempt = attempt;
+                setRetryStatus({ reason, attempt: attempt + 1, maxAttempts: maxRetries + 1, retryAt: Date.now() + (event.delayMs ?? 0) });
                 break;
+              }
 
               case "error": {
                 // Cancellation (including retry backoff) is not a hard UI error.
@@ -1893,7 +1944,8 @@ export function useAgent(
                 flushPartialText();
                 const errorMsg = event.error.message || "Unknown error";
                 const authFailure = isAuthFailure(event.error);
-                setError(errorMsg, !skillInvocation && !authFailure && event.reason !== "iterations_exhausted");
+                setError(`${errorMsg}${failedAttemptsSuffix()}`, !skillInvocation && !authFailure && event.reason !== "iterations_exhausted");
+                setRetryStatus(null);
                 // A rejected key: point at the setting to fix, never at the key itself.
                 const authHint = authFailure ? `\n${rejectedKeyHint(configRef.current)}` : "";
                 setMessages((prev) => [
@@ -1901,7 +1953,7 @@ export function useAgent(
                   {
                     id: nextId(),
                     role: "system",
-                    content: `Error: ${errorMsg}${authHint}`
+                    content: `Error: ${errorMsg}${failedAttemptsSuffix()}${authHint}`
                       + (event.reason === "iterations_exhausted" ? `\n${stepLimitNotice(iterationsBudget.total)}` : ""),
                     isError: true,
                   },
@@ -1929,13 +1981,13 @@ export function useAgent(
           } else {
             flushPartialText();
             const errMsg = err instanceof Error ? err.message : String(err);
-            setError(errMsg || "Unknown error", !skillInvocation);
+            setError(`${errMsg || "Unknown error"}${failedAttemptsSuffix()}`, !skillInvocation);
             setMessages((prev) => [
               ...prev,
               {
                 id: nextId(),
                 role: "system",
-                content: `Error: ${errMsg || "Unknown error"}`,
+                content: `Error: ${errMsg || "Unknown error"}${failedAttemptsSuffix()}`,
                 isError: true,
               },
             ]);
@@ -1947,6 +1999,7 @@ export function useAgent(
         // A cancelled explicit skill still spent tokens and produced a tool result.
         if (skillInvocation && abortController.signal.aborted && sessionRevision === sessionRevisionRef.current) saveNow();
         setStreamingText("");
+        setRetryStatus(null);
         activeToolCallsRef.current = [];
         setToolCalls([]);
         updatePendingConfirmation(null);
@@ -2316,6 +2369,7 @@ export function useAgent(
     turnStartTime,
     lastTurnDurationMs,
     outputTokensPerSecond: outputSpeed,
+    retryStatus,
     contextPercent: contextFillPercent(reportedContextTokens ?? estimatedContextTokens, config.model, conversation),
     iterationsBudget: currentIterationsBudgetRef.current ?? undefined,
   };
