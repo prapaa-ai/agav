@@ -6,19 +6,19 @@ allowBuilds:
 
 # Current Cloudflare toolchain releases; kept scoped to these versions.
 minimumReleaseAgeExclude:
-  - '@cloudflare/workers-types@5.20261003.1'
-  - wrangler@4.147.0
+  - '@cloudflare/workers-types@5.20261217.1'
+  - wrangler@4.176.0
 
 # Force patched versions of transitive deps with open advisories
-# (vite GHSA-p4f5-76q4-ffq7 via vitest, undici via wrangler>miniflare,
-# ws GHSA-37g9-w4hg-h9qr via wrangler>miniflare).
+# (vite GHSA-p4f5-76q4-ffq7 via vitest; vitest's vite peer range still
+# admits vulnerable releases).
+# The undici and ws overrides were dropped: wrangler/miniflare now pin
+# undici 8.13.1 and ws 8.23.1 (>= 8.23.0, GHSA-37g9-w4hg-h9qr) themselves.
 # sharp is removed entirely ("-"): miniflare only uses it for local Cloudflare
 # Images emulation via a guarded dynamic import (503 if missing), which this
 # Worker does not use. This drops libvips (LGPL) and the sharp advisory
 # GHSA-wq5f-xc86-pv6w. Revisit once miniflare makes sharp optional.
 # Remove an entry once every dependent requires a patched version on its own.
 overrides:
-  vite: 8.3.8
-  undici: ^7.30.1
-  ws: '>=8.23.0'
+  vite: 8.4.4
   sharp: "-"

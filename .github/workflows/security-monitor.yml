@@ -18,23 +18,19 @@ jobs:
       matrix:
         branch: [main, beta]
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ matrix.branch }}
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
-      # Explicit version, unlike the other workflows: this job checks out other
-      # branches (main, beta) whose package.json may predate the central
-      # "packageManager" pin, and pnpm/action-setup errors with "No pnpm version
-      # is specified" when a checked-out branch has neither. Pinning here matches
-      # the migrated branches' packageManager (so no mismatch error) and still
-      # supplies a version for any branch that lacks the field. Keep in lockstep
-      # with the root package.json "packageManager".
+      # No explicit version: each matrix leg checks out a different branch, and
+      # every branch now declares its own "packageManager". pnpm/action-setup
+      # throws "Multiple versions of pnpm specified" when a `version` input
+      # differs from the checked-out packageManager, so a single pin here would
+      # break whichever branch has not picked up the latest pnpm bump yet.
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          version: 10.34.9
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Check runtime policy freshness and upstream advisories
         env:
