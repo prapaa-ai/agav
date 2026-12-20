@@ -4,18 +4,75 @@ export interface DiffLine {
   text: string;
 }
 
+export const MAX_LCS_CELLS = 4_000_000;
+
 export function computeDiff(
   oldStr: string,
   newStr: string,
   contextLines = 3,
 ): DiffLine[] {
+  if (oldStr === newStr) return [];
+
   const oldLines = oldStr.split("\n");
   const newLines = newStr.split("\n");
 
-  const lcs = buildLCS(oldLines, newLines);
-  const rawOps = buildOps(oldLines, newLines, lcs);
+  const minLen = Math.min(oldLines.length, newLines.length);
+  let prefix = 0;
+  while (prefix < minLen && oldLines[prefix] === newLines[prefix]) {
+    prefix++;
+  }
 
-  return buildHunks(rawOps, contextLines);
+  if (prefix === oldLines.length && prefix === newLines.length) {
+    return [];
+  }
+
+  let suffix = 0;
+  while (
+    suffix < minLen - prefix &&
+    oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]
+  ) {
+    suffix++;
+  }
+
+  const oldMid = oldLines.slice(prefix, oldLines.length - suffix);
+  const newMid = newLines.slice(prefix, newLines.length - suffix);
+
+  const ctxCount = Math.max(0, contextLines);
+  const prefixStart = Math.max(0, prefix - ctxCount);
+  const ops: Op[] = [];
+
+  for (let i = prefixStart; i < prefix; i++) {
+    ops.push({ type: "equal", oldLineNo: i + 1, newLineNo: i + 1, text: oldLines[i]! });
+  }
+
+  if (oldMid.length === 0 || newMid.length === 0 || oldMid.length * newMid.length > MAX_LCS_CELLS) {
+    for (let i = 0; i < oldMid.length; i++) {
+      ops.push({ type: "delete", oldLineNo: prefix + i + 1, newLineNo: 0, text: oldMid[i]! });
+    }
+    for (let j = 0; j < newMid.length; j++) {
+      ops.push({ type: "insert", oldLineNo: 0, newLineNo: prefix + j + 1, text: newMid[j]! });
+    }
+  } else {
+    const lcs = buildLCS(oldMid, newMid);
+    const midOps = buildOps(oldMid, newMid, lcs, prefix);
+    for (const op of midOps) {
+      ops.push(op);
+    }
+  }
+
+  const suffixCount = Math.min(suffix, ctxCount);
+  const oldSuffixStart = oldLines.length - suffix;
+  const newSuffixStart = newLines.length - suffix;
+  for (let i = 0; i < suffixCount; i++) {
+    ops.push({
+      type: "equal",
+      oldLineNo: oldSuffixStart + i + 1,
+      newLineNo: newSuffixStart + i + 1,
+      text: newLines[newSuffixStart + i]!,
+    });
+  }
+
+  return buildHunks(ops, contextLines);
 }
 
 export function computeEditDiff(
@@ -118,24 +175,30 @@ function buildLCS(a: string[], b: string[]): number[][] {
   return dp;
 }
 
-function buildOps(a: string[], b: string[], dp: number[][]): Op[] {
+/**
+ * `lineOffset` is the number of leading lines stripped before diffing. Those lines are
+ * identical in both versions, so the same offset turns positions in `a` and `b` into
+ * full-file line numbers for the old and the new file alike.
+ */
+function buildOps(a: string[], b: string[], dp: number[][], lineOffset = 0): Op[] {
   const ops: Op[] = [];
   let i = a.length;
   let j = b.length;
 
   while (i > 0 || j > 0) {
     if (i > 0 && j > 0 && a[i - 1] === b[j - 1]) {
-      ops.unshift({ type: "equal", oldLineNo: i, newLineNo: j, text: a[i - 1]! });
+      ops.push({ type: "equal", oldLineNo: i + lineOffset, newLineNo: j + lineOffset, text: a[i - 1]! });
       i--;
       j--;
     } else if (j > 0 && (i === 0 || dp[i]![j - 1]! >= dp[i - 1]![j]!)) {
-      ops.unshift({ type: "insert", oldLineNo: 0, newLineNo: j, text: b[j - 1]! });
+      ops.push({ type: "insert", oldLineNo: 0, newLineNo: j + lineOffset, text: b[j - 1]! });
       j--;
     } else {
-      ops.unshift({ type: "delete", oldLineNo: i, newLineNo: 0, text: a[i - 1]! });
+      ops.push({ type: "delete", oldLineNo: i + lineOffset, newLineNo: 0, text: a[i - 1]! });
       i--;
     }
   }
+  ops.reverse();
   return ops;
 }
 

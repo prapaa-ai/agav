@@ -1,4 +1,4 @@
-import { listSessions, deleteSession } from "../config/history.js";
+import { listSessions, deleteSession, restoreSessionImages } from "../config/history.js";
 import { buildOpenAISftRecord, describeMissingReasoning, formatOpenAISftJsonl, writeSftJsonlFile, type OpenAISftRecord } from "../utils/sft-export.js";
 import { readSessionTranscript } from "../config/session-transcript.js";
 import { stripVTControlCharacters } from "node:util";
@@ -91,7 +91,8 @@ async function runSessionsExport(args: string[]): Promise<number> {
   const records: OpenAISftRecord[] = [];
   const missingReasoning: string[] = [];
   for (const session of targets) {
-    const { record, reasoning } = buildOpenAISftRecord(await readSessionTranscript(session), {
+    // listSessions() keeps image sidecar references; exports need the image data itself.
+    const { record, reasoning } = buildOpenAISftRecord(await readSessionTranscript(await restoreSessionImages(session)), {
       format: format === "openai" ? "openai" : "distillation",
       systemPrompt: session.systemPrompt,
       tools: session.tools,

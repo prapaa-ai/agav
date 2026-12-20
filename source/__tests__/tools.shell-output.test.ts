@@ -31,7 +31,8 @@ import { mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeSync } fr
 import { spawn, execFile } from "node:child_process";
 import { dirname, join } from "node:path";
 import { platform, tmpdir } from "node:os";
-import { shellTool, sanitizeLiveOutputLine } from "../tools/shell.js";
+import { shellTool } from "../tools/shell.js";
+import { sanitizeLiveOutputLine } from "../utils/session-preview.js";
 import { runInSandbox } from "../utils/sandbox.js";
 
 const directories = new Set<string>();
@@ -492,6 +493,27 @@ describe("sandbox streaming option", () => {
       output: "\x1b[32mstep 1\x1b[0m\n   \nloading 10%\rloading 50% done\n\nwarn\x07: check \x1b[33mconfig\x1b[0m\n\n",
       isError: false,
     });
+  });
+
+  it("caps the live line it reports, whole or still arriving", async () => {
+    vi.mocked(spawn).mockImplementationOnce((() => {
+      const child = new EventEmitter() as any;
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.kill = vi.fn();
+      queueMicrotask(() => {
+        child.stdout.write(`${"a".repeat(2000)}\n`);
+        child.stdout.write("b".repeat(300));
+        child.stdout.write("b".repeat(300));
+        child.emit("close", 0, null);
+      });
+      return child;
+    }) as typeof spawn);
+
+    const lines: string[] = [];
+    const result = await shellTool.execute({ command: "build", sandbox: "none" }, { onOutput: (line) => lines.push(line) });
+    expect(lines).toEqual(["a".repeat(512), "b".repeat(300), "b".repeat(512)]);
+    expect(result.output).toBe(`${"a".repeat(2000)}\n${"b".repeat(600)}`);
   });
 
   it("does not invoke onOutput when a command produces no visible output", async () => {

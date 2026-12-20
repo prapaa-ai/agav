@@ -78,6 +78,7 @@ const pane = (lines: number) =>
 	);
 
 const wheelUp = (row: number) => `\x1b[<64;10;${row}M`;
+const wheelDown = (row: number) => `\x1b[<65;10;${row}M`;
 
 const mount = async (lines: number) => {
 	const stdout = makeStdout();
@@ -284,5 +285,454 @@ describe("new output marker", () => {
 		expect(onBottom).toHaveBeenCalledTimes(1);
 
 		instance.unmount();
+	});
+});
+
+type ScrollCallbacks = {
+	onScrollStateSync?: (scrolledAway: boolean) => void;
+	onAway?: () => void;
+	onNewContent?: () => void;
+	onBottom?: () => void;
+};
+
+const scrollChildren = (lines: number) =>
+	Array.from({length: lines}, (_, i) => h(Text, {key: i}, `line ${i}`));
+
+const callbackPane = (lines: number, callbacks: ScrollCallbacks = {}) =>
+	h(
+		Box,
+		{flexDirection: "column"},
+		h(ScrollBox, {
+			height: VIEWPORT,
+			stickToBottom: false,
+			onScrollAwayFromBottom: callbacks.onAway,
+			onNewContentWhileScrolledUp: callbacks.onNewContent,
+			onScrollToBottom: callbacks.onBottom,
+			children: scrollChildren(lines),
+		}),
+	);
+
+type MarkerHarnessProps = ScrollCallbacks & {
+	lines: number;
+	shortcut?: string;
+	show?: boolean;
+};
+
+const MarkerHarness = ({
+	lines,
+	shortcut,
+	show = true,
+	onScrollStateSync,
+	onAway,
+	onNewContent,
+	onBottom,
+}: MarkerHarnessProps) => {
+	const controls = useRef<ScrollBoxControls | null>(null);
+	const [scrolledAway, setScrolledAway] = useState(false);
+	const [hasNewOutput, setHasNewOutput] = useState(false);
+	const handleScrollStateSync = useCallback((away: boolean) => {
+		setScrolledAway(away);
+		if (!away) setHasNewOutput(false);
+		onScrollStateSync?.(away);
+	}, [onScrollStateSync]);
+	const handleAway = useCallback(() => {
+		setScrolledAway(true);
+		onAway?.();
+	}, [onAway]);
+	const handleNewContent = useCallback(() => {
+		setHasNewOutput(true);
+		onNewContent?.();
+	}, [onNewContent]);
+	const handleBottom = useCallback(() => {
+		setScrolledAway(false);
+		setHasNewOutput(false);
+		onBottom?.();
+	}, [onBottom]);
+	const label = [hasNewOutput ? "↓ New output" : "↓ Jump to bottom", shortcut]
+		.filter((part): part is string => Boolean(part))
+		.join(" · ");
+
+	if (!show) {
+		return h(
+			Box,
+			{flexDirection: "column"},
+			h(Text, null, "another full-screen view"),
+		);
+	}
+
+	return h(
+		Box,
+		{flexDirection: "column"},
+		h(ScrollBox, {
+			height: VIEWPORT,
+			stickToBottom: false,
+			controls,
+			onScrollStateSync: handleScrollStateSync,
+			onScrollAwayFromBottom: handleAway,
+			onNewContentWhileScrolledUp: handleNewContent,
+			onScrollToBottom: handleBottom,
+			marker: scrolledAway
+				? h(
+						Box,
+						{
+							flexGrow: 1,
+							justifyContent: "center",
+							onMouseDown: event => {
+								if (event.button === 0) event.stopPropagation?.();
+							},
+							onClick: () => {
+								controls.current?.scrollToBottom();
+							},
+						},
+						h(Text, null, label),
+				  )
+				: undefined,
+			children: scrollChildren(lines),
+		}),
+	);
+};
+
+const mountMarkerHarness = async (lines: number, props: Omit<MarkerHarnessProps, "lines"> = {}) => {
+	const stdout = makeStdout();
+	const stdin = makeStdin();
+	const instance = render(h(MarkerHarness, {lines, ...props}), {
+		stdout,
+		stdin,
+		patchConsole: false,
+		exitOnCtrlC: false,
+	});
+	await settle(instance);
+	const rerender = async (nextLines: number, nextProps: Partial<MarkerHarnessProps> = {}) => {
+		instance.rerender(h(MarkerHarness, {lines: nextLines, ...props, ...nextProps}));
+		await settle(instance);
+	};
+	return {instance, stdout, stdin, rerender};
+};
+
+describe("jump to bottom control", () => {
+	it("appears immediately after scrolling up while idle, with no content growth", async () => {
+		const {instance, stdout, stdin} = await mountMarkerHarness(20);
+		try {
+			expect(visibleRows(stdout.chunks).join("\n")).not.toContain("Jump to bottom");
+
+			stdin.emit("data", Buffer.from(wheelUp(2)));
+			await settle(instance);
+
+			const rows = visibleRows(stdout.chunks);
+			expect(rows).toHaveLength(VIEWPORT);
+			expect(rows.at(-1)).toContain("↓ Jump to bottom");
+		} finally {
+			instance.unmount();
+		}
+	});
+
+	it("omits the control while following the tail, including as output arrives", async () => {
+		const {instance, stdout, rerender} = await mountMarkerHarness(20);
+		try {
+			expect(visibleRows(stdout.chunks).join("\n")).not.toContain("Jump to bottom");
+
+			await rerender(30);
+			const frame = visibleRows(stdout.chunks);
+			expect(frame.at(-1)).toBe("line 29");
+			expect(frame.join("\n")).not.toContain("Jump to bottom");
+			expect(frame.join("\n")).not.toContain("New output");
+		} finally {
+			instance.unmount();
+		}
+	});
+
+	it("switches to New output when content arrives while still scrolled up", async () => {
+		const {instance, stdout, stdin, rerender} = await mountMarkerHarness(20, {
+			shortcut: "Shift+Alt+Down",
+		});
+		try {
+			stdin.emit("data", Buffer.from(wheelUp(2)));
+			await settle(instance);
+			expect(visibleRows(stdout.chunks).at(-1)).toContain("↓ Jump to bottom · Shift+Alt+Down");
+
+			await rerender(26);
+			const rows = visibleRows(stdout.chunks);
+			expect(rows).toHaveLength(VIEWPORT);
+			expect(rows.at(-1)).toContain("↓ New output · Shift+Alt+Down");
+		} finally {
+			instance.unmount();
+		}
+	});
+
+	it("hides and returns to the newest line when clicked", async () => {
+		const {instance, stdout, stdin} = await mountMarkerHarness(20);
+		try {
+			stdin.emit("data", Buffer.from(wheelUp(2)));
+			await settle(instance);
+			expect(visibleRows(stdout.chunks).at(-1)).toContain("↓ Jump to bottom");
+
+			for (const packet of clickAt(10, VIEWPORT)) {
+				stdin.emit("data", Buffer.from(packet));
+			}
+			await settle(instance);
+
+			const rows = visibleRows(stdout.chunks);
+			expect(rows.at(-1)).toBe("line 19");
+			expect(rows.join("\n")).not.toContain("Jump to bottom");
+		} finally {
+			instance.unmount();
+		}
+	});
+
+	it("hides when scrolling back to the bottom manually", async () => {
+		const {instance, stdout, stdin} = await mountMarkerHarness(20);
+		try {
+			stdin.emit("data", Buffer.from(wheelUp(2)));
+			await settle(instance);
+			expect(visibleRows(stdout.chunks).at(-1)).toContain("↓ Jump to bottom");
+
+			stdin.emit("data", Buffer.from(wheelDown(2)));
+			await settle(instance);
+
+			const rows = visibleRows(stdout.chunks);
+			expect(rows.at(-1)).toBe("line 19");
+			expect(rows.join("\n")).not.toContain("Jump to bottom");
+		} finally {
+			instance.unmount();
+		}
+	});
+
+	it("clears when content shrinks back to the bottom without another scroll event", async () => {
+		const {instance, stdout, stdin, rerender} = await mountMarkerHarness(20);
+		try {
+			stdin.emit("data", Buffer.from(wheelUp(2)));
+			await settle(instance);
+			expect(visibleRows(stdout.chunks).at(-1)).toContain("↓ Jump to bottom");
+
+			await rerender(4);
+			expect(visibleRows(stdout.chunks).join("\n")).not.toContain("Jump to bottom");
+		} finally {
+			instance.unmount();
+		}
+	});
+
+	it("clears stale parent state when ScrollBox remounts at the bottom", async () => {
+		const onScrollStateSync = vi.fn();
+		const onNewContent = vi.fn();
+		const {instance, stdout, stdin, rerender} = await mountMarkerHarness(20, {
+			onScrollStateSync,
+			onNewContent,
+		});
+		try {
+			expect(onScrollStateSync).toHaveBeenCalledTimes(1);
+			expect(onScrollStateSync).toHaveBeenLastCalledWith(false);
+
+			stdin.emit("data", Buffer.from(wheelUp(2)));
+			await settle(instance);
+			expect(visibleRows(stdout.chunks).at(-1)).toContain("↓ Jump to bottom");
+
+			await rerender(26);
+			expect(visibleRows(stdout.chunks).at(-1)).toContain("↓ New output");
+			expect(onNewContent).toHaveBeenCalledTimes(1);
+
+			// A full-screen TUI unmounts only the document; this parent stays alive.
+			await rerender(26, {show: false});
+			await rerender(26, {show: true});
+
+			const remountedRows = visibleRows(stdout.chunks);
+			expect(remountedRows.at(-1)).toBe("line 25");
+			expect(remountedRows.join("\n")).not.toContain("Jump to bottom");
+			expect(remountedRows.join("\n")).not.toContain("New output");
+			expect(onScrollStateSync).toHaveBeenCalledTimes(2);
+			expect(onScrollStateSync).toHaveBeenLastCalledWith(false);
+			expect(onNewContent).toHaveBeenCalledTimes(1);
+
+			// Ordinary rerenders must not repeat the mount synchronization.
+			await rerender(28);
+			expect(onScrollStateSync).toHaveBeenCalledTimes(2);
+			expect(onNewContent).toHaveBeenCalledTimes(1);
+
+			// Clicking the old marker position at the bottom must not revive it.
+			for (const packet of clickAt(10, VIEWPORT)) {
+				stdin.emit("data", Buffer.from(packet));
+			}
+			await settle(instance);
+			const afterClick = visibleRows(stdout.chunks);
+			expect(afterClick.at(-1)).toBe("line 27");
+			expect(afterClick.join("\n")).not.toContain("Jump to bottom");
+
+			// A subsequent scroll-up shows the plain control, not stale new output.
+			stdin.emit("data", Buffer.from(wheelUp(2)));
+			await settle(instance);
+			const scrolledUp = visibleRows(stdout.chunks);
+			expect(scrolledUp.at(-1)).toContain("↓ Jump to bottom");
+			expect(scrolledUp.join("\n")).not.toContain("New output");
+		} finally {
+			instance.unmount();
+		}
+	});
+});
+
+describe("scroll away transition", () => {
+	it("reports one away transition and preserves scroll anchoring across content growth", async () => {
+		const onAway = vi.fn();
+		const onNewContent = vi.fn();
+		const onBottom = vi.fn();
+		const stdout = makeStdout();
+		const stdin = makeStdin();
+		const tree = (lines: number) =>
+			callbackPane(lines, {onAway, onNewContent, onBottom});
+
+		const instance = render(tree(20), {
+			stdout,
+			stdin,
+			patchConsole: false,
+			exitOnCtrlC: false,
+		});
+		try {
+			await settle(instance);
+			expect(onAway).not.toHaveBeenCalled();
+
+			stdin.emit("data", Buffer.from(wheelUp(2)));
+			await settle(instance);
+			expect(onAway).toHaveBeenCalledTimes(1);
+
+			// Further wheel ticks while already away must not repeat the transition.
+			stdin.emit("data", Buffer.from(wheelUp(2)));
+			await settle(instance);
+			expect(onAway).toHaveBeenCalledTimes(1);
+
+			const parked = visibleRows(stdout.chunks);
+			instance.rerender(tree(30));
+			await settle(instance);
+			expect(visibleRows(stdout.chunks)).toEqual(parked);
+			expect(onAway).toHaveBeenCalledTimes(1);
+			expect(onNewContent).toHaveBeenCalledTimes(1);
+
+			// Shrinking to the bottom clears once, with no extra away transition.
+			instance.rerender(tree(4));
+			await settle(instance);
+			expect(onBottom).toHaveBeenCalledTimes(1);
+			expect(onAway).toHaveBeenCalledTimes(1);
+		} finally {
+			instance.unmount();
+		}
+	});
+
+	it("syncs a controlled mount at a nonzero offset as away without reporting new output", async () => {
+		const onScrollStateSync = vi.fn();
+		const onAway = vi.fn();
+		const onNewContent = vi.fn();
+		const onBottom = vi.fn();
+		const onScrollChange = vi.fn();
+		const stdout = makeStdout();
+		const stdin = makeStdin();
+
+		const ControlledHarness = ({lines}: {lines: number}) => {
+			const [offset, setOffset] = useState(6);
+			const [away, setAway] = useState(false);
+			const handleScrollChange = useCallback((next: number) => {
+				onScrollChange(next);
+				setOffset(next);
+			}, []);
+			const handleSync = useCallback((nextAway: boolean) => {
+				setAway(nextAway);
+				onScrollStateSync(nextAway);
+			}, []);
+			return h(ScrollBox, {
+				height: VIEWPORT,
+				stickToBottom: false,
+				scrollOffset: offset,
+				onScrollChange: handleScrollChange,
+				onScrollStateSync: handleSync,
+				onScrollAwayFromBottom: onAway,
+				onNewContentWhileScrolledUp: onNewContent,
+				onScrollToBottom: onBottom,
+				marker: away ? h(Text, null, "↓ Jump to bottom") : undefined,
+				children: scrollChildren(lines),
+			});
+		};
+
+		const instance = render(h(ControlledHarness, {lines: 20}), {
+			stdout,
+			stdin,
+			patchConsole: false,
+			exitOnCtrlC: false,
+		});
+		try {
+			await settle(instance);
+			expect(onScrollStateSync).toHaveBeenCalledTimes(1);
+			expect(onScrollStateSync).toHaveBeenLastCalledWith(true);
+			expect(onAway).not.toHaveBeenCalled();
+			expect(onNewContent).not.toHaveBeenCalled();
+			expect(onBottom).not.toHaveBeenCalled();
+			expect(onScrollChange).not.toHaveBeenCalled();
+
+			const rows = visibleRows(stdout.chunks);
+			expect(rows.join("\n")).toContain("line 12");
+			expect(rows.join("\n")).not.toContain("line 19");
+			expect(rows.at(-1)).toContain("↓ Jump to bottom");
+
+			instance.rerender(h(ControlledHarness, {lines: 20}));
+			await settle(instance);
+			expect(onScrollStateSync).toHaveBeenCalledTimes(1);
+			expect(onAway).not.toHaveBeenCalled();
+			expect(onNewContent).not.toHaveBeenCalled();
+			expect(onBottom).not.toHaveBeenCalled();
+		} finally {
+			instance.unmount();
+		}
+	});
+
+	it("tracks away and bottom transitions once each in controlled mode", async () => {
+		const onAway = vi.fn();
+		const onNewContent = vi.fn();
+		const onBottom = vi.fn();
+		const stdout = makeStdout();
+		const stdin = makeStdin();
+
+		const ControlledHarness = ({lines}: {lines: number}) => {
+			const [offset, setOffset] = useState(0);
+			return h(ScrollBox, {
+				height: VIEWPORT,
+				stickToBottom: false,
+				scrollOffset: offset,
+				onScrollChange: setOffset,
+				onScrollAwayFromBottom: onAway,
+				onNewContentWhileScrolledUp: onNewContent,
+				onScrollToBottom: onBottom,
+				children: scrollChildren(lines),
+			});
+		};
+
+		const instance = render(h(ControlledHarness, {lines: 20}), {
+			stdout,
+			stdin,
+			patchConsole: false,
+			exitOnCtrlC: false,
+		});
+		try {
+			await settle(instance);
+
+			stdin.emit("data", Buffer.from(wheelUp(2)));
+			await settle(instance);
+			expect(onAway).toHaveBeenCalledTimes(1);
+
+			stdin.emit("data", Buffer.from(wheelUp(2)));
+			await settle(instance);
+			expect(onAway).toHaveBeenCalledTimes(1);
+
+			instance.rerender(h(ControlledHarness, {lines: 26}));
+			await settle(instance);
+			expect(onAway).toHaveBeenCalledTimes(1);
+			expect(onNewContent).toHaveBeenCalledTimes(1);
+
+			stdin.emit("data", Buffer.from(wheelDown(2)));
+			stdin.emit("data", Buffer.from(wheelDown(2)));
+			await settle(instance);
+			expect(onBottom).toHaveBeenCalledTimes(1);
+			expect(onAway).toHaveBeenCalledTimes(1);
+
+			stdin.emit("data", Buffer.from(wheelDown(2)));
+			await settle(instance);
+			expect(onBottom).toHaveBeenCalledTimes(1);
+		} finally {
+			instance.unmount();
+		}
 	});
 });

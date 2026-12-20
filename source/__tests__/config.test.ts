@@ -89,6 +89,30 @@ describe("config", () => {
     expect(result.effort).toBe("high");
     expect(result.provider).toBe("anthropic");
     expect(result.permissionMode).toBe("ask");
+    expect(result.attentionBell).toBe("off");
+  });
+
+  it("documents attentionBell in the template and validates its enum values", async () => {
+    const mod = await import("../config/config.js");
+    expect(mod.PROJECT_CONFIG_TEMPLATE.attentionBell).toMatchObject({
+      type: "string",
+      enum: ["off", "approvals", "always"],
+      eg: "approvals",
+    });
+
+    for (const mode of ["off", "approvals", "always"] as const) {
+      readFile.mockImplementation(async (path: any) => {
+        if (String(path).endsWith("config.json")) return JSON.stringify({ attentionBell: mode });
+        throw Object.assign(new Error("missing"), { code: "ENOENT" });
+      });
+      expect((await mod.loadConfig()).attentionBell).toBe(mode);
+    }
+
+    readFile.mockImplementation(async (path: any) => {
+      if (String(path).endsWith("config.json")) return JSON.stringify({ attentionBell: "bogus" });
+      throw Object.assign(new Error("missing"), { code: "ENOENT" });
+    });
+    expect((await mod.loadConfig()).attentionBell).toBe("off");
   });
 
   it("documents exitSummary in the template and leaves it off by default", async () => {

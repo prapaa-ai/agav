@@ -116,4 +116,40 @@ describe("useAgent live tool output", () => {
       ui.instance.unmount();
     }
   }, 10000);
+
+  it("does not keep a finished call's row once the transcript shows its result", async () => {
+    let releaseReply!: () => void;
+    const replyGate = new Promise<void>((resolve) => { releaseReply = resolve; });
+    const provider = scripted([
+      async function* () {
+        yield { type: "tool_call_start", toolCallId: "sh-1", toolName: "run_command" };
+        yield { type: "tool_call_delta", toolCallId: "sh-1", argsJson: JSON.stringify({ command: "npm test" }) };
+        yield { type: "message_end", stopReason: "tool_use" };
+      },
+      async function* () {
+        yield { type: "text_delta", text: "Looking at the results" };
+        await replyGate;
+        yield { type: "message_end", stopReason: "end_turn" };
+      },
+    ]);
+
+    const ui = mount(provider);
+    try {
+      await ui.instance.waitUntilRenderFlush();
+      ui.agent().toolRegistry.registerBuiltin({
+        schema: { name: "run_command", description: "run", inputSchema: { type: "object", properties: {} } },
+        execute: async () => ({ output: "final output", isError: false }),
+      });
+      await ui.agent().submit("run tests");
+
+      // While the next response streams, the result is in the transcript and nowhere else.
+      await vi.waitFor(() => expect(ui.agent().streamingText).toContain("Looking at the results"));
+      expect(ui.agent().messages.filter((m) => m.role === "tool").map((m) => m.content)).toEqual(["final output"]);
+      expect(ui.agent().toolCalls).toEqual([]);
+    } finally {
+      releaseReply();
+      await vi.waitFor(() => expect(ui.agent().isLoading).toBe(false), { timeout: 8000 });
+      ui.instance.unmount();
+    }
+  }, 10000);
 });

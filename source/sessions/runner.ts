@@ -345,15 +345,19 @@ export function startSessionExecution(id: string, deps: SessionExecutionDeps): S
         permissionMode: config.permissionMode, permissionFloor: config.orgPermissionFloor,
         backgroundPermissionMode: clampPermissionMode(initial.backgroundPermissionMode, config.orgPermissionFloor),
         // This is an interactive session with a durable approval channel, not unattended headless consent.
-        headless: false, confirmTool, allowedTools: config.allowedTools, hooks: config.hooks,
+        headless: false, liveToolOutput: true, confirmTool, allowedTools: config.allowedTools, hooks: config.hooks,
         iterationsBudget, signal: controller.signal, providerIdleTimeout: config.providerIdleTimeout,
         drainSteers: (options?: SteerDrainOptions) => drainSessionSteers(id, initial.generation, undefined, options, deps.store),
         usageAttribution: { onRequest: addUsageAttribution, systemPromptSegments: initial.systemPromptSegments },
       })) {
-        eventLines += JSON.stringify({
-          sequence: ++sequence, generation: initial.generation, at: new Date().toISOString(),
-          ...event, ...(event.type === "error" ? { error: event.error.message } : {}),
-        }) + "\n";
+        // Live shell output is display state, kept in the runtime snapshot's toolCalls;
+        // logging each line too would grow events.jsonl by thousands of entries per build.
+        if (event.type !== "tool_output") {
+          eventLines += JSON.stringify({
+            sequence: ++sequence, generation: initial.generation, at: new Date().toISOString(),
+            ...event, ...(event.type === "error" ? { error: event.error.message } : {}),
+          }) + "\n";
+        }
         {
           if (event.type === "tool_call_start") {
             live.toolCalls = [...(live.toolCalls ?? []), { toolName: event.toolName,

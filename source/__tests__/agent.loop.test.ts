@@ -1580,6 +1580,35 @@ describe("runAgentLoop", () => {
     expect(toolResultMsg?.content[1]?.toolCallId).toBe("call-b");
   });
 
+  it("passes no output callback and emits no tool_output unless the host asks for live output", async () => {
+    const provider = new MockProvider([
+      [
+        { type: "tool_call_start", toolCallId: "sh-1", toolName: "run_command" },
+        { type: "tool_call_delta", toolCallId: "sh-1", argsJson: JSON.stringify({ command: "npm test" }) },
+        { type: "message_end", stopReason: "tool_use" },
+      ],
+      [{ type: "text_delta", text: "done" }, { type: "message_end", stopReason: "end_turn" }],
+    ]);
+    const conversation = new ConversationState();
+    conversation.setModel("gpt-4");
+    conversation.addUserMessage("run tests");
+    const toolRegistry = new ToolRegistry();
+    let hadCallback: boolean | undefined;
+    toolRegistry.register(createTool("run_command", async (_input, context) => {
+      hadCallback = typeof context?.onOutput === "function";
+      context?.onOutput?.("line 1");
+      return { output: "final output", isError: false };
+    }));
+
+    const events = await collectEvents(runAgentLoop({
+      provider, conversation, toolRegistry, model: "gpt-4", permissionMode: "auto-accept",
+      iterationsBudget: { remaining: 5, total: 5 },
+    }));
+    expect(hadCallback).toBe(false);
+    expect(events.filter((e) => e.type === "tool_output")).toEqual([]);
+    expect(events.find((e) => e.type === "tool_result")).toMatchObject({ output: "final output", isError: false });
+  });
+
   it("throttles run_command live output and disposes timers when the command finishes", async () => {
     vi.useFakeTimers();
     try {
@@ -1621,6 +1650,7 @@ describe("runAgentLoop", () => {
           toolRegistry,
           model: "gpt-4",
           permissionMode: "auto-accept",
+          liveToolOutput: true,
           iterationsBudget: { remaining: 5, total: 5 },
         }),
       );

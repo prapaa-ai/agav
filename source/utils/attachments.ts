@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import type { ContentBlock } from "../providers/types.js";
 import { registerAttachment, unregisterAttachment } from "./attachment-registry.js";
 import { readImageDimensions } from "./image-dimensions.js";
+import { estimateTokens } from "./tokens.js";
 
 export type AttachmentKind = "paste" | "image" | "file";
 
@@ -17,7 +18,7 @@ export interface Attachment {
    * the same millisecond must still resolve to distinct records. */
   id: number;
   kind: AttachmentKind;
-  /** Short human-readable description shown in the tile, e.g. "2k chars, 40 lines" or "800x600". */
+  /** Short human-readable description shown in the tile, e.g. "2k chars, 40 lines · ~600 tokens" or "800x600". */
   summary: string;
   source: AttachmentSource;
   /** What the model sees when this attachment is sent as part of a turn. */
@@ -25,6 +26,61 @@ export interface Attachment {
   createdAt: number;
   /** The `<<...>>` placeholder rendered in the prompt / transcript for this attachment. */
   label: string;
+  /** Approximate token count for text/file attachments (omitted for image tiles). */
+  estimatedTokens?: number;
+}
+
+/** Fraction of remaining context above which a single attachment triggers a pre-send warning. */
+export const LARGE_ATTACHMENT_REMAINING_RATIO = 0.5;
+
+/** Format an approximate token count compactly (e.g. `600`, `1.5k`, `1.2m`). */
+export function formatApproxTokens(tokens: number): string {
+  if (tokens >= 1_000_000) return `${Number((tokens / 1_000_000).toFixed(1))}m`;
+  if (tokens >= 1_000) return `${Number((tokens / 1_000).toFixed(1))}k`;
+  return String(tokens);
+}
+
+/** Format an approximate token label for tiles and warnings (e.g. `~600 tokens`). */
+export function formatApproxTokenLabel(tokens: number): string {
+  return `~${formatApproxTokens(tokens)} ${tokens === 1 ? "token" : "tokens"}`;
+}
+
+export interface AttachmentTokenEstimate {
+  name: string;
+  kind?: AttachmentKind;
+  estimatedTokens?: number;
+}
+
+/**
+ * Return a short pre-send warning if any single non-image attachment exceeds
+ * most of the remaining context window.
+ */
+export function getLargeAttachmentWarning(
+  attachments: ReadonlyArray<AttachmentTokenEstimate>,
+  remainingTokens: number | undefined,
+): string | null {
+  if (remainingTokens === undefined) return null;
+  const remaining = Math.max(0, remainingTokens);
+  let largest: { name: string; estimatedTokens: number } | null = null;
+  for (const attachment of attachments) {
+    if (attachment.kind === "image") continue;
+    const tokens = attachment.estimatedTokens;
+    if (tokens === undefined || tokens <= 0) continue;
+    if (tokens > remaining * LARGE_ATTACHMENT_REMAINING_RATIO) {
+      if (!largest || tokens > largest.estimatedTokens) {
+        largest = { name: attachment.name, estimatedTokens: tokens };
+      }
+    }
+  }
+  if (!largest) return null;
+  const tokenLabel = formatApproxTokenLabel(largest.estimatedTokens);
+  if (remaining <= 0) {
+    return `${largest.name} (${tokenLabel}) — context window is full`;
+  }
+  if (largest.estimatedTokens >= remaining) {
+    return `${largest.name} (${tokenLabel}) exceeds remaining context (~${formatApproxTokens(remaining)} left)`;
+  }
+  return `${largest.name} (${tokenLabel}) uses most of the remaining context (~${formatApproxTokens(remaining)} left)`;
 }
 
 const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"]);
@@ -103,7 +159,8 @@ export function createTextAttachment(text: string): Attachment {
   const normalized = text.replace(/\r\n?/g, "\n");
   const lines = normalized.split("\n").length;
   const charsStr = chars >= 1000 ? `${(chars / 1000).toFixed(0)}k` : String(chars);
-  const summary = `${charsStr} chars, ${lines} lines`;
+  const estimatedTokens = estimateTokens(normalized);
+  const summary = `${charsStr} chars, ${lines} lines · ${formatApproxTokenLabel(estimatedTokens)}`;
 
   const attachment: Attachment = {
     id,
@@ -113,6 +170,7 @@ export function createTextAttachment(text: string): Attachment {
     contentBlock: { type: "text", text: normalized },
     createdAt: Date.now(),
     label: buildLabel("paste", id, summary),
+    estimatedTokens,
   };
   registerAttachment(attachment);
   return attachment;
@@ -208,17 +266,21 @@ export function createImageAttachmentFromData(
  * message payload, so `contentBlock` is a lightweight text marker rather than
  * a duplicate of the (potentially large) file content already sent.
  */
-export function createFileAttachment(absPath: string, relPath: string): Attachment {
+export function createFileAttachment(absPath: string, relPath: string, estimatedTokens?: number): Attachment {
   const id = nextAttachmentId();
+  const summary = estimatedTokens !== undefined
+    ? `${relPath} · ${formatApproxTokenLabel(estimatedTokens)}`
+    : relPath;
 
   const attachment: Attachment = {
     id,
     kind: "file",
-    summary: relPath,
+    summary,
     source: { type: "file", absPath },
     contentBlock: { type: "text", text: absPath },
     createdAt: Date.now(),
-    label: buildLabel("file", id, relPath),
+    label: buildLabel("file", id, summary),
+    estimatedTokens,
   };
   registerAttachment(attachment);
   return attachment;

@@ -21,8 +21,8 @@ const MAX_OUTPUT = 40_000;
 const PREVIEW_HALF = 19_000;
 const MAX_LOG_BYTES = 16 * 1024 * 1024;
 const MAX_LIVE_LINE_BUFFER = 4096;
-
-export { sanitizeLiveOutputLine };
+/** Longest live line sent to the UI: it is drawn on one row, so more only adds state. */
+const MAX_LIVE_LINE_LENGTH = 512;
 
 function utf8Prefix(buffer: Buffer, bytes: number): string {
   // Streaming decode omits an incomplete final codepoint rather than replacing it.
@@ -56,62 +56,24 @@ class ShellOutput {
     this.liveEnabled = false;
   }
 
+  /**
+   * Report the latest non-empty line of output. A line still in progress is kept per
+   * stream and joined with the next chunk; `\r` ends a line too, so a progress bar
+   * shows its latest state. Only the start of an overlong line is kept, and the line
+   * sent is capped, since it is drawn on a single row.
+   */
   private emitLiveLine(text: string, stream: "stdout" | "stderr"): void {
     if (!this.onLine || !this.liveEnabled) return;
-    const prevBuffer = this.lineBuffers[stream];
-
-    let foundBreak = false;
-    let tailStart = 0;
-    for (let i = text.length - 1; i >= 0; i--) {
-      const code = text.charCodeAt(i);
-      if (code === 10 || code === 13) {
-        tailStart = i + 1;
-        foundBreak = true;
-        break;
-      }
-    }
-
-    if (!foundBreak) {
-      if (prevBuffer.length >= MAX_LIVE_LINE_BUFFER) return;
-      const room = MAX_LIVE_LINE_BUFFER - prevBuffer.length;
-      const nextBuffer = prevBuffer + (text.length > room ? text.slice(0, room) : text);
-      this.lineBuffers[stream] = nextBuffer;
-      const cleaned = sanitizeLiveOutputLine(nextBuffer);
-      if (cleaned && cleaned !== this.lastEmittedLine) {
-        this.lastEmittedLine = cleaned;
-        this.onLine(cleaned);
+    const parts = (this.lineBuffers[stream] + text).split(/[\r\n]/);
+    this.lineBuffers[stream] = parts[parts.length - 1]!.slice(0, MAX_LIVE_LINE_BUFFER);
+    for (let i = parts.length - 1; i >= 0; i--) {
+      const line = sanitizeLiveOutputLine(parts[i]!.slice(0, MAX_LIVE_LINE_BUFFER)).slice(0, MAX_LIVE_LINE_LENGTH);
+      if (!line) continue;
+      if (line !== this.lastEmittedLine) {
+        this.lastEmittedLine = line;
+        this.onLine(line);
       }
       return;
-    }
-
-    const rawTail = text.slice(tailStart, tailStart + MAX_LIVE_LINE_BUFFER);
-    this.lineBuffers[stream] = rawTail;
-
-    let end = text.length;
-    while (true) {
-      let start = end;
-      while (start > 0) {
-        const code = text.charCodeAt(start - 1);
-        if (code === 10 || code === 13) break;
-        start--;
-      }
-      const sliceEnd = Math.min(end, start + MAX_LIVE_LINE_BUFFER);
-      const segment = text.slice(start, sliceEnd);
-      const rawSegment = start === 0
-        ? (prevBuffer.length >= MAX_LIVE_LINE_BUFFER
-          ? prevBuffer
-          : prevBuffer + segment.slice(0, MAX_LIVE_LINE_BUFFER - prevBuffer.length))
-        : segment;
-      const cleaned = sanitizeLiveOutputLine(rawSegment);
-      if (cleaned) {
-        if (cleaned !== this.lastEmittedLine) {
-          this.lastEmittedLine = cleaned;
-          this.onLine(cleaned);
-        }
-        break;
-      }
-      if (start === 0) break;
-      end = start - 1;
     }
   }
 

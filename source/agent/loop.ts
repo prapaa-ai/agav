@@ -32,7 +32,7 @@ export interface SteerDrainOptions {
 const budgetReservations = new WeakMap<object, { count: number; waiters: Set<() => void> }>();
 
 export type AgentEvent =
-  | { type: "retry"; message: string }
+  | Extract<StreamEvent, { type: "retry" }>
   | { type: "planning"; plan: string }
   | { type: "thinking"; text: string }
   | { type: "streaming_text"; text: string }
@@ -280,6 +280,8 @@ interface LoopParams {
   backgroundPermissionMode?: PermissionMode;
   /** Host is non-interactive (print/run mode); background actions then need an explicit headless grant. */
   headless?: boolean;
+  /** Emit `tool_output` events with run_command's latest output line, for hosts that show it live. */
+  liveToolOutput?: boolean;
   allowedTools?: string[];
   /**
    * Strict gate for embedded callers (workflow agent nodes): `allowedTools` then only restricts which tools may
@@ -1184,7 +1186,7 @@ export async function* runAgentLoop(
         entries.map(async (entry) => {
           const result = await toolRegistry.execute(entry.name, entry.input, {
             signal,
-            ...(entry.name === "run_command" ? { onOutput: outputForwarder.forCall(entry.id) } : {}),
+            ...(entry.name === "run_command" && params.liveToolOutput === true ? { onOutput: outputForwarder.forCall(entry.id) } : {}),
             ...(dispatchContext ? { conversation: dispatchContext, systemPrompt, systemPromptSegments: attribution?.systemPromptSegments, permissionMode } : {}),
             // Host-supplied, never from tool input.
             ...(entry.name === "run_background_job" && params.headless === true ? { headless: true } : {}),
