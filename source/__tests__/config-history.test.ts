@@ -551,10 +551,24 @@ describe("branch checkout", () => {
     const context = checkoutContext("child222");
     const result = await branchCommand.execute("checkout root1", context as unknown as CommandContext);
     expect(result).toMatchObject({ type: "message", text: expect.stringContaining("Checked out branch root1111") });
+    expect(context.loadSession).toHaveBeenCalledTimes(1);
     expect(context.loadSession).toHaveBeenCalledWith(expect.objectContaining({ id: "root1111" }));
     expect(context.setModel).toHaveBeenCalledWith("model-a");
     expect(context.setProvider).toHaveBeenCalledWith("openai");
-    expect(context.activateSession).toHaveBeenCalledWith("root1111", expect.any(String));
+    // loadSession already switches the active session; a second activateSession
+    // would rename it to its title, misfile the outgoing draft, and detach a live runtime.
+    expect(context.activateSession).not.toHaveBeenCalled();
+  });
+
+  it("does not reload the branch that is already active", async () => {
+    await saveSession(messages, "model-a", "openai", "root1111");
+    await saveSession(messages, "model-b", "anthropic", "child222", tokens, false, "experiment", "root1111", undefined, true);
+    const context = checkoutContext("child222");
+    expect(await branchCommand.execute("checkout child", context as unknown as CommandContext)).toEqual({
+      type: "message",
+      text: "Already on branch child222.",
+    });
+    expect(context.loadSession).not.toHaveBeenCalled();
   });
 
   it("rejects ambiguous prefixes without changing the active session", async () => {
@@ -563,7 +577,9 @@ describe("branch checkout", () => {
     await saveSession(messages, "model-c", "anthropic", "abcd2222", tokens, false, "two", "root1111", undefined, true);
     const context = checkoutContext("root1111");
     const result = await branchCommand.execute("checkout abcd", context as unknown as CommandContext);
-    expect(result).toMatchObject({ type: "message", text: expect.stringContaining("ambiguous") });
+    expect(result).toMatchObject({ type: "message", plainText: true, text: expect.stringContaining("ambiguous") });
+    expect((result as { text: string }).text).toContain("abcd1111  one");
+    expect((result as { text: string }).text).toContain("abcd2222  two");
     expect(context.loadSession).not.toHaveBeenCalled();
     expect(context.activateSession).not.toHaveBeenCalled();
   });

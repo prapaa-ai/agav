@@ -59,6 +59,7 @@ Ordinary immediate slash dispatch requires **no pending attachments**. With atta
 | `/search [--limit N] <query>` | Search saved session messages, names, and titles. Shows up to 10 sessions by default. Use `--limit` to show 1–100. Alias: `/search-history`. |
 | `/name <title>` | Give the current session a descriptive name. |
 | `/branch [name]` | List branches in the current session lineage, or fork the current conversation into a named branch. |
+| `/branch checkout <id>` | Switch to another saved branch of the current conversation by ID or unique prefix. |
 | `/plan` | Show this session's plan and step progress. |
 | `/plan list` | List every plan saved for the current project. |
 | `/plan show <id>` | Show a saved plan's goal and steps by session ID or unambiguous prefix, without resuming that session. |

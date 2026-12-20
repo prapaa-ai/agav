@@ -1,7 +1,7 @@
 import type { SlashCommand, CommandResult, CommandContext } from "./types.js";
 import { listSessions, saveSession, type SessionRecord } from "../config/history.js";
 import { loadResumableSession } from "../sessions/history.js";
-import { applySession } from "./history.js";
+import { applySession, formatSessionTitle } from "./history.js";
 
 /**
  * Return a session's top-level chat, following parent links defensively.
@@ -52,7 +52,7 @@ async function listBranches(context: CommandContext): Promise<CommandResult> {
 
   return {
     type: "message",
-    text: "Branches for current chat (* current):\n" + lines.join("\n") + footer + "\n\nResume with: agav --resume <id>",
+    text: "Branches for current chat (* current):\n" + lines.join("\n") + footer + "\n\nSwitch with: /branch checkout <id> · Resume with: agav --resume <id>",
   };
 }
 
@@ -60,7 +60,7 @@ async function listBranches(context: CommandContext): Promise<CommandResult> {
 export const branchCommand: SlashCommand = {
   name: "branch",
   description: "Fork a new session or list branches",
-  argumentHint: "[name]",
+  argumentHint: "[name] | checkout <id>",
   usage: "Usage: /branch [name] | /branch checkout <id-or-prefix>\n\n  /branch                        List all branches of this session\n  /branch experiment             Fork current session into a new branch\n  /branch checkout 1a2b3c4d      Load one of this chat's saved branches\n\nBranching creates a copy of the current conversation so you can\nexplore a different approach without losing the original.",
   async execute(args: string, context: CommandContext): Promise<CommandResult> {
     const trimmed = args.trim();
@@ -79,18 +79,32 @@ export const branchCommand: SlashCommand = {
         return { type: "message", text: `No branch in this chat matches "${prefix}". Use /branch to list them.` };
       }
       if (!exact && matching.length > 1) {
+        // Full IDs: a shortened one could itself be the ambiguous prefix.
         const list = matching.slice(0, 5)
-          .map((session) => `  ${session.id.slice(0, 8)}  ${session.title.slice(0, 50)}`)
+          .map((session) => `  ${session.id}  ${formatSessionTitle(session.title) ?? "Untitled session"}`)
           .join("\n");
         const more = matching.length > 5 ? `\n  ... and ${matching.length - 5} more` : "";
-        return { type: "message", text: `Branch prefix "${prefix}" is ambiguous:\n${list}${more}\nUse more characters.` };
+        return {
+          type: "message",
+          text: `Branch prefix "${prefix}" is ambiguous:\n${list}${more}\nUse more characters.`,
+          // IDs and titles are stored data; keep Markdown from mangling them.
+          plainText: true,
+        };
       }
       const target = exact ?? matching[0]!;
+      if (target.id === context.currentSessionId) {
+        return { type: "message", text: `Already on branch ${target.id.slice(0, 8)}.` };
+      }
       const loaded = await loadResumableSession(target.id);
       if (!loaded) return { type: "message", text: "Failed to load branch." };
-      applySession(loaded, context);
-      context.activateSession(loaded.id, loaded.title);
-      return { type: "message", text: `Checked out branch ${loaded.id.slice(0, 8)}: ${loaded.title}` };
+      // applySession goes through loadSession, which already switches the
+      // active session id, name, plan and runtime attachment. Calling
+      // activateSession afterwards would overwrite the name with the title,
+      // save the outgoing draft into this branch, and detach a live runtime.
+      const result = applySession(loaded, context);
+      return result.type === "message"
+        ? { ...result, text: `Checked out branch ${loaded.id.slice(0, 8)}.\n${result.text}` }
+        : result;
     }
     const name = trimmed;
     if (!name) return listBranches(context);

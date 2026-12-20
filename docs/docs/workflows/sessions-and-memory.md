@@ -199,6 +199,7 @@ safe to publish.
 | --- | --- |
 | `/branch` | List branches in the active conversation's lineage. |
 | `/branch <name>` | Fork the active conversation, save the fork as `<name>`, and switch to it. |
+| `/branch checkout <id>` | Switch to another saved branch of the active conversation by full ID or unique prefix, restoring its model and provider. |
 
 Use a branch when you want to explore a different solution without losing the current conversation. The new conversation keeps the context up to the fork point, then develops independently.
 
@@ -206,7 +207,7 @@ Use a branch when you want to explore a different solution without losing the cu
 /branch try-postgres
 ```
 
-`/branch <name>` saves a fork from the active conversation and switches to it. Run bare `/branch` to list branches in the current conversation lineage. Unrelated saved sessions are not included; use `/resume` for those.
+`/branch <name>` saves a fork from the active conversation and switches to it. Run bare `/branch` to list branches in the current conversation lineage, then `/branch checkout <id>` to switch between them. Checkout only matches branches of the active conversation; use `/resume` for unrelated saved sessions.
 
 A practical pattern is to branch before a risky refactor, compare the result with the original approach, and resume whichever conversation you want to continue.
 
