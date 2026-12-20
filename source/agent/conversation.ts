@@ -9,6 +9,11 @@ import {
   getContextLimits,
 } from "../utils/tokens.js";
 
+const KEEP_RECENT_TOOL_IMAGE_RESULTS = 3;
+// Stale images are only cut back once this many extra image results accumulate, so a
+// rewrite (and the prompt-cache invalidation it causes) happens once per batch, not per image.
+const STALE_TOOL_IMAGE_SLACK = 3;
+
 /** Only the prefix that can no longer be reconstructed from retained messages.
  * The common suffix (usually all messages) is stored just once, in `messages`. */
 export interface TranscriptState {
@@ -58,6 +63,7 @@ export class ConversationState {
   private markContextRewrite(): void {
     this.diverged = true;
     if (!this.transcript) this.complete = false;
+    this.clearReportedInputTokens();
   }
 
   getTranscriptState(): TranscriptState {
@@ -112,6 +118,8 @@ export class ConversationState {
   private _compacted = false;
   private _lastCompactionSummary = "";
   private _cachedTokenCount: number | undefined;
+  private reportedInputTokens?: number;
+  private reportedAtEstimatedTokens?: number;
   /**
    * User-supplied context windows for models no catalog can report — OpenRouter
    * stealth models are the motivating case, deliberately excluded from the
@@ -135,7 +143,10 @@ export class ConversationState {
   setModel(model: string): void {
     // A window resolved for the previous model says nothing about the new one,
     // so drop it and let the provider re-report.
-    if (model !== this.model) this.contextWindow = undefined;
+    if (model !== this.model) {
+      this.contextWindow = undefined;
+      this.clearReportedInputTokens();
+    }
     this.model = model;
   }
 
@@ -151,6 +162,27 @@ export class ConversationState {
 
   getContextWindow(): number | undefined {
     return this.contextWindow;
+  }
+
+  /** Input size the provider reported for the latest request; dropped when the messages are rewritten. */
+  setReportedInputTokens(tokens: number | undefined): void {
+    this.reportedInputTokens = tokens !== undefined && tokens > 0 ? tokens : undefined;
+    this.reportedAtEstimatedTokens = this.reportedInputTokens === undefined ? undefined : this.tokenCount;
+  }
+
+  getReportedInputTokens(): number | undefined {
+    return this.reportedInputTokens;
+  }
+
+  /** Latest provider count plus messages added since that request was measured. */
+  getReportedContextTokens(): number | undefined {
+    if (this.reportedInputTokens === undefined || this.reportedAtEstimatedTokens === undefined) return undefined;
+    return this.reportedInputTokens + Math.max(0, this.tokenCount - this.reportedAtEstimatedTokens);
+  }
+
+  private clearReportedInputTokens(): void {
+    this.reportedInputTokens = undefined;
+    this.reportedAtEstimatedTokens = undefined;
   }
 
   /** A previously recorded manual context window for `model`, if the user supplied one. */
@@ -297,6 +329,7 @@ export class ConversationState {
     this._lastCompactionSummary = "";
     this.complete = true;
     this.diverged = false;
+    this.clearReportedInputTokens();
     this.invalidateTokenCache();
   }
 
@@ -349,6 +382,7 @@ export class ConversationState {
         for (const message of recorded ? messages : this.messages) this.recordMessage(message);
       }
     } else if (this.diverged) this.complete = false;
+    this.clearReportedInputTokens();
     this.invalidateTokenCache();
   }
 
@@ -464,8 +498,64 @@ export class ConversationState {
     this.thinkingPrefix = prefix;
   }
 
+  private countToolImageResults(): number {
+    let count = 0;
+    for (const msg of this.messages) {
+      if (msg.role !== "user") continue;
+      for (const block of msg.content) {
+        if (block.type === "tool_result" && block.toolResultContent?.some(b => b.type === "image")) count++;
+      }
+    }
+    return count;
+  }
+
+  /**
+   * Replace image previews in all but the most recent image-containing tool results with a text
+   * note (path and dimensions) so they stop being resent on every request.
+   * User-attached images live outside tool results and are never touched.
+   */
+  private dropStaleImages(keepRecent: number): boolean {
+    let keptResults = 0;
+    let changed = false;
+    for (let i = this.messages.length - 1; i >= 0; i--) {
+      const msg = this.messages[i]!;
+      if (msg.role !== "user") continue;
+      for (const block of msg.content) {
+        if (block.type !== "tool_result" || !block.toolResultContent?.some(b => b.type === "image")) continue;
+        if (keptResults < keepRecent) { keptResults++; continue; }
+        const sourcePath = block.toolResultContent
+          .map(b => b.type === "text" ? b.text?.match(/^(?:Path|Document): (.+)$/m)?.[1] : undefined)
+          .find(Boolean);
+        block.toolResultContent = block.toolResultContent.map((b): ContentBlock => {
+          if (b.type !== "image") return b;
+          const dimensions = b.imageWidth && b.imageHeight ? ` (${b.imageWidth}x${b.imageHeight})` : "";
+          return { type: "text", text: sourcePath
+            ? `[Image omitted from context: ${sourcePath}${dimensions}. Read the file again if needed.]`
+            : `[Image omitted from context: source unavailable${dimensions}. Re-run the tool that produced this image if needed.]` };
+        });
+        changed = true;
+      }
+    }
+    // Blocks were mutated in place; the cached token count must not keep the images.
+    if (changed) this.invalidateTokenCache();
+    return changed;
+  }
+
+  private trimStaleToolImages(): boolean {
+    // Hysteresis: while the count is within the slack, leave history untouched so the
+    // prompt prefix stays stable. Once exceeded, cut back to the newest KEEP in one step.
+    if (this.countToolImageResults() <= KEEP_RECENT_TOOL_IMAGE_RESULTS + STALE_TOOL_IMAGE_SLACK) return false;
+    const changed = this.dropStaleImages(KEEP_RECENT_TOOL_IMAGE_RESULTS);
+    if (!changed) return false;
+    this.markContextRewrite();
+    this.messages = this.withoutThinking(this.messages);
+    this.linkRetainedCopies();
+    this.invalidateTokenCache();
+    return true;
+  }
+
   private trimToolResults(targetTokens: number, preserveRecent: number): void {
-    let trimmed = false;
+    let trimmed = this.trimStaleToolImages();
     const trimBoundary = Math.max(0, this.messages.length - preserveRecent);
     let currentTokens = this.tokenCount; // read once, cached
 
@@ -506,6 +596,10 @@ export class ConversationState {
       // prefix invalidates the thinking still required by the continuation.
       return { compacted: false, droppedCount: 0 };
     }
+    // Run on every request boundary, even while comfortably below the context
+    // warning threshold. This mutation is idempotent, so a stable transcript
+    // does not keep rewriting or invalidating the provider's prompt cache.
+    this.trimStaleToolImages();
     const limits = getContextLimits(this.model, this.contextWindow);
     const currentTokens = this.tokenCount;
 

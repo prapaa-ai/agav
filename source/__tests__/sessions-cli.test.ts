@@ -5,6 +5,7 @@ import * as history from "../config/history.js";
 vi.mock("../config/history.js", () => ({
   listSessions: vi.fn(),
   deleteSession: vi.fn(),
+  restoreSessionImages: vi.fn(async (record: unknown) => record),
 }));
 
 describe("sessions-cli", () => {

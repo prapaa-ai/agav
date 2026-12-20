@@ -121,12 +121,27 @@ function assetPath(hash: string): string {
   return join(getHistoryDir(), "assets", `${hash}.b64`);
 }
 
+/**
+ * The sha256 of each in-memory image block's payload. Saves get the same block objects
+ * every time, so this keeps repeat saves from re-hashing every image in the conversation.
+ * The payload is kept with the hash, so a block whose data was replaced is hashed again.
+ */
+const imageHashes = new WeakMap<ContentBlock, { data: string; hash: string }>();
+
+function imageHash(block: ContentBlock, data: string): string {
+  const cached = imageHashes.get(block);
+  if (cached?.data === data) return cached.hash;
+  const hash = crypto.createHash("sha256").update(data).digest("hex");
+  imageHashes.set(block, { data, hash });
+  return hash;
+}
+
 /** Replace inline image payloads with references, collecting the payloads to write. */
 function externalizeBlocks(blocks: ContentBlock[], assets: Map<string, string>): ContentBlock[] {
   return blocks.map(block => {
     let next = block;
     if (block.imageData !== undefined) {
-      const hash = crypto.createHash("sha256").update(block.imageData).digest("hex");
+      const hash = imageHash(block, block.imageData);
       assets.set(hash, block.imageData);
       const { imageData: _data, ...rest } = block;
       next = { ...rest, imageRef: hash };
@@ -218,15 +233,16 @@ async function sessionAssetRefs(id: string): Promise<Set<string>> {
 }
 
 /**
- * Set when a sweep left a sidecar in place because of the grace period. Until a later
- * sweep has nothing left to skip, saves sweep again; ordinary saves that drop no image skip it.
+ * When a sweep left a sidecar in place because of the grace period, the time the
+ * earliest one becomes collectible. A save that drops no image sweeps only once it
+ * has passed, rather than on every save during the grace period.
  */
-let graceSkipped = false;
+let nextSweepAt: number | undefined;
 
 /** Delete candidate sidecars that no remaining session JSON references. */
 async function removeUnreferencedAssets(candidates: Set<string>): Promise<void> {
-  if (candidates.size === 0 && !graceSkipped) return;
-  graceSkipped = false;
+  if (candidates.size === 0 && (nextSweepAt === undefined || Date.now() < nextSweepAt)) return;
+  nextSweepAt = undefined;
   const referenced = new Set<string>();
   const dir = getHistoryDir();
   for (const file of await readdir(dir).catch(() => [] as string[])) {
@@ -246,7 +262,11 @@ async function removeUnreferencedAssets(candidates: Set<string>): Promise<void> 
     try {
       const path = assetPath(hash);
       const info = await stat(path);
-      if (Date.now() - info.mtimeMs < ASSET_GC_GRACE_MS) { graceSkipped = true; continue; }
+      if (Date.now() - info.mtimeMs < ASSET_GC_GRACE_MS) {
+        const due = info.mtimeMs + ASSET_GC_GRACE_MS;
+        nextSweepAt = nextSweepAt === undefined ? due : Math.min(nextSweepAt, due);
+        continue;
+      }
       await unlink(path);
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
   }
@@ -465,12 +485,59 @@ export async function listSessions(): Promise<SessionRecord[]> {
 
     return sessions
       .filter((s): s is SessionRecord => s !== null)
-      .sort(
-        (a, b) =>
-          new Date(b.updatedAt ?? b.createdAt).getTime() - new Date(a.updatedAt ?? a.createdAt).getTime(),
-      );
+      .sort((a, b) => sessionTime(b) - sessionTime(a));
   } catch {
     return [];
+  }
+}
+
+/** Sort key shared by {@link listSessions} and {@link findLatestSession}. */
+function sessionTime(session: SessionRecord): number {
+  return new Date(session.updatedAt ?? session.createdAt).getTime();
+}
+
+/** Covers filesystems that store mtime at 1-2 s resolution (HFS+, ext3, FAT). */
+const MTIME_SLACK_MS = 2_000;
+
+/**
+ * Return the record `listSessions()[0]` would return, without parsing every
+ * transcript. Files are read newest-modified first, and reading stops once no
+ * unread file can be newer: every write stamps `updatedAt`/`createdAt` before
+ * the file is written, so a file's recorded time never exceeds its mtime
+ * (within {@link MTIME_SLACK_MS}). Files whose mtime does not reflect their
+ * last save, such as history restored with old mtimes or copied or synced
+ * between machines (dotfile sync, backups, `cp` without `-p`, cloud-synced
+ * homes), can make this pick a different session than `listSessions()[0]`.
+ * Malformed or unreadable files are skipped, as in `listSessions()`.
+ */
+export async function findLatestSession(): Promise<SessionRecord | null> {
+  const dir = getHistoryDir();
+  try {
+    await ensureDir(dir);
+    const files = (await readdir(dir)).filter((f) => f.endsWith(".json"));
+    const stats = await Promise.all(files.map(async (file, index) => {
+      try { return { file, index, mtime: (await stat(join(dir, file))).mtimeMs }; }
+      catch { return null; }
+    }));
+    const candidates = stats
+      .filter((s): s is { file: string; index: number; mtime: number } => s !== null)
+      .sort((a, b) => b.mtime - a.mtime || a.index - b.index);
+    let best: { session: SessionRecord; time: number; index: number } | null = null;
+    for (const candidate of candidates) {
+      if (best && candidate.mtime + MTIME_SLACK_MS < best.time) break;
+      let parsed: unknown;
+      try { parsed = JSON.parse(await readFile(join(dir, candidate.file), "utf-8")); }
+      catch { continue; }
+      if (!isSessionRecord(parsed)) continue;
+      const time = sessionTime(parsed);
+      // Ties keep directory order, matching the stable sort in listSessions().
+      if (!best || time > best.time || (time === best.time && candidate.index < best.index)) {
+        best = { session: parsed, time, index: candidate.index };
+      }
+    }
+    return best?.session ?? null;
+  } catch {
+    return null;
   }
 }
 
@@ -513,7 +580,7 @@ export async function renameSession(id: string, name: string): Promise<SessionRe
     const renamed: SessionRecord = { ...saved!, name: trimmedName, title: trimmedName,
       createdAt: saved!.createdAt ?? saved!.updatedAt ?? now, updatedAt: now };
     await writeSessionFile(historyPath(id), renamed);
-    return restoreRecord(renamed);
+    return restoreSessionImages(renamed);
   });
 }
 
@@ -532,10 +599,14 @@ async function readSessionFile(id: string): Promise<SessionRecord | null> {
 /** Load a session with image payloads restored from their sidecars. */
 export async function loadSession(id: string): Promise<SessionRecord | null> {
   const record = await readSessionFile(id);
-  return record ? restoreRecord(record) : null;
+  return record ? restoreSessionImages(record) : null;
 }
 
-async function restoreRecord(record: SessionRecord): Promise<SessionRecord> {
+/**
+ * Re-attach image payloads to a session record as stored, for example one returned by
+ * `listSessions()`, which keeps sidecar references rather than image data.
+ */
+export async function restoreSessionImages(record: SessionRecord): Promise<SessionRecord> {
   const cache = new Map<string, Promise<string | undefined>>();
   const messages = await Promise.all(record.messages.map(async message => ({
     ...message, content: await restoreBlocks(message.content, cache),

@@ -4,9 +4,11 @@ import type { ScrollBoxControls } from "../ink/index.js";
 import wrapText from "../ink/wrap-text.js";
 import { getToolLabel, getToolSummary, getMcpServerName } from "../utils/tool-labels.js";
 import type { DiffLine } from "../utils/diff.js";
+import type { QueuePosition } from "../agent/confirmation-queue.js";
 import { getTheme } from "../config/theme.js";
 import { KeybindingResolver, normalizeKeyEvent, type Keybindings } from "../config/keybindings.js";
 import { terminalToolValue } from "../utils/display-path.js";
+import { resolveShellCwd } from "../utils/shell-cwd.js";
 import { describeBackgroundConfirmation, detailViewport, parseBackgroundConfirmInput } from "./background-confirmation.js";
 import { type ConfirmResult, MAX_FEEDBACK_LENGTH, countGraphemes, truncateGraphemes } from "../agent/loop.js";
 import { isEscapeResidue } from "./input-prompt.js";
@@ -44,6 +46,8 @@ interface Props {
   detachAvailable?: boolean;
   /** Terminal rows the prompt may fill, after what the app shows under it. */
   availableRows?: number;
+  /** This prompt's place among the queued ones, shown only when others are waiting. */
+  queuePosition?: QueuePosition | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -91,7 +95,7 @@ function wordBoundsAt(text: string, offset: number): [number, number] {
 }
 
 /** Prompts the user to approve or reject a pending tool action. */
-export default function ToolConfirm({ toolName, input, diffLines, mcpServerName, onConfirm, subagentTask, explicitApprovalOnly, alwaysApprovesOnce, keybindings, warning, detachAvailable, availableRows }: Props) {
+export default function ToolConfirm({ toolName, input, diffLines, mcpServerName, onConfirm, subagentTask, explicitApprovalOnly, alwaysApprovesOnce, keybindings, warning, detachAvailable, availableRows, queuePosition }: Props) {
   const detachResolver = React.useRef(new KeybindingResolver(keybindings, ["detachSession"]));
   const keyResolver = React.useRef(new KeybindingResolver(keybindings, ["cancel", "submit", "clearInput", "deleteWordBackward"]));
   usePointerMotion();
@@ -585,14 +589,20 @@ export default function ToolConfirm({ toolName, input, diffLines, mcpServerName,
   const mcpServer = mcpServerName ?? getMcpServerName(toolName);
   const theme = getTheme();
 
+  const shellDir = shellCommand !== undefined && typeof input.cwd === "string" ? resolveShellCwd(input.cwd) : undefined;
   /** Formats non-edit arguments into a compact confirmation preview. */
   const details = Object.entries(input)
     .filter(([k]) => k !== "old_string" && k !== "new_string" && k !== "content")
     .map(([k, v]) => {
+      if (k === "cwd" && shellDir !== undefined) {
+        // Show where the command starts, not the raw argument; flag directories outside the workspace.
+        const text = `  in ${shellDir.dir}${shellDir.outside ? " (outside workspace)" : ""}`;
+        return { key: k, text, truncated: false, warn: shellDir.outside };
+      }
       const formatted = terminalToolValue(k, v);
       const truncated = formatted.length > 80;
       const val = truncated ? formatted.slice(0, 80) + "..." : formatted;
-      return { key: k, text: `  ${k}: ${k === "command" && shellCommand !== undefined ? visibleCommand(val) : val}`, truncated };
+      return { key: k, text: `  ${k}: ${k === "command" && shellCommand !== undefined ? visibleCommand(val) : val}`, truncated, warn: false };
     });
 
   // Long diffs scroll in a region sized to the rows the rest of the prompt leaves free.
@@ -638,13 +648,16 @@ export default function ToolConfirm({ toolName, input, diffLines, mcpServerName,
       {subagentTask && (
         <Text dimColor>Subagent "{subagentTask}" requests:</Text>
       )}
-      <Text bold color="yellow">
-        Allow {label}?{mcpServer ? <Text dimColor bold={false}>{` (MCP: ${mcpServer})`}</Text> : null}
+      <Text bold color="yellow" wrap="truncate-end">
+        Allow {label}?
+        {/* Before the MCP server name, so a header cut to one row drops the server name first. */}
+        {queuePosition && queuePosition.total > 1 ? <Text dimColor bold={false}>{` (${queuePosition.position} of ${queuePosition.total})`}</Text> : null}
+        {mcpServer ? <Text dimColor bold={false}>{` (MCP: ${mcpServer})`}</Text> : null}
       </Text>
       {summary && <Text dimColor>  {summary}</Text>}
       {shellCommand === undefined ? (
         details.length > 0 && <Text dimColor>{details.map(({ text }) => text).join("\n")}</Text>
-      ) : details.map(({ key, text, truncated }) => key !== "command" ? <Text key={key} dimColor>{text}</Text> : (
+      ) : details.map(({ key, text, truncated, warn }) => key !== "command" ? <Text key={key} dimColor={!warn} color={warn ? "red" : undefined}>{text}</Text> : (
         <React.Fragment key={key}>
             <HoverText dimColor onClick={clickCommand}>{commandExpanded ? "  command:" : text}</HoverText>
             {(commandExpanded || truncated) && <Text dimColor>{commandExpanded ? "  [E] Collapse" : "  [E]xpand"}</Text>}

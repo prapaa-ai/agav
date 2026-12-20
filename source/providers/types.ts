@@ -65,7 +65,7 @@ export type StreamEvent =
   | { type: "message_start" }
   | { type: "message_end"; stopReason: string }
   | { type: "usage"; inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number }
-  | { type: "retry"; message: string; delayMs?: number }
+  | { type: "retry"; message: string; delayMs?: number; reason?: string; attempt?: number; maxRetries?: number }
   | { type: "error"; error: Error };
 
 export interface ToolSchema {
@@ -104,4 +104,9 @@ export interface LLMProvider {
    * to fill in manually — prompting on every network blip would be noise.
    */
   isContextWindowConfirmedMissing?(model: string): boolean;
+  /**
+   * True when usage for `model` counts cached input apart from `inputTokens`
+   * (Anthropic-style), so a request's input size is the sum of the three.
+   */
+  reportsCachedInputSeparately?(model: string): boolean;
 }

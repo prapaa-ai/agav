@@ -31,6 +31,12 @@ export interface EnrolledPolicy {
    * org gateway. Stored encrypted at rest with the rest of this record.
    */
   gatewayToken?: string;
+  /**
+   * OIDC (or SAML-brokered) identity token used as Bearer auth against the
+   * opt-in Agav Cloud Platform API (`/api/v1/*`). Encrypted at rest alongside
+   * the rest of this record and cleared on `agav logout`.
+   */
+  idToken?: string;
   /** Control-plane address this policy was issued by, for refresh. */
   controlPlane?: string;
   /** Subject the policy was issued for (informational). */

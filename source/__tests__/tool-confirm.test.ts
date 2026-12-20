@@ -11,6 +11,7 @@ import Ink from "../ink/ink.js";
 import ToolConfirm from "../components/tool-confirm.js";
 import { DEFAULT_KEYBINDINGS } from "../config/keybindings.js";
 import stringWidth from "string-width";
+import { resolveShellCwd } from "../utils/shell-cwd.js";
 
 const writeClipboardMock = vi.mocked(writeClipboard);
 const prefixWidth = stringWidth("Feedback for agent: ");
@@ -116,6 +117,21 @@ describe("ToolConfirm shell commands", () => {
       expect(ui.getFrame()).toBe(compact);
       expect(ui.onConfirm).not.toHaveBeenCalled();
     } finally { ui.instance.unmount(); }
+  });
+
+  it("labels where a run_command starts, flagging a directory outside the workspace", async () => {
+    const outside = await mount({ toolName: "run_command", input: { command: "npm test", cwd: ".." } });
+    try {
+      expect(outside.getFrame()).toContain(`in ${resolveShellCwd("..").dir} (outside workspace)`);
+      expect(outside.onConfirm).not.toHaveBeenCalled();
+    } finally { outside.instance.unmount(); }
+
+    const inside = await mount({ toolName: "run_command", input: { command: "npm test", cwd: "source" } });
+    try {
+      const frame = inside.getFrame();
+      expect(frame).toContain(`in ${resolveShellCwd("source").dir}`);
+      expect(frame).not.toContain("outside workspace");
+    } finally { inside.instance.unmount(); }
   });
 
   it.each(["run_command", "skill_shell_block"])("only hints when the %s compact preview is truncated", async (toolName) => {
@@ -1405,7 +1421,8 @@ describe("ToolConfirm clickable controls", () => {
     });
 
     it("answers the control under the pointer after a resize", async () => {
-      const input = { path: "test.txt", content: "data" };
+      // The path's summary line wraps at the narrow width, so the controls move down.
+      const input = { path: "source/some/longer/path/test.txt", content: "data" };
       const { instance, stdin, stdout, onConfirm } = await mount({ input }, { columns: 80, rows: 60 });
       try {
         const before = cellOf(instance, "[N]o");
@@ -1451,6 +1468,44 @@ describe("ToolConfirm reused across prompts", () => {
     } finally {
       errors.mockRestore();
       instance.unmount();
+    }
+  });
+});
+
+describe("ToolConfirm queue position", () => {
+  const headerLine = (frame: string) => frame.split("\n").find((line) => line.includes("Allow ")) ?? "";
+
+  it("shows the prompt's place in the header when more are waiting", async () => {
+    const { instance, getFrame } = await mount({ queuePosition: { position: 2, total: 4 } });
+    try {
+      expect(headerLine(getFrame())).toMatch(/Allow .*\? \(2 of 4\)/);
+    } finally {
+      instance.unmount();
+    }
+  });
+
+  it("shows no position for a single prompt and keeps the prompt's height", async () => {
+    const single = await mount({ queuePosition: { position: 1, total: 1 } });
+    const queued = await mount({ queuePosition: { position: 1, total: 3 } });
+    try {
+      expect(headerLine(single.getFrame())).not.toContain(" of ");
+      expect(queued.getFrame().split("\n")).toHaveLength(single.getFrame().split("\n").length);
+    } finally {
+      single.instance.unmount();
+      queued.instance.unmount();
+    }
+  });
+
+  it("keeps a long header to one row in a narrow terminal", async () => {
+    const toolName = "a_long_server_name_for_this_test__run_a_tool";
+    const single = await mount({ toolName, input: {} }, { columns: 40 });
+    const queued = await mount({ toolName, input: {}, queuePosition: { position: 12, total: 14 } }, { columns: 40 });
+    try {
+      expect(queued.getFrame().split("\n")).toHaveLength(single.getFrame().split("\n").length);
+      expect(headerLine(queued.getFrame())).toContain("Allow Run a tool? (12 of 14) (MCP: ");
+    } finally {
+      single.instance.unmount();
+      queued.instance.unmount();
     }
   });
 });
