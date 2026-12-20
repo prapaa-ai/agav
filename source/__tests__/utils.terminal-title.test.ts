@@ -1,6 +1,6 @@
 import { join, sep } from "node:path";
 import { describe, expect, it } from "vitest";
-import { canSetTerminalTitle, createTerminalTitle, formatTerminalTitle } from "../utils/terminal-title.js";
+import { canSetTerminalTitle, createTerminalTitle, formatTerminalTitle, LONG_TURN_BELL_MS, ringAttentionBell } from "../utils/terminal-title.js";
 
 function fakeStream(isTTY = true) {
   const writes: string[] = [];
@@ -68,5 +68,43 @@ describe("createTerminalTitle", () => {
     const { writes, stream } = fakeStream(isTTY);
     expect(createTerminalTitle(stream, enabled, env)).toBeUndefined();
     expect(writes).toEqual([]);
+  });
+});
+
+describe("ringAttentionBell", () => {
+  it("rings on approval prompts by default and when set to approvals or always", () => {
+    for (const mode of [undefined, "approvals", "always"] as const) {
+      const { writes, stream } = fakeStream(true);
+      expect(ringAttentionBell(stream, mode, "confirm", undefined, { TERM: "xterm" })).toBe(true);
+      expect(writes).toEqual(["\x07"]);
+    }
+  });
+
+  it("never rings when off, non-TTY, or TERM=dumb", () => {
+    const off = fakeStream(true);
+    expect(ringAttentionBell(off.stream, "off", "confirm", undefined, { TERM: "xterm" })).toBe(false);
+    expect(off.writes).toEqual([]);
+
+    const nonTty = fakeStream(false);
+    expect(ringAttentionBell(nonTty.stream, "always", "confirm", undefined, { TERM: "xterm" })).toBe(false);
+    expect(nonTty.writes).toEqual([]);
+
+    const dumb = fakeStream(true);
+    expect(ringAttentionBell(dumb.stream, "always", "confirm", undefined, { TERM: "dumb" })).toBe(false);
+    expect(dumb.writes).toEqual([]);
+  });
+
+  it("rings on turn_end only when always and duration exceeds 30s", () => {
+    const approvalsMode = fakeStream(true);
+    expect(ringAttentionBell(approvalsMode.stream, "approvals", "turn_end", LONG_TURN_BELL_MS + 1, { TERM: "xterm" })).toBe(false);
+    expect(approvalsMode.writes).toEqual([]);
+
+    const shortTurn = fakeStream(true);
+    expect(ringAttentionBell(shortTurn.stream, "always", "turn_end", LONG_TURN_BELL_MS, { TERM: "xterm" })).toBe(false);
+    expect(shortTurn.writes).toEqual([]);
+
+    const longTurn = fakeStream(true);
+    expect(ringAttentionBell(longTurn.stream, "always", "turn_end", LONG_TURN_BELL_MS + 1, { TERM: "xterm" })).toBe(true);
+    expect(longTurn.writes).toEqual(["\x07"]);
   });
 });

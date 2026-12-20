@@ -79,7 +79,7 @@ import { getSandboxName, isSandboxRequired, runInSandbox } from "./utils/sandbox
 import { getCurrentBranchLabel } from "./utils/git.js";
 import { resolvedCwd } from "./utils/fs.js";
 import { formatWorkspaceSegment } from "./utils/workspace-label.js";
-import { formatTerminalTitle, type TerminalTitle } from "./utils/terminal-title.js";
+import { formatTerminalTitle, ringAttentionBell, type TerminalTitle, type TerminalTitleActivity } from "./utils/terminal-title.js";
 import { basename } from "node:path";
 import { expandFileMentions, estimateMentionedFilesForWarning } from "./utils/file-mentions.js";
 import { terminalRelativePaths } from "./utils/display-path.js";
@@ -450,10 +450,23 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
   }, [isLoading]);
   const workspaceLabel = formatWorkspaceSegment(basename(process.cwd()), branchLabel);
 
-  const titleActivity = pendingConfirmation || pendingContextWindowRequest ? "confirm" : isLoading ? "running" : "idle";
+  const titleActivity: TerminalTitleActivity = pendingConfirmation || pendingContextWindowRequest ? "confirm" : isLoading ? "running" : "idle";
+  const prevTitleActivityRef = useRef<TerminalTitleActivity>(titleActivity);
+  const turnStartedAtRef = useRef<number | null>(null);
   useEffect(() => {
+    const prev = prevTitleActivityRef.current;
+    prevTitleActivityRef.current = titleActivity;
     terminalTitle?.set(formatTerminalTitle(sessionName, banner.projectDir ?? resolvedCwd(), titleActivity));
-  }, [terminalTitle, sessionName, titleActivity, banner.projectDir]);
+    if (titleActivity === "running" && prev !== "running") {
+      turnStartedAtRef.current = Date.now();
+    } else if (titleActivity === "confirm" && prev !== "confirm") {
+      ringAttentionBell(process.stdout, config.attentionBell, "confirm");
+    } else if (titleActivity === "idle" && prev === "running") {
+      const elapsed = turnStartedAtRef.current === null ? 0 : Date.now() - turnStartedAtRef.current;
+      turnStartedAtRef.current = null;
+      ringAttentionBell(process.stdout, config.attentionBell, "turn_end", elapsed);
+    }
+  }, [terminalTitle, sessionName, titleActivity, banner.projectDir, config.attentionBell]);
 
   const [systemMessages, setSystemMessages] = useState<DisplayMessage[]>([]);
   const [feedback, setFeedback] = useState<SessionNotice[]>([]);

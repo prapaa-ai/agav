@@ -40,6 +40,8 @@ export interface AgavHooks {
   preCommit?: string;
 }
 
+export type AttentionBellMode = "off" | "approvals" | "always";
+
 export interface AgavConfig {
   provider: "anthropic" | "openai" | "openrouter" | "nvidia" | "deepseek" | "ollama" | "gemini" | "vertex-ai";
   model: string;
@@ -80,6 +82,8 @@ export interface AgavConfig {
   showThinking?: boolean;
   /** Set to false to stop Agav from setting the terminal window/tab title. */
   terminalTitle?: boolean;
+  /** Terminal bell policy for approval prompts and long turns. Defaults to "approvals". */
+  attentionBell?: AttentionBellMode;
   /** Set to true to print the one-line session summary on interactive exit. Defaults to false. */
   exitSummary?: boolean;
   /** Customized footer layout (which segments show and their order). Reconciled
@@ -246,6 +250,11 @@ export const PROJECT_CONFIG_TEMPLATE = {
     description: "Whether to show the session name or project directory, and whether a turn is running or waiting for approval, in the terminal window/tab title. The previous title is restored on exit. Defaults to true.",
     type: "boolean",
     eg: true,
+  },
+  attentionBell: {
+    description: 'When to ring the terminal bell (BEL): "approvals" rings once when a tool approval becomes pending, "always" also rings when a turn longer than 30 seconds finishes, and "off" disables it. Defaults to "approvals".',
+    type: "string",
+    eg: "approvals",
   },
   exitSummary: {
     description: "Whether to print a one-line summary of the session (duration, turns, files edited, token usage) above the resume hint when an interactive session exits. Defaults to false.",

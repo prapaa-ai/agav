@@ -29,6 +29,34 @@ export function canSetTerminalTitle(stream: { isTTY?: boolean }, env: NodeJS.Pro
   return stream.isTTY === true && env.TERM !== "dumb";
 }
 
+export type AttentionBellMode = "off" | "approvals" | "always";
+
+export const LONG_TURN_BELL_MS = 30_000;
+
+/**
+ * Write BEL (\x07) to `stream` when the terminal supports it and the
+ * configured `attentionBell` policy allows the transition.
+ */
+export function ringAttentionBell(
+  stream: Pick<NodeJS.WriteStream, "write" | "isTTY">,
+  mode: AttentionBellMode | undefined,
+  event: "confirm" | "turn_end",
+  turnDurationMs?: number,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const effective = mode ?? "approvals";
+  if (effective === "off" || !canSetTerminalTitle(stream, env)) return false;
+  if (event === "confirm") {
+    stream.write("\x07");
+    return true;
+  }
+  if (effective === "always" && (turnDurationMs ?? 0) > LONG_TURN_BELL_MS) {
+    stream.write("\x07");
+    return true;
+  }
+  return false;
+}
+
 export interface TerminalTitle {
   set(title: string): void;
   /** Pop the title saved at startup. Later calls to set and restore do nothing. */
