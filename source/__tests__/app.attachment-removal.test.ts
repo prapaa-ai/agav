@@ -10,6 +10,10 @@ const boundary = vi.hoisted(() => ({
   submit: vi.fn(),
   largePaste: undefined as ((text: string) => void) | undefined,
   busy: false,
+  contextWindow: undefined as number | undefined,
+  tokenCount: 0,
+  toolSchemas: [] as Array<{ name: string; description?: string; inputSchema?: Record<string, unknown> }>,
+  fallbackSystemPrompt: "",
 }));
 
 vi.mock("../providers/registry.js", () => ({ createProvider: () => null }));
@@ -32,6 +36,7 @@ vi.mock("../plugins/loader.js", () => ({ loadPlugins: async () => [] }));
 vi.mock("../skills/loader.js", () => ({ loadSkills: async () => [], getCachedSkills: () => [] }));
 vi.mock("../agents/loader.js", () => ({ loadAgents: async () => [], getCachedAgents: () => [], setCachedAgents: vi.fn() }));
 vi.mock("../utils/system-prompt.js", () => ({
+  buildSystemPrompt: async () => boundary.fallbackSystemPrompt,
   refreshStableContext: async () => "",
   refreshVolatileContext: async () => ({ context: "" }),
   formatTurnContext: () => "",
@@ -61,7 +66,15 @@ vi.mock("../hooks/use-agent.js", () => ({
     agentCommands: [],
     tokenUsage: { inputTokens: 0, outputTokens: 0 },
     pendingConfirmation: null,
-    conversation: { getMessages: () => [] },
+    conversation: {
+      getMessages: () => [],
+      getContextWindow: () => boundary.contextWindow,
+      get tokenCount() { return boundary.tokenCount; },
+    },
+    toolRegistry: {
+      list: () => boundary.toolSchemas.map((schema) => ({ schema })),
+      getSchemas: () => boundary.toolSchemas,
+    },
     submit: boundary.submit,
     cancel: vi.fn(),
   }),
@@ -106,7 +119,7 @@ async function mount() {
     await instance.waitUntilRenderFlush();
   };
   await settle();
-  return { instance, stdin, settle };
+  return { instance, stdin, chunks, settle };
 }
 
 describe("App attachment removal submission", () => {
@@ -114,6 +127,10 @@ describe("App attachment removal submission", () => {
     boundary.submit.mockReset().mockResolvedValue(true);
     boundary.largePaste = undefined;
     boundary.busy = false;
+    boundary.contextWindow = undefined;
+    boundary.tokenCount = 0;
+    boundary.toolSchemas = [];
+    boundary.fallbackSystemPrompt = "";
   });
 
   it("excludes a removed attachment when Delete and Enter arrive in the same read", async () => {
@@ -127,7 +144,7 @@ describe("App attachment removal submission", () => {
       await ui.settle();
 
       // Move caret to position 0 (before tile #1).
-      for (let i = 0; i < 80; i++) {
+      for (let i = 0; i < 120; i++) {
         ui.stdin.emit("data", Buffer.from("\x1b[D"));
       }
       await ui.settle();
@@ -140,6 +157,51 @@ describe("App attachment removal submission", () => {
       expect(submittedText).toContain("#2");
       expect(submittedText).not.toContain("#1");
       expect(submittedBlocks).toEqual([{ type: "text", text: payload2 }]);
+    } finally {
+      ui.instance.unmount();
+    }
+  });
+
+  it("shows a short warning before send when a paste exceeds most of the remaining context", async () => {
+    boundary.contextWindow = 1000;
+    boundary.tokenCount = 200;
+    const ui = await mount();
+    try {
+      const largePayload = "word ".repeat(600);
+      boundary.largePaste!(largePayload);
+      await ui.settle();
+
+      const rendered = ui.chunks.join("");
+      expect(rendered).toContain("exceeds remaining context");
+      expect(rendered).toContain("~800 left");
+      expect(boundary.submit).not.toHaveBeenCalled();
+    } finally {
+      ui.instance.unmount();
+    }
+  });
+
+  it("accounts for tool schemas and fallback system prompt before the first turn", async () => {
+    boundary.contextWindow = 8000;
+    boundary.tokenCount = 0;
+    boundary.fallbackSystemPrompt = "system ".repeat(1500);
+    boundary.toolSchemas = [
+      {
+        name: "read_file",
+        description: "schema ".repeat(2000),
+        inputSchema: { type: "object", properties: { path: { type: "string" } } },
+      },
+    ];
+    const ui = await mount();
+    try {
+      // ~2.6k tokens: would be < 50% of 8k alone, but crosses the threshold once
+      // the fallback system prompt + built-in tool schema occupancy are subtracted.
+      const payload = "word ".repeat(2000);
+      boundary.largePaste!(payload);
+      await ui.settle();
+
+      const rendered = ui.chunks.join("");
+      expect(rendered).toContain("remaining context");
+      expect(boundary.submit).not.toHaveBeenCalled();
     } finally {
       ui.instance.unmount();
     }

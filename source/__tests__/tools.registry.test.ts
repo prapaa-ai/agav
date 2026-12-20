@@ -63,6 +63,15 @@ describe("tools/registry", () => {
     expect(execute).toHaveBeenCalledWith({ action: "start" }, context);
   });
 
+  it("forwards onOutput callback even without signal or environment", async () => {
+    const registry = new ToolRegistry();
+    const execute = vi.fn(async () => ({ output: "ok", isError: false }));
+    registry.register({ schema: { name: "run_command", description: "test", inputSchema: { type: "object", properties: {} } }, execute });
+    const context = { onOutput: vi.fn() };
+    await registry.execute("run_command", { command: "echo hi" }, context);
+    expect(execute).toHaveBeenCalledWith({ command: "echo hi" }, context);
+  });
+
   it("executes tools and wraps thrown errors", async () => {
     const registry = new ToolRegistry();
     const okTool: ToolDefinition = {

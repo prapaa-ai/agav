@@ -20,13 +20,31 @@ function contextCap(): number {
   return Number.isSafeInteger(override) && override > 0 ? override : CONTEXT_CAP;
 }
 
+/** Permanent 4xx responses (e.g. 401/403/404/405) will not change on retry. */
+function isPermanentShowFailure(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const status = (error as { status_code?: unknown }).status_code;
+  return (
+    typeof status === "number" &&
+    status >= 400 &&
+    status < 500 &&
+    status !== 408 &&
+    status !== 429
+  );
+}
+
+interface ModelInfo {
+  contextSize: number;
+  supportsThinking: boolean;
+}
+
 export class OllamaProvider implements LLMProvider {
   readonly name = "ollama";
   private client: Ollama;
   private host: string;
   private apiKey?: string;
-  /** Resolved context size per model, so /api/show is only hit once each. */
-  private contextSizes = new Map<string, number>();
+  /** Resolved model info per model, so /api/show is only hit once each. */
+  private modelInfos = new Map<string, ModelInfo>();
 
   constructor(host: string, apiKey?: string) {
     this.host = host;
@@ -64,17 +82,18 @@ export class OllamaProvider implements LLMProvider {
    * targets the real limit instead of the generic name-based fallback.
    */
   async getContextWindow(model: string): Promise<number | undefined> {
-    return this.resolveContextSize(model);
+    return (await this.resolveModelInfo(model)).contextSize;
   }
 
   // Use as much context as the model was trained for, bounded so a large model
   // does not allocate a KV cache the machine cannot hold.
-  private async resolveContextSize(model: string): Promise<number> {
-    const cached = this.contextSizes.get(model);
+  private async resolveModelInfo(model: string): Promise<ModelInfo> {
+    const cached = this.modelInfos.get(model);
     if (cached) return cached;
 
     const cap = contextCap();
     let trained = cap;
+    let supportsThinking = false;
 
     try {
       const info = await this.client.show({ model });
@@ -87,13 +106,26 @@ export class OllamaProvider implements LLMProvider {
       if (typeof match?.[1] === "number" && match[1] > 0) {
         trained = match[1];
       }
-    } catch {
-      // Older servers or restricted endpoints — fall back to the cap.
+      const capabilities = info.capabilities;
+      // Older/Ollama-compatible servers may omit capabilities or send another shape.
+      supportsThinking =
+        Array.isArray(capabilities) && capabilities.includes("thinking");
+    } catch (error) {
+      // Older servers or restricted endpoints — fall back to the cap and omit think.
+      const fallback: ModelInfo = { contextSize: cap, supportsThinking: false };
+      // Cache permanent 4xx responses, but retry transient network/5xx failures.
+      if (isPermanentShowFailure(error)) {
+        this.modelInfos.set(model, fallback);
+      }
+      return fallback;
     }
 
-    const size = Math.min(trained, cap);
-    this.contextSizes.set(model, size);
-    return size;
+    const resolved: ModelInfo = {
+      contextSize: Math.min(trained, cap),
+      supportsThinking,
+    };
+    this.modelInfos.set(model, resolved);
+    return resolved;
   }
 
   // Adapt Ollama's chat stream to the shared event format while smoothing over model-specific tool-call quirks.
@@ -111,7 +143,7 @@ export class OllamaProvider implements LLMProvider {
     let onStreamAbort: (() => void) | undefined;
     try {
       const client = this.getClient(params.signal);
-      const numCtx = await this.resolveContextSize(params.model);
+      const modelInfo = await this.resolveModelInfo(params.model);
       if (params.signal?.aborted) {
         throw params.signal.reason ?? new Error("Aborted");
       }
@@ -120,10 +152,10 @@ export class OllamaProvider implements LLMProvider {
         messages,
         tools,
         stream: true,
-        think: true,
+        ...(modelInfo.supportsThinking ? { think: true } : {}),
         options: {
           num_predict: params.maxTokens ?? 16384,
-          num_ctx: numCtx,
+          num_ctx: modelInfo.contextSize,
         },
       });
 

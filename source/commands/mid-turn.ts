@@ -9,6 +9,7 @@
  */
 export const MID_TURN_SAFE_COMMANDS = new Set([
   "help",
+  "keys",
   "exit",
   "detach",
   "loop",

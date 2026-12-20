@@ -33,6 +33,8 @@ interface Props {
   onPaste?: (text: string, insertLabel: (label: string) => void) => void;
   /** Whether App is tracking a compact paste eligible for immediate-repeat expansion. */
   canExpandPaste?: boolean;
+  /** Short pre-send warning shown when an attachment uses most of the remaining context window. */
+  attachmentWarning?: string | null;
   onRemoveAttachment?: (id?: number) => void;
   onClearAttachments?: () => void;
   /** Resyncs pending attachments from the tile IDs present after undo/redo. */
@@ -319,7 +321,7 @@ interface EditSnapshot {
 const MAX_UNDO_HISTORY = 200;
 
 /** Renders the interactive prompt with history, completion, and paste handling. */
-export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPaste, canExpandPaste = false, onRemoveAttachment, onClearAttachments, onSyncAttachments, onRegisterInsert, onRegisterReplace, onRegisterRead, onRegisterExpand, onOpenAttachment, onNotice, disabled, readOnly = false, ownsVoiceControls, suppressHistory = false, commands = [], keybindings, enhancedKeyboard = false, resumeUserMessages, agentLock, agentNames = [] }: Props) {
+export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPaste, canExpandPaste = false, attachmentWarning, onRemoveAttachment, onClearAttachments, onSyncAttachments, onRegisterInsert, onRegisterReplace, onRegisterRead, onRegisterExpand, onOpenAttachment, onNotice, disabled, readOnly = false, ownsVoiceControls, suppressHistory = false, commands = [], keybindings, enhancedKeyboard = false, resumeUserMessages, agentLock, agentNames = [] }: Props) {
   const { isRawModeSupported } = useStdin();
   const { stdout } = useStdout();
   const { suspendTerminal } = useApp();
@@ -1536,6 +1538,9 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
       )}
       {canExpandPaste && (
         <Text dimColor>  paste again to expand</Text>
+      )}
+      {attachmentWarning && (
+        <Text color="yellow">  ⚠ {attachmentWarning}</Text>
       )}
       {isMultiline && (
         <Box marginTop={1}>
