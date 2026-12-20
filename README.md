@@ -1,143 +1,169 @@
+<div align="center">
+
 # Agav
 
-**Terminal-native autonomous agent for real repositories and projects**
+**SOTA coding agent. Zero vendor lock-in. Half the token bill.**
 
-**[Documentation: https://docs.agav.dev](https://docs.agav.dev)**
+An open-source, single-binary terminal coding agent that runs across Anthropic, OpenAI, Gemini, Vertex AI, OpenRouter, NVIDIA NIM, and local models—built to stop wasting tokens without sacrificing frontier performance.
 
-[![Version](https://img.shields.io/github/package-json/v/prapaa-ai/agav?label=version&color=blueviolet)](https://github.com/prapaa-ai/agav/releases/latest)&nbsp;[![Terminal-Bench 2.1](https://img.shields.io/badge/Terminal--Bench_2.1-84.7%25-2ea44f?logo=speedtest&logoColor=white)](https://github.com/harbor-framework/terminal-bench-2-1/pull/225)&nbsp;[![SWE-bench-Live Lite](https://img.shields.io/badge/SWE--bench--Live_Lite-62.0%25-2ea44f?logo=speedtest&logoColor=white)](https://swe-bench-live.github.io/#leaderboard-lite)&nbsp;[![Docs](https://img.shields.io/badge/Docs-docs.agav.dev-orange?logo=safari&logoColor=white)](https://docs.agav.dev)&nbsp;[![Discord](https://img.shields.io/badge/Discord-Join%20Us-5865F2?logo=discord&logoColor=white)](https://discord.com/invite/bqDaTQ9ZNS)&nbsp;[![X](https://img.shields.io/badge/X-@agav__dev-black?logo=x&logoColor=white)](https://x.com/agav_dev)&nbsp;[![YouTube](https://img.shields.io/badge/YouTube-@agav--dev-red?logo=youtube&logoColor=white)](https://www.youtube.com/@agav-dev)&nbsp;[![Reddit](https://img.shields.io/badge/Reddit-r/agav-ff4500?logo=reddit&logoColor=white)](https://www.reddit.com/r/agav/)&nbsp;[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+[![Version](https://img.shields.io/github/package-json/v/prapaa-ai/agav?label=version&color=blueviolet)](https://github.com/prapaa-ai/agav/releases/latest)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+[![Terminal-Bench 2.1](https://img.shields.io/badge/Terminal--Bench%202.1-84.7%25-brightgreen)](https://github.com/harbor-framework/terminal-bench-2-1/pull/225)
+[![SWE-bench-Live Lite](https://img.shields.io/badge/SWE--bench--Live%20Lite-62.0%25-brightgreen)](https://swe-bench-live.github.io/#leaderboard-lite)
 
+[60-Second Start](#your-first-60-seconds) · [Why Not Vendor CLIs](#why-agav-vs-claude-code--codex) · [Cost & Observability](#cut-your-token-bill-without-downgrading) · [Benchmarks](#benchmarks) · [Docs](https://docs.agav.dev)
 
+</div>
 
-![Agav preview](https://www.agav.dev/preview.gif)
+![Agav switching models mid-session, editing code, and running tests in the terminal](https://www.agav.dev/preview.gif)
 
-## Install
+---
 
-No Node.js required. One command, self-contained binary:
+## Why Agav (vs. Claude Code & Codex)
 
+**Claude Code** and **Codex CLI** are built by model labs to sell *their* tokens. Their business model gives them zero incentive to let you mix providers, route routine work to free local models, or cut your cross-model API spend.
+
+Agav separates **your coding harness** from **your model vendor**—so you keep one workflow, one permission model, and one set of reusable skills as models leapfrog each other every month.
+
+| Capability | Agav | Claude Code | Codex CLI |
+| :--- | :--- | :--- | :--- |
+| **Providers** | Anthropic, OpenAI, Gemini, Vertex AI, OpenRouter, NVIDIA NIM, Ollama, `llama.cpp` | Anthropic only | OpenAI-first |
+| **Mid-session model switching** | `/model`, `/fast`, `/deep` in the same session | Locked to Claude family | Locked to OpenAI family |
+| **Local / air-gapped models** | Native Ollama + OpenAI-compatible (`llama.cpp`, LM Studio, MLX) | No | Limited / BYO proxy |
+| **Unified cost & spend control** | Single harness across cheap, local & frontier models | Single-vendor billing | Single-vendor billing |
+| **Per-tool OS sandboxing** | macOS Seatbelt, Linux Bubblewrap, Windows Restricted Token | OS-dependent | Seatbelt / Landlock |
+| **Runtime** | Self-contained binary (no Node.js) | Node.js / native | Native / Node.js |
+| **License** | Apache 2.0 (fully open source) | Closed source | Apache 2.0 |
+
+---
+
+## Your First 60 Seconds
+
+### 1. Install (no Node.js required)
+
+**macOS / Linux:**
 ```bash
 curl -fsSL https://agav.dev/install.sh | bash
 ```
 
-Windows PowerShell:
-
+**Windows (PowerShell):**
 ```powershell
 irm https://www.agav.dev/install.ps1 | iex
 ```
 
-Windows Command Prompt:
+<details>
+<summary>Windows CMD & prebuilt binaries</summary>
 
 ```bat
-curl -fsSL https://agav.dev/install.cmd -o install.cmd
-install.cmd
-del install.cmd
+curl -fsSL https://agav.dev/install.cmd -o install.cmd && install.cmd && del install.cmd
 ```
+Or download binaries directly from [GitHub Releases](https://github.com/prapaa-ai/agav/releases).
 
-Download binaries or pre-releases from [Releases](../../releases). See [docs.agav.dev/getting-started/installation](https://docs.agav.dev/getting-started/installation) for detailed installation steps.
+</details>
 
-## **Free daily usage**
-OpenRouter and NVIDIA NIM offer free daily LLM API credits, no paid plan required. [Create free OpenRouter API key](https://openrouter.ai/keys) · [Create free NVIDIA NIM API key](https://build.nvidia.com/)
+### 2. Run read-only in any repo (free to try)
 
-## Run
+No paid plan required—start with free daily API credits from [OpenRouter](https://openrouter.ai/keys) or [NVIDIA NIM](https://build.nvidia.com/), or point straight at Ollama:
 
 ```bash
-agav
+cd your-repo
+agav --deny-writes
 ```
 
-Pick a provider and model, or use defaults:
+Try this first prompt:
+> `Trace one command from its entry point to the handler, list the files involved, and show the test that covers it.`
+
+### 3. Switch to edits when you trust the plan
+
+Run `/permission` to switch from read-only to **ask** mode, then:
+> `Find an edge case that test misses. Add a regression test, run it, and explain the diff.`
+
+---
+
+## Cut Your Token Bill Without Downgrading
+
+Paying frontier-model prices to grep files, read stack traces, and retry failing builds burns money fast. Agav cuts spend at two layers—while giving you **single-harness observability** across every provider you use:
+
+1. **Right-size the model mid-session:** Configure `/fast` (local Ollama, Flash, or budget API models) for codebase exploration and boilerplate, then hit `/deep` (Claude, GPT, or Gemini frontier models) for the hard architectural diff—**without losing session context, plans, or tool history**.
+2. **Harness-level token discipline:**
+   * **97% prompt cache reuse** (measured in our Terminal-Bench 2.1 study) to avoid paying fresh-input rates on repeated repo context.
+   * **Isolated subagents** so noisy file exploration doesn't bloat your primary context window.
+   * **Repair-loop interruption & retry caps** to stop agents from burning $5 repeating the same broken fix.
+   * **Plan-preserving `/compact`** to reclaim context on long debugging sessions without forgetting where you are.
+3. **One harness, clear observability:** Instead of splitting sessions and token spend across three vendor CLIs and disconnected billing dashboards, every tool call, permission decision, session export, and model switch lives in one inspectable workflow.
+
+---
+
+## Benchmarks
+
+### 1. Frontier-Grade Accuracy (Public Submissions)
+
+Agav matches top coding harnesses when configured for maximum capability:
+
+* **Terminal-Bench 2.1:** **84.7%** (377/445 trials, ±0.84%) · [Submission PR](https://github.com/harbor-framework/terminal-bench-2-1/pull/225) · [Reproduce](benchmarks/README.md)
+* **SWE-bench-Live Lite:** **62.0%** (186/300) · [Leaderboard](https://swe-bench-live.github.io/#leaderboard-lite) · [Submission](https://github.com/SWE-bench-Live/submission/blob/main/submissions/lite/agav/gpt-5.5)
+
+### 2. Controlled Cost-Efficiency Study (Same Model, Same Rates)
+
+How much does the **harness alone** affect your bill? In our [Terminal-Bench 2.1 cost study](https://agav.dev/research/cost-efficiency), we held the model (`GPT-5.6 Luna`, max reasoning) and token pricing constant across 89 tasks × 5 trials (445 runs):
+
+| Harness | Total Est. Spend (445 trials) | Median Cost / Trial | Trials Passed |
+| :--- | ---: | ---: | ---: |
+| **Agav** (cost-controlled run) | **$122.86 (-49.1%)** | **15.2¢** | 269/445 (60.4%) |
+| Codex 0.144.1 | $241.45 | — | 341/445 (76.6%) |
+
+> **Full transparency:** We publish raw task-level telemetry, cache-hit rates (97.0% cached input share), and limitations in [the study](https://agav.dev/research/cost-efficiency). The cost-controlled run above traded pass rate for strict spend/retry caps—distinct from our 84.7% accuracy submission above. Totals include failed trials.
+
+---
+
+## Built for Real Engineering Workflows
+
+* **OS-level per-tool sandboxing:** Commands run inside macOS Seatbelt, Linux Bubblewrap, or Windows Restricted Token with granular approval (`ask`, `auto-accept`, `deny-writes`)—not an all-or-nothing shell toggle.
+* **Scriptable CI & pipelines:** Run headless with per-tool permissions and optional JSON Schema output:
+  ```bash
+  agav run "Explain how this project is built. Do not modify any files."
+  cat error.log | agav -P "Explain this error and suggest a fix."
+  ```
+* **Sessions that survive:** Resume, branch, search, export, `/undo`, and persist cross-session project memory.
+* **Reusable skills:** Turn team debugging routines and repo rules into portable skills shared across teammates and CI—regardless of which model wins next quarter.
+
+---
+
+## Local Models
+
+Run completely offline with Ollama:
 
 ```bash
-agav --provider openai --model gpt-4o
-agav --provider openrouter --model openrouter/free
-agav --provider nvidia --model meta/muse-glimmer-30b
 agav --provider ollama --model llama3.2
 ```
 
-Non-interactive for scripts and CI:
+<details>
+<summary>Connect to llama.cpp, LM Studio, or MLX (OpenAI-compatible local servers)</summary>
 
-```bash
-agav run "List the files in this repository and explain its structure. Do not modify anything."
-agav -P "what does this project do?"
-cat error.log | agav -P "explain this error"
-```
-
-Keep it current:
-
-```bash
-agav update
-```
-
-### Run local models through an OpenAI-compatible API
-
-Agav can connect to a local inference server using `--provider openai --openai-api chat`. For example, serve a GGUF model with [llama.cpp](https://github.com/ggml-org/llama.cpp):
+Serve any tool-calling GGUF model with [llama.cpp](https://github.com/ggml-org/llama.cpp):
 
 ```bash
 llama-server -m /path/to/model.gguf --alias local-model --port 8080
 ```
 
-In another terminal, point Agav at that server:
+Point Agav at your local server (`openai` selects the wire protocol; inference stays 100% local):
 
 ```bash
 OPENAI_BASE_URL=http://127.0.0.1:8080/v1 OPENAI_API_KEY=local \
   agav --provider openai --openai-api chat --model local-model
 ```
 
-Here, `openai` selects the API format; inference runs locally, not on OpenAI's servers. `local` is a placeholder for an unauthenticated server. If your server requires authentication, use its actual key.
+See the [Local Models Guide](docs/docs/getting-started/local-models.md) for LM Studio and Apple Silicon MLX setup.
 
-[LM Studio](https://lmstudio.ai/docs/developer/openai-compat) loads and runs GGUF models and, on Apple Silicon, MLX models locally. Agav connects to LM Studio's OpenAI-compatible Chat Completions endpoint using `--provider openai --openai-api chat` (there is no `--provider mlx`). Start LM Studio's local server, use `http://127.0.0.1:1234/v1` (the default), and pass the model ID shown by LM Studio. See the [GGUF and MLX setup guide](docs/docs/getting-started/local-models.md#serve-a-gguf-or-mlx-model-with-lm-studio) for step-by-step instructions. For Agav to use tools, the model and chat template must support tool calling.
-
-## Why harness efficiency matters
-
-AI coding costs are often a harness problem, not just a model problem.
-
-Agav is built to make every model call count. It reuses cached context, limits repeated work, interrupts unproductive repair loops, bounds retries and budgets, and keeps subagent exploration isolated instead of repeatedly sending the same repository context.
-
-In a Terminal-Bench 2.1 cost study using GPT-5.6 Luna at the same rates, Agav had a 15.2¢ median estimated trial cost across 89 tasks and used 49.1% less total spend than Codex. The savings came from measured cache reuse and controls around context, retries, and budgets.
-
-This is a cost result, not a claim of higher accuracy: in that comparison, Agav passed 60.4% of trials versus 76.6% for Codex. We publish the methodology, telemetry, task-level data, implementation references, and limitations in [The economics of coding with Agav](https://agav.dev/research/cost-efficiency).
-
-You own it. Agav is Apache 2.0 open source, with no lock-in, hidden telemetry, or closed hosted runtime required.
-
-You choose the brain. Use Anthropic, OpenAI, OpenRouter, NVIDIA NIM, Gemini, Vertex AI, or Ollama. Switch models mid-session with /model, use local models with Ollama, or route through OpenRouter.
-
-You control the data and actions. API keys are encrypted, local-first operation is supported, tools have per-action permissions, and commands can run in a sandbox on macOS and Linux.
-
-You can verify the work. Agav creates and tracks plans, keeps sessions resumable, supports human approval for destructive actions, and provides non-interactive modes for CI, with optional JSON Schema output in print mode.
-
-## Benchmarks and cost evidence
-
-* Top #1-verified on SWE-bench-Live Lite — 62.0% 186/300, you can view [leaderboard](https://swe-bench-live.github.io/#leaderboard-lite) and its [public submission](https://github.com/SWE-bench-Live/submission/blob/main/submissions/lite/agav/gpt-5.5).
-* Terminal-Bench 2.1 accuracy — 84.7% [377/445 trials ±0.84%](https://github.com/harbor-framework/terminal-bench-2-1/pull/225). This submission's PR is under review.
-* Terminal-Bench 2.1 cost study — 15.2¢ median estimated trial cost and 49.1% lower total spend than Codex at matched GPT-5.6 Luna rates across 89 tasks. See the [full methodology and limitations](https://agav.dev/research/cost-efficiency).
-
-## Highlights
-
-* **Providers** — switch mid-session with `/model`. Fast `/fast` and deep `/deep` shortcuts.
-* **Non-interactive mode** — `agav run` and `agav --print` with per-tool permissions; print mode supports optional JSON Schema output.
-* **Sessions that survive** — resume, branch, name, search and export. `/compact` reclaims context without losing plans, and `/permission` switches between ask, auto-accept, and deny-writes mid-session and sticks on resume.
-* **Skills & Agents** — reusable instruction bundles and installable service agents from a marketplace. Delegate scoped work to fresh-context subagents.
-* **Memory** — cross-session memories per project: user preferences, feedback, project decisions, references.
-* **Voice input** — `/voice` dictates an editable prompt with offline, English-only transcription. No FFmpeg, Python, or extra setup.
-* **Background jobs** — opt-in `run_background_job` and `/job` keep long-running commands and cron schedules alive beyond a single turn.
-* **Repository-aware editing** — LSP queries, notebook support, test running, `/undo`, and planning UI.
-
-## Quick links
-
-* [Quick start](https://docs.agav.dev/getting-started/quick-start)
-* [CLI reference](https://docs.agav.dev/reference/cli)
-* [Tools, skills & agents](https://docs.agav.dev/features)
-* [Workflows & automation](https://docs.agav.dev/workflows)
-* [Changelog](https://github.com/prapaa-ai/agav/releases)
-
-## Community
-
-[![Discord](https://img.shields.io/badge/Discord-Join%20Us-5865F2?logo=discord&logoColor=white)](https://discord.com/invite/bqDaTQ9ZNS)&nbsp;[![X](https://img.shields.io/badge/X-@agav__dev-black?logo=x&logoColor=white)](https://x.com/agav_dev)&nbsp;[![YouTube](https://img.shields.io/badge/YouTube-@agav--dev-red?logo=youtube&logoColor=white)](https://www.youtube.com/@agav-dev)&nbsp;[![Reddit](https://img.shields.io/badge/Reddit-r/agav-ff4500?logo=reddit&logoColor=white)](https://www.reddit.com/r/agav/)
-
-Email: contact@agav.dev
-
-## License
-
-[Apache 2.0](LICENSE)
+</details>
 
 ---
 
-*Documentation source lives in* [`docs/`](./docs/)*. To run locally:* `cd docs && npm install && npm run dev`*.*
+## Documentation & Community
+
+* **Docs:** [Quick Start](https://docs.agav.dev/getting-started/quick-start) · [CLI Reference](https://docs.agav.dev/reference/cli) · [Tools, Skills & Agents](https://docs.agav.dev/features) · [CI & Automation](https://docs.agav.dev/workflows) · [Security](https://docs.agav.dev/reference/security) · [Contributing](CONTRIBUTING.md)
+* **Community:** [![Discord](https://img.shields.io/badge/Discord-Join%20Us-5865F2?logo=discord&logoColor=white)](https://discord.com/invite/bqDaTQ9ZNS) [![X](https://img.shields.io/badge/X-@agav__dev-black?logo=x&logoColor=white)](https://x.com/agav_dev) [![YouTube](https://img.shields.io/badge/YouTube-@agav--dev-red?logo=youtube&logoColor=white)](https://www.youtube.com/@agav-dev) [![Reddit](https://img.shields.io/badge/Reddit-r/agav-ff4500?logo=reddit&logoColor=white)](https://www.reddit.com/r/agav/)
+
+Licensed under [Apache 2.0](LICENSE) · Partnerships & inquiries: contact@agav.dev
+
+[![SPONSORED BY E2B FOR STARTUPS](https://img.shields.io/badge/SPONSORED%20BY-E2B%20FOR%20STARTUPS-ff3001?style=for-the-badge&labelColor=black)](https://e2b.dev/startups)

@@ -198,7 +198,7 @@ export async function runLoginCommand(
       controlPlane,
     }, controller.signal);
     const session = await enroll(controlPlane, proof, controller.signal);
-    await persistSession(session);
+    await persistSession({ ...session, idToken: proof.idToken });
     // Resolve the success sink SOLELY from the post-enrollment effective config
     // (admin-shipped file > the just-persisted policy), with the env fallback
     // applied downstream by recordAuditEvent. We must NOT fall back to the

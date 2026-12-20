@@ -82,10 +82,11 @@ Because the key fields are removed from project config, a value like `openaiApiK
 | `hideAbsolutePath` | When `true`, hide absolute paths in terminal output, showing relative paths instead |
 | `showThinking` | When `true`, stream the model's reasoning text (toggle at runtime with Ctrl+T by default; Cmd+T also works on macOS in terminals that report Cmd) |
 | `terminalTitle` | Default `true`: set the terminal window/tab title to `Agav · <session name or project directory>`, prefixed with `…` while a turn runs and `!` while a confirmation waits. The previous title is saved on the terminal's title stack and restored on exit. Never set when stdout is not a TTY or `TERM=dumb`. Set to `false` to leave the title alone |
+| `exitSummary` | Default `false`: print a one-line summary of the session (duration, turns, files edited, token usage) above the resume hint when an interactive session exits |
 | `effort` | `minimal`, `low`, `medium`, `high`, or `max`; invalid values fall back to `medium` |
 | `maxTokens` | Maximum output tokens per model response |
 | `maxIterations` | Maximum agent/tool iterations per prompt; must be a positive integer; can be overridden at startup with `--max-turns` or `-c maxIterations` for the current session |
-| `errorRetries` | Transient provider retries; must be zero or greater |
+| `errorRetries` | Maximum retries after a transient provider failure (default `5`, `0` disables retries). Agav retries HTTP 408, 409, 429 and 5xx unless `x-should-retry` overrides the status. It honors delays up to two minutes and returns the error immediately for longer waits. It never replays partial output or tool calls. |
 | `providerIdleTimeout` | Idle timeout in milliseconds waiting for provider stream activity (positive safe integer 1–2147483647). When unset, `null`, or `"disabled"`, Agav adds no timer and retains provider SDK defaults. Can be overridden at startup with `--provider-idle-timeout`. |
 | `permissionMode` | `ask`, `auto-accept`, or `deny-writes` |
 | `sandboxRequired` | Refuse `run_command` and `run_tests` executions without an OS-level sandbox; does not prevent startup. Default `true` on Windows, `false` elsewhere. Global config only. See [Requiring a sandbox](/reference/security#requiring-a-sandbox). |

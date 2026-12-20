@@ -33,7 +33,7 @@ Ordinary immediate slash dispatch requires **no pending attachments**. With atta
 | `/help --search <query>` | Find loaded commands by a literal phrase in their name or description, ignoring case. |
 | `/help --category <name>` | List loaded commands in a built-in category, ignoring case. Omit the name to see available categories. |
 | `/clear`, `/new` | Start a clean chat without deleting saved sessions. |
-| `/model [name]` | Open the model picker or switch to a specific model. In the picker, press Ctrl+Y to copy the highlighted model ID or drag to copy selected text. Enter selects the model and switches provider when needed. If the conversation already fills 80% or more of the new model's known context window, the confirmation includes a warning to run `/compact`. |
+| `/model [name]` | Open the model picker or switch to a specific model. In the picker, press Ctrl+Y to copy the highlighted model ID or drag to copy selected text. Each provider's model list is reused for 10 minutes within a session, also by `/model <name>`; press Ctrl+R in the picker to refetch the lists, and changed credentials or provider settings refetch automatically. Enter selects the model and switches provider when needed. If the conversation already fills 80% or more of the new model's known context window, the confirmation includes a warning to run `/compact`. |
 | `/effort [minimal\|low\|medium\|high\|max]` | Show or set reasoning effort. Run bare `/effort` to open an interactive picker with the current level highlighted; without an interactive terminal it prints the current level. |
 | `/fast`, `/deep` | Switch to the current provider's fast or most capable model shortcut. Vertex AI `/deep` requires location `global`, `us`, or `eu`; regional locations are rejected without changing the model or location. Like `/model`, warns when the conversation nearly fills or exceeds the new model's context window. |
 | `/compact [instructions]` | Summarize older conversation content to free context-window space. Optional instructions say what the summary must keep, e.g. `/compact keep the API design decisions`. They only shape the summary; which messages are dropped does not change. |
@@ -104,7 +104,7 @@ Ordinary immediate slash dispatch requires **no pending attachments**. With atta
 
 | Command | Purpose |
 | --- | --- |
-| `/customize` | Open the customization interface to show, hide, and reorder footer (status bar) segments. Use the mouse wheel to move through entries, left-click an entry to open/select it, and left-click a checkbox to toggle it. Changes apply to the footer live and persist across sessions in the `statusBar` config field. Interactive terminal sessions only. |
+| `/customize` | Open the customization interface to show, hide, and reorder footer (status bar) segments. Use the mouse wheel to move through entries, left-click an entry to open/select it, and left-click a checkbox to toggle it. Changes apply to the footer live and persist across sessions in the `statusBar` config field. If saving fails, a warning appears and the layout applies to this session only. Interactive terminal sessions only. |
 
 ## Account
 

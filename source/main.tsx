@@ -7,6 +7,7 @@ import type { FetchedModel } from "./commands/model.js";
 import type { AgavRunUsage } from "./utils/trajectory.js";
 import type { OutputSchema } from "./utils/output-schema.js";
 import type { ProviderName } from "./config/startup.js";
+import type { SessionExitSummary } from "./utils/turn-summary.js";
 
 const KNOWN_FLAGS = [
   "--help", "-h", "--version", "-v", "--provider", "-p", "--model", "-m",
@@ -139,8 +140,8 @@ export function parseArgs(argv: string[]) {
       continue;
     }
     
-    if (flags.workflows) {
-      // Workflow operands/options belong to its own strict parser. Global flags go before workflows.
+    if (flags.workflows || flags.cloud) {
+      // Workflow / cloud operands and options belong to their own strict parsers.
       flags._.push(arg);
     } else if ((arg === "--help" || arg === "-h") && flags.job) {
       // `agav job [tick|daemon] --help` is handled by job-cli's own usage output.
@@ -348,8 +349,11 @@ export function parseArgs(argv: string[]) {
     } else if (arg === "job" && !subcommandSeen) {
       flags.job = true;
       subcommandSeen = true;
+    } else if (arg === "cloud" && !subcommandSeen) {
+      flags.cloud = true;
+      subcommandSeen = true;
     } else if (arg.startsWith("-")) {
-      if (subcommandSeen && (flags.agents || flags.skills || flags.mcp || flags.sessions || flags.job || flags.login || flags.logout)) {
+      if (subcommandSeen && (flags.agents || flags.skills || flags.mcp || flags.sessions || flags.job || flags.cloud || flags.login || flags.logout)) {
         flags._.push(arg);
       } else {
         const suggestion = findClosestFlag(arg);
@@ -402,7 +406,7 @@ export function parseArgs(argv: string[]) {
   // no other subcommand is active, so an argument to another command (for example
   // `agav mcp logout <name>`) is never mistaken for the enterprise subcommand.
   const anotherSubcommand = flags.update || flags.agents || flags.skills ||
-    flags.sessions || flags.mcp || flags.run || flags.job || flags.workflows || flags.print;
+    flags.sessions || flags.mcp || flags.run || flags.job || flags.cloud || flags.workflows || flags.print;
   if (!anotherSubcommand && !flags.login && !flags.logout && (pos[0] === "login" || pos[0] === "logout")) {
     flags[pos[0]] = true;
     pos.shift();
@@ -410,7 +414,7 @@ export function parseArgs(argv: string[]) {
 
   // These dispatch (and exit) before any session overlay exists, so a -c override
   // would be silently dropped. Reject instead.
-  const earlyExit = flags.login ? "login" : flags.logout ? "logout" : flags.job ? "job" : flags.mcp ? "mcp" : flags.workflows ? "workflows" : "";
+  const earlyExit = flags.login ? "login" : flags.logout ? "logout" : flags.job ? "job" : flags.cloud ? "cloud" : flags.mcp ? "mcp" : flags.workflows ? "workflows" : "";
   if (earlyExit && flags.configOverrides?.length) {
     const keys = (flags.configOverrides as ConfigOverride[]).map((o) => o.path.join(".")).join(", ");
     const hint = flags.login ? " Use --control-plane <url> to choose the control plane." : "";
@@ -418,7 +422,7 @@ export function parseArgs(argv: string[]) {
     process.exit(1);
   }
 
-  if (!flags.update && !flags.agents && !flags.skills && !flags.sessions && !flags.mcp && !flags.run && !flags.job && !flags.workflows && !flags.print && !flags.login && !flags.logout && pos.length > 0) {
+  if (!flags.update && !flags.agents && !flags.skills && !flags.sessions && !flags.mcp && !flags.run && !flags.job && !flags.cloud && !flags.workflows && !flags.print && !flags.login && !flags.logout && pos.length > 0) {
      process.stderr.write(`error: unexpected arguments: ${pos.join(" ")}\n`);
      process.exit(1);
   }
@@ -954,6 +958,13 @@ export async function main() {
     return;
   }
 
+  // Remote Agav Cloud platform sessions: agav cloud <command>
+  if (flags.cloud) {
+    const { runCloudCli } = await import("./cli/cloud-cli.js");
+    process.exit(await runCloudCli([...(flags._ as string[])]));
+    return;
+  }
+
   // Agent management: agav agents <command>
   if (flags.agents) {
     const { runAgentsCommand } = await import("./cli/agents-cli.js");
@@ -1450,17 +1461,23 @@ export async function main() {
   /** Print the most recent resumable session and any background job notices. */
   async function showResumeHint() {
     try {
-      const { listSessions } = await import("./config/history.js");
-      const sessions = await listSessions();
+      const { findLatestSession } = await import("./config/history.js");
+      const latestSession = await findLatestSession();
       const jobLines = await Promise.race([
         backgroundJobExitLines(),
         new Promise<string[]>((resolve) => setTimeout(() => resolve([]), 2000).unref()),
       ]);
       const lines: string[] = [];
+      const exitSummary = config.exitSummary ? exitSummaryRef.current?.() : null;
+      if (exitSummary) {
+        const { formatSessionSummary } = await import("./utils/turn-summary.js");
+        const summaryLine = formatSessionSummary(exitSummary);
+        if (summaryLine) lines.push(summaryLine);
+      }
       if (detachedSessionRef.current) {
         lines.push(`Session ${detachedSessionRef.current} continues in the background.`);
         lines.push(`To resume: agav --resume ${detachedSessionRef.current}`);
-      } else if (sessions.length > 0) lines.push(`To resume: agav --resume ${sessions[0]!.id}`);
+      } else if (latestSession) lines.push(`To resume: agav --resume ${latestSession.id}`);
       lines.push(...jobLines);
       if (lines.length > 0) process.stderr.write(`\n${lines.map((line) => dim(line)).join("\n")}\n\n`);
     } catch { }
@@ -1477,6 +1494,7 @@ export async function main() {
   });
   const shutdownRef: { current: (() => Promise<void>) | null } = { current: null };
   const detachedSessionRef: { current: string | null } = { current: null };
+  const exitSummaryRef: { current: (() => SessionExitSummary) | null } = { current: null };
   let unmount: (() => void) | undefined;
   let signalShutdown: Promise<void> | undefined;
   const handleSignal = () => {
@@ -1519,7 +1537,7 @@ export async function main() {
     import("./app.js"),
   ]);
 
-  const instance = render(<App config={config} keybindings={keybindings} resumeMessages={resumeMessages} resumeExportContext={resumeSelection} resumeSessionId={resumeSessionId} resumeTokenUsage={resumeTokenUsage} resumeUsageAttribution={resumeUsageAttribution} resumeCompacted={resumeCompacted} resumeSessionName={initialSessionName} resumePermissionMode={resumePermissionMode} resumeDraft={resumeDraft} resumeRuntime={resumeRuntime} repoBranch={repoBranch ?? undefined} enhancedKeyboard={enhancedKeyboard} showChangelogOnLaunch={showChangelogOnLaunch} startupWarning={startupWarning} shutdownRef={shutdownRef} detachedSessionRef={detachedSessionRef} terminalTitle={terminalTitle} />, {
+  const instance = render(<App config={config} keybindings={keybindings} resumeMessages={resumeMessages} resumeExportContext={resumeSelection} resumeSessionId={resumeSessionId} resumeTokenUsage={resumeTokenUsage} resumeUsageAttribution={resumeUsageAttribution} resumeCompacted={resumeCompacted} resumeSessionName={initialSessionName} resumePermissionMode={resumePermissionMode} resumeDraft={resumeDraft} resumeRuntime={resumeRuntime} repoBranch={repoBranch ?? undefined} enhancedKeyboard={enhancedKeyboard} showChangelogOnLaunch={showChangelogOnLaunch} startupWarning={startupWarning} shutdownRef={shutdownRef} detachedSessionRef={detachedSessionRef} exitSummaryRef={exitSummaryRef} terminalTitle={terminalTitle} />, {
     // App owns Ctrl+C so foreground workflows can abort and checkpoint before exit.
     exitOnCtrlC: false,
     // Alt-screen keeps the UI self-contained (no scrollback pollution, no

@@ -34,6 +34,19 @@ describe("renderMarkdown ordered lists", () => {
     expect(cont.indexOf("continued")).toBe(item.indexOf("item"));
   });
 
+  it("realigns an item's paragraph that follows its nested list", () => {
+    const column = (md: string, text: string) => {
+      const line = plain(renderMarkdown(md)).split("\n").find((l) => l.includes(text))!;
+      return line.indexOf(text);
+    };
+    const afterBullets = "9. nine\n10. ten\n\n    - sub\n\n    after sub para\n11. eleven";
+    expect(column(afterBullets, "after sub para")).toBe(column(afterBullets, "ten"));
+    const afterNumbered = "1. one\n\n   1. x\n   2. y\n\n   after nested para\n2. two";
+    expect(column(afterNumbered, "after nested para")).toBe(column(afterNumbered, "one"));
+    // The nested list itself keeps its own indent.
+    expect(column(afterNumbered, "1. x")).toBeGreaterThan(column(afterNumbered, "one"));
+  });
+
   it("leaves bulleted lists with nested ordered lists numbered from 1", () => {
     expect(lines("- bullet\n  1. inner\n  2. inner2\n- b2")).toEqual(["• bullet", "1. inner", "2. inner2", "• b2"]);
   });

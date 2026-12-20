@@ -574,6 +574,28 @@ describe("real sandbox enforcement (per-OS)", () => {
       expect(readFileSync(marker, "utf8")).toBe("wrote");
     });
 
+    it("starts in a directory outside the workspace and still cannot write there (control: workspace write succeeds)", async (ctx) => {
+      guard(ctx);
+      // Positive control: the same start directory can write into the workspace.
+      const inside = join(env.workdir, "from-workdir-control.txt");
+      const control = await runInSandbox({
+        command: `printf ok > ${JSON.stringify(inside)} && echo WROTE_INSIDE`,
+        cwd: env.workdir, workdir: env.writableOutside, forceBackend: "seatbelt", ...RUN,
+      });
+      expect(control.error).toBeNull();
+      expect(control.stdout).toContain("WROTE_INSIDE");
+      expect(existsSync(inside)).toBe(true);
+
+      const forbidden = join(env.writableOutside, "from-workdir.txt");
+      const r = await runInSandbox({
+        command: "pwd && printf x > from-workdir.txt && echo WROTE_OUTSIDE",
+        cwd: env.workdir, workdir: env.writableOutside, forceBackend: "seatbelt", ...RUN,
+      });
+      expect(r.stdout).toContain(realpathSync(env.writableOutside)); // started there
+      expect(r.stdout).not.toContain("WROTE_OUTSIDE");
+      expect(existsSync(forbidden)).toBe(false);                      // and could not write there
+    });
+
     it("denies writes to the home directory (control: host CAN write there)", async (ctx) => {
       guard(ctx);
       // Positive control: the target dir is genuinely writable off-sandbox.
@@ -696,6 +718,28 @@ describe("real sandbox enforcement (per-OS)", () => {
       expect(r.stdout).toContain("WROTE");
       // The bind is read-write to the host, so the file is visible outside.
       expect(existsSync(marker)).toBe(true);
+    });
+
+    it("starts in a directory outside the workspace and still cannot write there (control: workspace write succeeds)", async (ctx) => {
+      const env = guard(ctx);
+      // Positive control: the same start directory can write into the workspace.
+      const inside = join(env.workdir, "from-workdir-control.txt");
+      const control = await runInSandbox({
+        command: `printf ok > ${JSON.stringify(inside)} && echo WROTE_INSIDE`,
+        cwd: env.workdir, workdir: env.writableOutside, forceBackend: "bubblewrap", ...RUN,
+      });
+      expect(control.error).toBeNull();
+      expect(control.stdout).toContain("WROTE_INSIDE");
+      expect(existsSync(inside)).toBe(true);
+
+      const forbidden = join(env.writableOutside, "from-workdir.txt");
+      const r = await runInSandbox({
+        command: "pwd && printf x > from-workdir.txt 2>/dev/null && echo WROTE_OUTSIDE || echo RO_OUTSIDE",
+        cwd: env.workdir, workdir: env.writableOutside, forceBackend: "bubblewrap", ...RUN,
+      });
+      expect(r.stdout).toContain(realpathSync(env.writableOutside)); // started there
+      expect(r.stdout).not.toContain("WROTE_OUTSIDE");
+      expect(existsSync(forbidden)).toBe(false);                      // and could not write there
     });
 
     it("preserves a /tmp checkout while hiding neighboring host temporary files", async (ctx) => {

@@ -548,7 +548,12 @@ function getMarked(): Marked {
               inNested = false;
               return tab + marker + line.slice(tab.length + 2);
             }
-            if (NESTED_LIST_ITEM_RE.test(line.slice(tab.length))) inNested = true;
+            const rest = line.slice(tab.length);
+            if (NESTED_LIST_ITEM_RE.test(rest)) inNested = true;
+            // This list's own continuation lines sit two spaces in, under the
+            // bullet's text, while nested lists sit deeper. A line back at that
+            // depth is the parent item's text again, so realign it.
+            else if (inNested && line.startsWith(tab) && /^ {0,2}\S/.test(rest)) inNested = false;
             if (inNested) return line;
             // Keep an item's continuation lines under its text.
             return pad && line.startsWith(tab) ? tab + pad + line.slice(tab.length) : line;
@@ -568,6 +573,32 @@ function getMarked(): Marked {
 // A line that opens a nested list item (bulleted or already numbered), after
 // the parent list's own indent has been removed.
 const NESTED_LIST_ITEM_RE = /^ +(?:\* |• |\d+\. )/;
+
+// marked keeps character references as written and marked-terminal decodes only
+// numeric ones and &amp; &lt; &gt; &quot; &#39;, so a named reference such as
+// &copy; or &mdash; reached the terminal verbatim. Decode the common named ones
+// in prose; anything not listed (including the five above) is left as is.
+// Invisible references such as &zwj;, &zwnj; and &shy; are left literal on
+// purpose, since terminals render them inconsistently.
+const NAMED_ENTITIES: Record<string, string> = {
+  nbsp: "\u00a0", copy: "©", reg: "®", trade: "™", deg: "°", plusmn: "±", times: "×", divide: "÷",
+  micro: "µ", para: "¶", sect: "§", middot: "·", bull: "•", hellip: "…", prime: "′", Prime: "″",
+  ndash: "–", mdash: "—", lsquo: "‘", rsquo: "’", sbquo: "‚", ldquo: "“", rdquo: "”", bdquo: "„",
+  laquo: "«", raquo: "»", lsaquo: "‹", rsaquo: "›", iexcl: "¡", iquest: "¿", cent: "¢", pound: "£",
+  yen: "¥", euro: "€", larr: "←", rarr: "→", uarr: "↑", darr: "↓", harr: "↔", lArr: "⇐", rArr: "⇒",
+  hArr: "⇔", ne: "≠", le: "≤", ge: "≥", asymp: "≈", infin: "∞", minus: "−", radic: "√", sum: "∑",
+  frac12: "½", frac14: "¼", frac34: "¾", sup1: "¹", sup2: "²", sup3: "³", check: "✓", hearts: "♥",
+  ensp: "\u2002", emsp: "\u2003", thinsp: "\u2009", apos: "'",
+  alpha: "α", beta: "β", gamma: "γ", delta: "δ", epsilon: "ε", theta: "θ", lambda: "λ", mu: "μ",
+  pi: "π", sigma: "σ", tau: "τ", phi: "φ", omega: "ω", Gamma: "Γ", Delta: "Δ", Theta: "Θ",
+  Lambda: "Λ", Pi: "Π", Sigma: "Σ", Phi: "Φ", Omega: "Ω",
+};
+
+function decodeNamedEntities(text: string): string {
+  return text.replace(/&([A-Za-z][A-Za-z0-9]*);/g, (match, name: string) =>
+    Object.hasOwn(NAMED_ENTITIES, name) ? NAMED_ENTITIES[name]! : match,
+  );
+}
 
 // Box-drawing characters used by the table renderer that must survive post-processing.
 const BOX_DRAWING_RE = /[┌┐└┘├┤┬┴┼─│╔╗╚╝╠╣╦╩╬═║]/;
@@ -607,6 +638,7 @@ export function renderMarkdown(text: string): string {
     const tokens = marked.lexer(renderMathInMarkdown(stripUnsupportedFenceLanguages(text), protectLiteral));
     marked.walkTokens(tokens, (token) => {
       if (token.type === "codespan") token.text = protectLiteral(token.text);
+      if (token.type === "text" && !("tokens" in token && token.tokens)) token.text = decodeNamedEntities(token.text);
       // A backslash escape (`\*`, `\_`, `` \` ``) is literal text: keep the
       // emphasis cleanup below from reading it as a marker.
       if (token.type === "escape") token.text = protectLiteral(token.text);

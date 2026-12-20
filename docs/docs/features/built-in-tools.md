@@ -105,7 +105,7 @@ Set `max_entries` to a positive integer to cap the number of entries shown; the 
 | `2` or higher | Files through that many subdirectory levels |
 | Omitted | Unrestricted depth, still subject to the file cap |
 
-Depth must be a non-negative safe integer; invalid values fail before traversal. By default, hidden source files and directories are skipped. Set `include_hidden: true` to include them. Common dependency, build, cache, and worktree directories are still skipped. The map stops at **200 source files** and reports that it may be incomplete whenever the cap is reached, even if exactly 200 files exist. Narrow `path` or `depth` rather than assuming the first map covered the whole repository. Explicit shallow requests avoid reading deeper source files as well as returning their symbols.
+Depth must be a non-negative safe integer; invalid values fail before traversal. By default, hidden source files and directories are skipped. Set `include_hidden: true` to include them. Common dependency, build, cache, and worktree directories are still skipped. The map stops at **200 source files** and reports that it may be incomplete whenever the cap is reached, even if exactly 200 files exist. Narrow `path` or `depth` rather than assuming the first map covered the whole repository. Explicit shallow requests avoid reading deeper source files as well as returning their symbols. When `include_symbols` is enabled, files larger than **512 KB** and files over **20 KB** detected as minified (an average line length over 500 characters, or more than half of the file on lines over 1,000 characters) are listed without symbols and marked with `(symbols skipped: >512 KB)` or `(symbols skipped: minified)`.
 
 ### `grep_search`
 
@@ -193,6 +193,8 @@ The file tools (`read_file`, `write_file`, `edit_file`) enforce path boundary ch
 ## Shell execution
 
 Shell commands have a 30-second default timeout and [bounded output](#output-limits-and-recovery). Agav auto-detects macOS Seatbelt, Linux Bubblewrap, or the Windows restricted-token helper (enabled by default on Windows); Docker can be requested as a `run_command` override.
+
+`run_command` accepts an optional `cwd`, an existing directory that sets where the command starts. Relative paths resolve against the current working directory. The sandbox's writable root stays the current workspace whatever `cwd` is, so a sibling project can be read and run but not written outside the workspace. Docker can only start inside the workspace and refuses other directories. A `cwd` outside the workspace is never covered by an allow rule, so it asks for approval (or is refused in a restricted allowlist mode), and the approval prompt shows the resolved directory.
 
 `run_command` streams stdout/stderr, so a large output no longer fails merely by exceeding the old shell buffer. Small results show stdout followed by stderr; oversized results and saved logs use observed arrival order across the two streams. Above 40,000 decoded UTF-8 bytes (or when status/separator formatting crosses that limit), it saves a log and returns a Unicode-safe head/tail preview. The shared registry can additionally truncate results exceeding 2,000 lines.
 
