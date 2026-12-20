@@ -3,13 +3,13 @@
   "reviewedAt": "2026-11-24T05:11:17Z",
   "owner": "prapaa-ai/security",
   "maxAgeDays": 30,
-  "scope": "Bun and recorded native component inventory (Bun runtime + vendored C libs, and the native voice helper's statically-linked C/C++ components); not an assertion that no advisories apply",
+  "scope": "Bun and recorded native component inventory (Bun runtime + its vendored third-party native libs, and the native voice helper's statically-linked C/C++ components); not an assertion that no advisories apply",
   "sources": {
     "bun": "oven-sh/bun",
-    "brotli": "google/brotli",
-    "c-ares": "c-ares/c-ares",
-    "zlib-ng": "zlib-ng/zlib-ng",
-    "libarchive": "libarchive/libarchive",
+    "lsquic": "litespeedtech/lsquic",
+    "ls-qpack": "litespeedtech/ls-qpack",
+    "lol-html": "cloudflare/lol-html",
+    "sqlite": "sqlite/sqlite",
     "whisper.cpp": "ggml-org/whisper.cpp",
     "miniaudio": "mackron/miniaudio"
   },

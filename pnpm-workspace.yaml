@@ -13,8 +13,10 @@ overrides:
   zod: 4.6.7
   body-parser: 2.4.0
   cross-spawn: 7.1.2
-  # vite is vitest's auto-installed peer, so no manifest pins it.
-  vite: 8.3.8
+  # vite is vitest's auto-installed peer, so no manifest pins it. vitest's
+  # peer range (^6.4.0 || ^7.0.0 || ^8.0.0) still admits vulnerable
+  # releases; 8.4.4 is the latest 8.x and unaffected by GHSA-p4f5-76q4-ffq7.
+  vite: 8.4.4
 
 allowBuilds:
   esbuild: true

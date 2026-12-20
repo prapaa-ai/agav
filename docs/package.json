@@ -13,19 +13,19 @@
     "docker:run": "docker run -p 3000:3000 docs-platform"
   },
   "dependencies": {
-    "@radix-ui/react-dialog": "^1.2.0",
-    "@radix-ui/react-dropdown-menu": "^2.1.25",
-    "@shikijs/rehype": "^4.5.0",
+    "@radix-ui/react-dialog": "^1.3.6",
+    "@radix-ui/react-dropdown-menu": "^2.3.1",
+    "@shikijs/rehype": "^4.6.1",
     "@tailwindcss/typography": "^0.5.20",
     "clsx": "^2.1.1",
     "flexsearch": "^0.8.212",
     "gray-matter": "^4.0.3",
-    "lucide-react": "1.55.0",
+    "lucide-react": "1.94.0",
     "mermaid": "^11.17.2",
-    "next": "^16.4.5",
+    "next": "~16.4.6",
     "next-themes": "^0.4.6",
-    "react": "19.3.0",
-    "react-dom": "19.3.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
     "rehype-autolink-headings": "^7.1.0",
     "rehype-slug": "^6.0.0",
     "rehype-stringify": "^10.0.1",
@@ -34,21 +34,21 @@
     "remark-parse": "^11.0.0",
     "remark-rehype": "^11.1.2",
     "sharp": "^0.35.5",
-    "shiki": "^4.5.0",
-    "tailwind-merge": "^3.7.0",
+    "shiki": "^4.6.1",
+    "tailwind-merge": "^3.7.3",
     "unified": "^11.0.5",
-    "unist-util-visit": "^5.1.0"
+    "unist-util-visit": "^5.2.0"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.3.3",
     "@types/hast": "^3.0.5",
     "@types/node": "^20.19.43",
-    "@types/react": "~19.3.0",
+    "@types/react": "~19.3.4",
     "@types/react-dom": "~19.3.0",
     "eslint": "^9.39.5",
-    "eslint-config-next": "16.4.5",
+    "eslint-config-next": "16.4.6",
     "tailwindcss": "^4.3.3",
-    "tsx": "^4.23.15",
+    "tsx": "^4.23.16",
     "typescript": "^5.9.3"
   },
   "pnpm": {
@@ -60,6 +60,6 @@
       "cross-spawn": "7.1.2",
       "semver@^7": ">=7.8.6"
     },
-    "overridesComment": "Force patched transitive deps: dompurify (>=3.5.0, GHSA-hrxw-jjj6-2g2j HIGH, GHSA-cg2g-xh64-v4q7 CRITICAL, GHSA-mrv2-3pqr-j5jr HIGH; via mermaid), zod (>=4.6.6, GHSA-mrhx-c7xc-m3w5; via eslint-plugin-react-hooks), postcss-selector-parser (>=6.1.5, GHSA-rj75-hqrm-r3gf; via @tailwindcss/typography), katex (>=0.18.2, GHSA-238p-pmpm-9mq7; via mermaid), cross-spawn (7.1.2, GHSA-ghv9-86vm-4v8m CRITICAL; via eslint), semver (^7 -> >=7.8.6, GHSA-rfgr-cjwv-66j6 MEDIUM; via sharp). Remove an entry once its dependents require a patched version on their own."
+    "overridesComment": "Force patched transitive deps: dompurify (>=3.5.0, GHSA-hrxw-jjj6-2g2j HIGH, GHSA-cg2g-xh64-v4q7 CRITICAL, GHSA-mrv2-3pqr-j5jr HIGH; via mermaid), zod (>=4.6.6, GHSA-mrhx-c7xc-m3w5; via eslint-plugin-react-hooks), postcss-selector-parser (>=6.1.5, GHSA-rj75-hqrm-r3gf; via @tailwindcss/typography), katex (>=0.18.2, GHSA-238p-pmpm-9mq7; via mermaid), cross-spawn (7.1.2, GHSA-ghv9-86vm-4v8m CRITICAL; via eslint), semver (^7 -> >=7.8.6, GHSA-rfgr-cjwv-66j6 MEDIUM; via @typescript-eslint/typescript-estree and is-bun-module from eslint-config-next, sharp now requires ^7.8.6 itself). Remove an entry once its dependents require a patched version on their own."
   }
 }

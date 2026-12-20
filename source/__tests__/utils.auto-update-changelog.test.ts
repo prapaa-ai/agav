@@ -299,11 +299,20 @@ describe("getChangelog full cached release notes", () => {
 
   it.each([
     "Installation\n------------",
-    "## Installation\n",
+    // No trailing newline: a blank line would end the title (see below).
+    "## Installation",
     '<details>\n<summary>Manual install</summary>\nHidden\n</details>',
   ])("keeps exact source slicing with repeated boundary syntax in reference metadata (%j)", async (boundary) => {
     const notes = `## Changes\n\n- Fixed [installer][setup].\n\n[setup]: https://example.com/docs "\n${boundary}\n"\n\n> ## Installation\n> Quoted example\n\n- Last fix`;
     await seed(`${notes}\n\n${boundary}\nHidden`);
+    expect(await getChangelog()).toBe(header + notes);
+  });
+
+  it("treats a heading after a blank line inside a would-be title as a real boundary", async () => {
+    // CommonMark forbids blank lines in link reference titles, so this is not
+    // reference metadata and the heading renders (and slices) as a heading.
+    const notes = `## Changes\n\n- Fixed [installer][setup].\n\n[setup]: https://example.com/docs "`;
+    await seed(`${notes}\n## Installation\n\n"\n\nHidden`);
     expect(await getChangelog()).toBe(header + notes);
   });
 

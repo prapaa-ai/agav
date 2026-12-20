@@ -10,10 +10,10 @@
     "cf-typegen": "wrangler types"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^5.20261003.1",
-    "typescript": "^5.9.3",
-    "vite": "^8.3.8",
-    "vitest": "~4.1.12",
-    "wrangler": "^4.147.0"
+    "@cloudflare/workers-types": "^5.20261217.1",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.4",
+    "vitest": "~5.1.2",
+    "wrangler": "^4.176.0"
   }
 }
