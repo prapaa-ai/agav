@@ -14,7 +14,7 @@ Built-in commands are grouped by when they dispatch while Agav is streaming, exe
 
 | Behavior | Commands |
 | --- | --- |
-| Immediate | `/help`, `/exit`, `/detach`, `/loop`, `/steer`, `/context`, `/usage`, `/status`, `/name`, `/copy`, `/export`, `/open`, `/debug`, `/changelog`, `/remember`, `/forget` |
+| Immediate | `/help`, `/keys`, `/exit`, `/detach`, `/loop`, `/steer`, `/context`, `/usage`, `/status`, `/name`, `/copy`, `/export`, `/open`, `/debug`, `/changelog`, `/remember`, `/forget` |
 | Deferred until idle | `/clear`, `/new`, `/model`, `/effort`, `/permission`, `/resume`, `/history`, `/search`, `/search-history`, `/watch`, `/branch`, `/compact`, `/memory`, `/fast`, `/deep`, `/undo`, `/plan`, `/schedule`, `/job`, `/workflows`, `/skills`, `/agents`, `/agent`, `/mcp`, `/customize`, `/login`, `/logout` |
 | Rejected while busy (never queued) | `/voice` |
 | Immediate app handlers (outside the registry) | `/ps <question>`, `/queue`, `/queue retry` |
@@ -32,6 +32,7 @@ Ordinary immediate slash dispatch requires **no pending attachments**. With atta
 | `/help [command]` | List available commands or show detailed usage for one command, including `/ps`. |
 | `/help --search <query>` | Find loaded commands by a literal phrase in their name or description, ignoring case. |
 | `/help --category <name>` | List loaded commands in a built-in category, ignoring case. Omit the name to see available categories. |
+| `/keys [filter]` | List every keyboard shortcut with its current keys and what it does, grouped by area. Bindings changed in `keybindings.json` are marked, and the file's path is shown at the end. A filter such as `/keys scroll` keeps the shortcuts whose action name, description, or keys contain it. See [Keybindings](/reference/keybindings). |
 | `/clear`, `/new` | Start a clean chat without deleting saved sessions. |
 | `/model [name]` | Open the model picker or switch to a specific model. In the picker, press Ctrl+Y to copy the highlighted model ID or drag to copy selected text. Each provider's model list is reused for 10 minutes within a session, also by `/model <name>`; press Ctrl+R in the picker to refetch the lists, and changed credentials or provider settings refetch automatically. Enter selects the model and switches provider when needed. If the conversation already fills 80% or more of the new model's known context window, the confirmation includes a warning to run `/compact`. |
 | `/effort [minimal\|low\|medium\|high\|max]` | Show or set reasoning effort. Run bare `/effort` to open an interactive picker with the current level highlighted; without an interactive terminal it prints the current level. |
@@ -104,7 +105,7 @@ Ordinary immediate slash dispatch requires **no pending attachments**. With atta
 
 | Command | Purpose |
 | --- | --- |
-| `/customize` | Open the customization interface to show, hide, and reorder footer (status bar) segments. Use the mouse wheel to move through entries, left-click an entry to open/select it, and left-click a checkbox to toggle it. Changes apply to the footer live and persist across sessions in the `statusBar` config field. Interactive terminal sessions only. |
+| `/customize` | Open the customization interface to show, hide, and reorder footer (status bar) segments. Use the mouse wheel to move through entries, left-click an entry to open/select it, and left-click a checkbox to toggle it. Changes apply to the footer live and persist across sessions in the `statusBar` config field. If saving fails, a warning appears and the layout applies to this session only. Interactive terminal sessions only. |
 
 ## Account
 
