@@ -168,8 +168,14 @@ function getOrStartServer(lang: string): LSPServer | null {
     sendRequest(server, "initialize", {
       processId: process.pid,
       rootUri: pathToFileURL(process.cwd()).href,
-      // Servers only send publishDiagnostics to clients that declare support for it.
-      capabilities: { textDocument: { publishDiagnostics: {} } },
+      // Servers only send publishDiagnostics to clients that declare support for it,
+      // and only return nested DocumentSymbol trees (vs flat SymbolInformation) when asked.
+      capabilities: {
+        textDocument: {
+          publishDiagnostics: {},
+          documentSymbol: { hierarchicalDocumentSymbolSupport: true },
+        },
+      },
     }).catch(() => {});
 
     return server;
@@ -293,13 +299,18 @@ function formatSymbols(result: unknown): string[] {
         kind?: unknown;
         range?: { start?: LSPPosition; end?: LSPPosition };
         location?: { range?: { start?: LSPPosition; end?: LSPPosition } };
+        containerName?: unknown;
         children?: unknown;
       };
       const name = typeof node.name === "string" && node.name.trim() ? node.name : "(unnamed)";
       const kind = SYMBOL_KINDS[Number(node.kind)] ?? `kind-${String(node.kind ?? "unknown")}`;
       const range = node.range ?? node.location?.range;
       const span = range ? ` [${formatPosition(range.start)}-${formatPosition(range.end)}]` : "";
-      lines.push(`${"  ".repeat(depth)}${name} (${kind})${span}`);
+      // Flat SymbolInformation carries its parent only as containerName.
+      const container = typeof node.containerName === "string" && node.containerName.trim()
+        ? ` in ${node.containerName}`
+        : "";
+      lines.push(`${"  ".repeat(depth)}${name} (${kind})${container}${span}`);
       if (Array.isArray(node.children)) walk(node.children, depth + 1);
     }
   };
@@ -430,12 +441,12 @@ export const lspTool: ToolDefinition = {
           const lines = formatSymbols(result);
           if (lines.length === 0) return { output: "No symbols found.", isError: false };
           const output = lines.join("\n");
-          return {
-            output: output.length > MAX_SYMBOL_CHARS
-              ? `${output.slice(0, MAX_SYMBOL_CHARS)}\n... (truncated)`
-              : output,
-            isError: false,
-          };
+          if (output.length <= MAX_SYMBOL_CHARS) return { output, isError: false };
+          // Cut on a line boundary so no symbol entry is half-rendered.
+          const cut = output.lastIndexOf("\n", MAX_SYMBOL_CHARS);
+          const kept = output.slice(0, cut > 0 ? cut : MAX_SYMBOL_CHARS);
+          const omitted = lines.length - kept.split("\n").length;
+          return { output: `${kept}\n... (truncated, ${omitted} more symbols)`, isError: false };
         }
 
         case "hover":

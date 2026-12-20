@@ -339,7 +339,6 @@ describe("lsp result formatting", () => {
   });
 });
 
-
 describe("lsp document_symbols", () => {
   const path = "source/tools/types.ts";
   const uri = pathToFileURL(resolve(path)).href;
@@ -396,7 +395,41 @@ describe("lsp document_symbols", () => {
     }));
     const result = await tool.execute({ path, operation: "document_symbols" });
     expect(result.isError).toBe(false);
-    expect(result.output.endsWith("\n... (truncated)")).toBe(true);
-    expect(result.output.length).toBeLessThanOrEqual(12_000 + "\n... (truncated)".length);
+    const lines = result.output.split("\n");
+    const footer = lines.pop()!;
+    const kept = lines.join("\n");
+    expect(kept.length).toBeLessThanOrEqual(12_000);
+    // Truncation happens on a line boundary: every kept line is a complete entry.
+    for (const line of lines) expect(line).toMatch(/^symbolWithAVeryLongName\d+ \(function\) \[\d+:1-\d+:2\]$/);
+    expect(footer).toBe(`... (truncated, ${2000 - lines.length} more symbols)`);
+  });
+
+  it("keeps the parent of flat SymbolInformation results via containerName", async () => {
+    response = [
+      { name: "Widget", kind: 5, location: { uri, range: { start: { line: 0, character: 0 }, end: { line: 3, character: 1 } } } },
+      {
+        name: "render", kind: 6, containerName: "Widget",
+        location: { uri, range: { start: { line: 1, character: 2 }, end: { line: 2, character: 3 } } },
+      },
+    ];
+    expect(await tool.execute({ path, operation: "document_symbols" })).toEqual({
+      output: "Widget (class) [1:1-4:2]\nrender (method) in Widget [2:3-3:4]",
+      isError: false,
+    });
+  });
+
+  it("declares hierarchical documentSymbol support so real servers return nested trees", async () => {
+    response = [];
+    await tool.execute({ path, operation: "document_symbols" });
+    const { capabilities } = requests[0]!.params as {
+      capabilities: { textDocument?: { documentSymbol?: { hierarchicalDocumentSymbolSupport?: boolean } } };
+    };
+    expect(capabilities.textDocument?.documentSymbol?.hierarchicalDocumentSymbolSupport).toBe(true);
+  });
+
+  it("closes the document even when the symbol request fails", async () => {
+    rpcError = "boom";
+    expect(await tool.execute({ path, operation: "document_symbols" })).toEqual({ output: "boom", isError: true });
+    expect(requests.map((request) => request.method).at(-1)).toBe("textDocument/didClose");
   });
 });
