@@ -139,8 +139,19 @@ async function* reply(text: string): AsyncGenerator<StreamEvent> {
 }
 
 describe("attentionBell", () => {
-  it("defaults to 'approvals' and rings once when confirmation becomes pending, not for items queued behind it", async () => {
+  it("never rings by default", async () => {
     const ui = mountApp(scriptedProvider([() => reply("ok")]));
+    await vi.waitFor(() => expect(boundary.prompt).toBeDefined());
+    const pending = ui.queue().enqueue({ toolName: "write_file", input: { path: "a.txt" } });
+    await vi.waitFor(() => expect(ui.agent().pendingConfirmation?.toolName).toBe("write_file"));
+    await ink!.waitUntilRenderFlush();
+    expect(ui.bells()).toBe(0);
+    ui.agent().confirmTool("no", ui.agent().pendingConfirmation!);
+    expect(await pending).toBe("no");
+  });
+
+  it("rings once in 'approvals' mode when confirmation becomes pending, not for items queued behind it", async () => {
+    const ui = mountApp(scriptedProvider([() => reply("ok")]), { attentionBell: "approvals" });
     await vi.waitFor(() => expect(boundary.prompt).toBeDefined());
     expect(ui.bells()).toBe(0);
 
@@ -192,7 +203,7 @@ describe("attentionBell", () => {
       }
       yield { type: "message_end", stopReason: "tool_use" };
     }
-    const ui = mountApp(scriptedProvider([() => threeWrites(), () => reply("Done.")]));
+    const ui = mountApp(scriptedProvider([() => threeWrites(), () => reply("Done.")]), { attentionBell: "approvals" });
     await vi.waitFor(() => expect(boundary.prompt).toBeDefined());
 
     const run = ui.agent().submit("write three files");
@@ -214,7 +225,7 @@ describe("attentionBell", () => {
     const ui = mountApp(scriptedProvider([
       () => toolCall("call_1", "write_file", { path: "test.txt", content: "hi" }),
       () => reply("Done."),
-    ]));
+    ]), { attentionBell: "approvals" });
     await vi.waitFor(() => expect(boundary.prompt).toBeDefined());
 
     const run = ui.agent().submit("write a file");
@@ -228,7 +239,7 @@ describe("attentionBell", () => {
   });
 
   it("still rings on approvals when terminalTitle is false", async () => {
-    const noTitle = mountApp(scriptedProvider([() => reply("ok")]), { terminalTitle: false });
+    const noTitle = mountApp(scriptedProvider([() => reply("ok")]), { terminalTitle: false, attentionBell: "approvals" });
     await vi.waitFor(() => expect(boundary.prompt).toBeDefined());
     const p1 = noTitle.queue().enqueue({ toolName: "write_file", input: { path: "a.txt" } });
     await vi.waitFor(() => expect(noTitle.bells()).toBe(1));

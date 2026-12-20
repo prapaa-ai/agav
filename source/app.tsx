@@ -480,7 +480,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     const wasLoading = prevIsLoadingRef.current;
     prevIsLoadingRef.current = isLoading;
 
-    const attentionBell = config.attentionBell ?? "approvals";
+    const attentionBell = config.attentionBell ?? "off";
     const ring = terminalBell ?? terminalTitle?.bell;
 
     const enteredConfirm = prevActivity !== "confirm" && titleActivity === "confirm";

@@ -87,7 +87,7 @@ export interface AgavConfig {
   showThinking?: boolean;
   /** Set to false to stop Agav from setting the terminal window/tab title. */
   terminalTitle?: boolean;
-  /** Ring the terminal bell (\x07) to get attention: "approvals" (default), "always" (also >30s turns), or "off". */
+  /** Ring the terminal bell (\x07) to get attention: "off" (default), "approvals", or "always" (also >30s turns). */
   attentionBell?: AttentionBellMode;
   /** Set to true to print the one-line session summary on interactive exit. Defaults to false. */
   exitSummary?: boolean;
@@ -257,7 +257,7 @@ export const PROJECT_CONFIG_TEMPLATE = {
     eg: true,
   },
   attentionBell: {
-    description: "When to write a terminal BEL (\\x07) to signal for attention: 'approvals' (default, when a tool confirmation becomes pending), 'always' (also when a turn longer than 30s finishes or fails), or 'off'. Only rings on a TTY in interactive mode.",
+    description: "When to write a terminal BEL (\\x07) to signal for attention: 'off' (default, never), 'approvals' (when a tool confirmation becomes pending), or 'always' (also when a turn longer than 30s finishes or fails). Only rings on a TTY in interactive mode.",
     enum: ["off", "approvals", "always"],
     type: "string",
     eg: "approvals",
@@ -429,7 +429,7 @@ const DEFAULT_CONFIG: AgavConfig = {
   windowsSandbox: platform() === "win32",
   backgroundAutomation: "on",
   maxConcurrentWorkflowRuns: 2,
-  attentionBell: "approvals",
+  attentionBell: "off",
 };
 
 /** Merge nested config objects while letting later sources override scalar values. */
