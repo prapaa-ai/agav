@@ -43,6 +43,12 @@ describe("getRandomHint unbound shortcuts", () => {
   });
 });
 
+describe("getRandomHint /keys tip", () => {
+  it("advertises /keys in the rotation", () => {
+    expect(collectHints(() => getRandomHint())).toContain("/keys lists keyboard shortcuts — /keys <text> filters them");
+  });
+});
+
 describe("getRandomHint detach hint", () => {
   const detachHint = "⌃D detaches a running turn — the worker continues; resume with /resume";
 

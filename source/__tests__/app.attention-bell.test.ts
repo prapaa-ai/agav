@@ -41,6 +41,7 @@ vi.mock("../agent/planner.js", () => ({ shouldAutoPlan: () => false, savePlan: v
 
 let ink: Ink | undefined;
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   boundary.agent?.cancel();
   ink?.unmount();
@@ -164,12 +165,49 @@ describe("attentionBell", () => {
     await vi.waitFor(() => expect(ui.agent().pendingConfirmation).toBeNull());
     expect(ui.bells()).toBe(1);
 
-    // A later confirmation after the queue emptied rings once again.
+    // Right after the user answered, a new confirmation needs no bell...
     const third = ui.queue().enqueue({ toolName: "write_file", input: { path: "c.txt" } });
     await vi.waitFor(() => expect(ui.agent().pendingConfirmation?.input).toEqual({ path: "c.txt" }));
+    await ink!.waitUntilRenderFlush();
+    expect(ui.bells()).toBe(1);
+    ui.agent().confirmTool("yes", ui.agent().pendingConfirmation!);
+    expect(await third).toBe("yes");
+    await vi.waitFor(() => expect(ui.agent().pendingConfirmation).toBeNull());
+
+    // ...but one that arrives after a while, when they may have left, rings again.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 11_000);
+    const fourth = ui.queue().enqueue({ toolName: "write_file", input: { path: "d.txt" } });
+    await vi.waitFor(() => expect(ui.agent().pendingConfirmation?.input).toEqual({ path: "d.txt" }));
     await vi.waitFor(() => expect(ui.bells()).toBe(2));
     ui.agent().confirmTool("no", ui.agent().pendingConfirmation!);
-    expect(await third).toBe("no");
+    expect(await fourth).toBe("no");
+  });
+
+  it("rings once for a response whose tool calls are confirmed one after another", async () => {
+    async function* threeWrites(): AsyncGenerator<StreamEvent> {
+      for (const n of [1, 2, 3]) {
+        yield { type: "tool_call_start", toolCallId: `call_${n}`, toolName: "write_file" };
+        yield { type: "tool_call_delta", toolCallId: `call_${n}`, argsJson: JSON.stringify({ path: `f${n}.txt`, content: "x" }) };
+      }
+      yield { type: "message_end", stopReason: "tool_use" };
+    }
+    const ui = mountApp(scriptedProvider([() => threeWrites(), () => reply("Done.")]));
+    await vi.waitFor(() => expect(boundary.prompt).toBeDefined());
+
+    const run = ui.agent().submit("write three files");
+    const prompts: string[] = [];
+    for (let answered = 0; answered < 3; answered++) {
+      await vi.waitFor(() => expect(ui.agent().pendingConfirmation?.toolName).toBe("write_file"));
+      prompts.push(String(ui.agent().pendingConfirmation!.input.path));
+      await ink!.waitUntilRenderFlush();
+      ui.agent().confirmTool("no", ui.agent().pendingConfirmation!);
+      await vi.waitFor(() => expect(ui.agent().pendingConfirmation?.input.path).not.toBe(prompts.at(-1)));
+    }
+    await run;
+    await vi.waitFor(() => expect(ui.agent().isLoading).toBe(false));
+    expect(prompts).toEqual(["f1.txt", "f2.txt", "f3.txt"]);
+    expect(ui.bells()).toBe(1);
   });
 
   it("rings on real tool-call approval during a turn", async () => {
