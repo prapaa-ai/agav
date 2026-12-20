@@ -32,6 +32,8 @@ export interface EnrollmentSession {
   policy: OrgConfig;
   /** Short-lived credential scoped to the customer's gateway (opaque to Agav). */
   gatewayToken?: string;
+  /** OIDC / SAML-brokered identity token for calling the opt-in Platform API (`/api/v1/*`). */
+  idToken?: string;
   /** Unix ms when the gateway token / session expires. */
   expiresAt?: number;
   /** The subject the session was issued for. */

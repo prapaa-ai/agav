@@ -1,4 +1,6 @@
 import { StringDecoder } from "node:string_decoder";
+import { resolve } from "node:path";
+import { realpath, stat } from "node:fs/promises";
 import { tempOutputManager, type TemporaryOutput } from "../utils/temp-output.js";
 import type { ToolDefinition, ToolResult } from "./types.js";
 import {
@@ -129,12 +131,16 @@ class ShellOutput {
   }
 }
 
+const CWD_DESCRIPTION_BASE = "Optional working directory for the command. Relative paths resolve against the current working directory. Must be an existing directory. Omit to run in the current working directory. This only sets where the command starts";
+const SANDBOXED_CWD_NOTE = ": writes remain limited to the current workspace, and a directory outside it is never covered by an allow rule.";
+const UNSANDBOXED_CWD_NOTE = ". No sandbox is active, so the command can write wherever it runs; a directory outside the workspace is never covered by an allow rule.";
+
 export const shellTool: ToolDefinition = {
   schema: {
     name: "run_command",
     description:
       "Execute a shell command and return its stdout and stderr. Defaults to a 30 second timeout; timeout_ms can extend it to 120 seconds for long-running commands. " +
-      "Uses the available OS-level sandbox by default (unsandboxed if unavailable). " +
+      "Uses the available OS-level sandbox by default (unsandboxed if unavailable); writes stay limited to the workspace even when cwd is set. " +
       "Docker sandbox available as an override. Unsandboxed overrides require user-enabled AGAV_NO_SANDBOX=1.",
     inputSchema: {
       type: "object",
@@ -149,6 +155,10 @@ export const shellTool: ToolDefinition = {
           maximum: MAX_TIMEOUT,
           default: DEFAULT_TIMEOUT,
           description: "Command timeout in milliseconds. Omit for 30000; use a longer timeout for builds or dependency installation (maximum 120000).",
+        },
+        cwd: {
+          type: "string",
+          description: CWD_DESCRIPTION_BASE + SANDBOXED_CWD_NOTE,
         },
         sandbox: {
           type: "string",
@@ -168,6 +178,25 @@ export const shellTool: ToolDefinition = {
     const command = String(input.command);
     // Pass through to the shared runtime validator, including malformed values.
     const forceBackend = input.sandbox as SandboxBackend | undefined;
+
+    // The sandbox's writable root is always the workspace; a requested cwd only
+    // sets where the command starts (`workdir`).
+    const workspace = process.cwd();
+    let workdir = workspace;
+    if (input.cwd !== undefined) {
+      if (typeof input.cwd !== "string" || input.cwd.length === 0) {
+        return { output: "Invalid cwd: expected a non-empty directory path.", isError: true };
+      }
+      const requested = resolve(workspace, input.cwd);
+      const info = await stat(requested).catch(() => null);
+      if (!info) {
+        return { output: `Invalid cwd: directory does not exist: ${requested}`, isError: true };
+      }
+      if (!info.isDirectory()) {
+        return { output: `Invalid cwd: not a directory: ${requested}`, isError: true };
+      }
+      workdir = await realpath(requested);
+    }
 
     if (isDestructiveCommand(command)) {
       return {
@@ -190,7 +219,8 @@ export const shellTool: ToolDefinition = {
     try {
       const result = await runInSandbox({
         command,
-        cwd: process.cwd(),
+        cwd: workspace,
+        workdir,
         timeout,
         maxBuffer: MAX_OUTPUT * 2,
         forceBackend,
@@ -220,6 +250,8 @@ export function createShellTool(): ToolDefinition {
     delete properties.sandbox;
   }
   const backend = detectSandboxBackend();
+  properties.cwd!.description = CWD_DESCRIPTION_BASE
+    + (backend === "none" ? UNSANDBOXED_CWD_NOTE : SANDBOXED_CWD_NOTE);
   schema.description = "Execute a shell command and return its stdout and stderr. Defaults to a 30 second timeout; timeout_ms can extend it to 120 seconds for long-running commands. "
     + `Omit sandbox to use the default backend: ${backend}${backend === "none" ? " (unsandboxed fallback)" : ""}. `
     + (overrides.includes("none")

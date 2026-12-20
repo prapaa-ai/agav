@@ -81,6 +81,7 @@ API keys, endpoint overrides, and `permissionMode` cannot be set from project co
 | `~/.agav/skills`, `~/.agav/agents`, and `~/.agav/plugins` | User-level extensions |
 | `~/.agav/projects/<hash>/memory` | Per-project memory, auto-saved across sessions |
 | `~/.agav/history` | Saved interactive sessions |
+| `~/.agav/history/assets` | Images from saved sessions, stored once and shared between sessions |
 
 > **Windows:** `~/.agav/` paths resolve to `%USERPROFILE%\.agav\` (e.g. `C:\Users\you\.agav\`).
 
