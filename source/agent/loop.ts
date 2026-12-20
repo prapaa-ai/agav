@@ -32,13 +32,14 @@ export interface SteerDrainOptions {
 const budgetReservations = new WeakMap<object, { count: number; waiters: Set<() => void> }>();
 
 export type AgentEvent =
-  | { type: "retry"; message: string }
+  | Extract<StreamEvent, { type: "retry" }>
   | { type: "planning"; plan: string }
   | { type: "thinking"; text: string }
   | { type: "streaming_text"; text: string }
   | { type: "compacted"; droppedCount: number }
   | { type: "tool_call_start"; toolName: string; toolCallId: string }
   | { type: "tool_call_input_delta"; toolCallId: string; argsJson: string }
+  | { type: "tool_output"; toolCallId: string; output: string }
   | { type: "tool_confirmation_request"; toolName: string; toolCallId: string; input: Record<string, unknown>; diffLines?: import("../utils/diff.js").DiffLine[]; warning?: string }
   | { type: "tool_result"; toolName: string; toolCallId?: string; output: string; isError: boolean; diffLines?: import("../utils/diff.js").DiffLine[] }
   | { type: "assistant_message_complete"; text: string }
@@ -46,6 +47,68 @@ export type AgentEvent =
   | { type: "steer_applied"; directives: string[] }
   | { type: "usage"; inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number }
   | { type: "error"; error: Error; reason?: "iterations_exhausted" | "provider_idle_timeout" };
+
+/** Minimum interval between live `tool_output` events per running tool call. */
+export const TOOL_OUTPUT_THROTTLE_MS = 200;
+
+/**
+ * Coalesces high-frequency `onOutput` callbacks per tool call so the loop emits
+ * at most one update every `throttleMs`, keeping only the latest line.
+ */
+function createThrottledOutputForwarder(
+  push: (toolCallId: string, output: string) => void,
+  throttleMs = TOOL_OUTPUT_THROTTLE_MS,
+): {
+  forCall: (toolCallId: string) => (line: string) => void;
+  dispose: () => void;
+} {
+  let disposed = false;
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+
+  const forCall = (toolCallId: string) => {
+    let lastEmitAt = 0;
+    let pending: string | null = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    return (line: string) => {
+      if (disposed || !line) return;
+      const now = Date.now();
+      const elapsed = now - lastEmitAt;
+      if (elapsed >= throttleMs) {
+        if (timer !== null) {
+          clearTimeout(timer);
+          timers.delete(timer);
+          timer = null;
+        }
+        pending = null;
+        lastEmitAt = now;
+        push(toolCallId, line);
+        return;
+      }
+
+      pending = line;
+      if (timer !== null) return;
+      timer = setTimeout(() => {
+        timers.delete(timer!);
+        timer = null;
+        if (disposed || pending === null) return;
+        const next = pending;
+        pending = null;
+        lastEmitAt = Date.now();
+        push(toolCallId, next);
+      }, throttleMs - elapsed);
+      timers.add(timer);
+    };
+  };
+
+  const dispose = () => {
+    disposed = true;
+    for (const timer of timers) clearTimeout(timer);
+    timers.clear();
+  };
+
+  return { forCall, dispose };
+}
 
 export class ProviderIdleTimeoutError extends Error {
   readonly timeoutMs: number;
@@ -217,6 +280,8 @@ interface LoopParams {
   backgroundPermissionMode?: PermissionMode;
   /** Host is non-interactive (print/run mode); background actions then need an explicit headless grant. */
   headless?: boolean;
+  /** Emit `tool_output` events with run_command's latest output line, for hosts that show it live. */
+  liveToolOutput?: boolean;
   allowedTools?: string[];
   /**
    * Strict gate for embedded callers (workflow agent nodes): `allowedTools` then only restricts which tools may
@@ -1102,10 +1167,26 @@ export async function* runAgentLoop(
         return { id, name: call.name, input };
       });
 
-      const execResults = await Promise.all(
+      const pendingOutputs = new Map<string, string>();
+      let wakeOutputs: (() => void) | null = null;
+      let batchDone = false;
+      const wakeOutputConsumer = () => {
+        if (wakeOutputs) {
+          const resolve = wakeOutputs;
+          wakeOutputs = null;
+          resolve();
+        }
+      };
+      const outputForwarder = createThrottledOutputForwarder((toolCallId, output) => {
+        pendingOutputs.set(toolCallId, output);
+        wakeOutputConsumer();
+      });
+
+      const execPromise = Promise.all(
         entries.map(async (entry) => {
           const result = await toolRegistry.execute(entry.name, entry.input, {
             signal,
+            ...(entry.name === "run_command" && params.liveToolOutput === true ? { onOutput: outputForwarder.forCall(entry.id) } : {}),
             ...(dispatchContext ? { conversation: dispatchContext, systemPrompt, systemPromptSegments: attribution?.systemPromptSegments, permissionMode } : {}),
             // Host-supplied, never from tool input.
             ...(entry.name === "run_background_job" && params.headless === true ? { headless: true } : {}),
@@ -1125,7 +1206,30 @@ export async function* runAgentLoop(
           });
           return { ...entry, result };
         }),
-      );
+      ).finally(() => {
+        batchDone = true;
+        outputForwarder.dispose();
+        wakeOutputConsumer();
+      });
+
+      try {
+        while (!batchDone || (!signal?.aborted && pendingOutputs.size > 0)) {
+          if (!signal?.aborted && pendingOutputs.size > 0) {
+            const [[toolCallId, output]] = pendingOutputs;
+            pendingOutputs.delete(toolCallId);
+            yield { type: "tool_output", toolCallId, output };
+            continue;
+          }
+          if (batchDone) break;
+          await new Promise<void>((resolve) => {
+            wakeOutputs = resolve;
+          });
+        }
+      } finally {
+        outputForwarder.dispose();
+      }
+
+      const execResults = await execPromise;
 
       // Promise.all gives no ordering guarantee between edits and checks.
       // Any successful edit invalidates old evidence and all checks in this batch.

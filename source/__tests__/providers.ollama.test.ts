@@ -254,6 +254,25 @@ describe("OllamaProvider thinking capability", () => {
     },
   );
 
+  it.each([408, 429])("retries /api/show after a temporary %i response", async (status) => {
+    show
+      .mockRejectedValueOnce(responseError(status))
+      .mockResolvedValueOnce({
+        model_info: { "qwen3.context_length": 131_072 },
+        capabilities: ["completion", "thinking"],
+      });
+    replay([{ message: { content: "Hello" } }, done]);
+    const provider = new OllamaProvider("http://localhost:11434");
+
+    await collect("qwen3:8b", provider);
+    expect(chat.mock.calls[0]?.[0]).not.toHaveProperty("think");
+
+    replay([{ message: { thinking: "Checking" } }, done]);
+    await collect("qwen3:8b", provider);
+    expect(show).toHaveBeenCalledTimes(2);
+    expect(chat.mock.calls[1]?.[0].think).toBe(true);
+  });
+
   it("retries /api/show after a 5xx failure and caches the successful result", async () => {
     show
       .mockRejectedValueOnce(responseError(503))

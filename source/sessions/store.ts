@@ -11,6 +11,7 @@ import { createExclusive, readJsonIfExists, writeAtomic } from "../background-jo
 import { BackgroundJobError } from "../background-jobs/types.js";
 import { withJobLock } from "../background-jobs/storage/single-writer-lock.js";
 import { includesRecordedUsage } from "../utils/usage-attribution.js";
+import { mapWithConcurrency } from "../utils/concurrency.js";
 
 export type SessionRuntimeStatus = "starting" | "running" | "needs-approval" | "completed" | "failed" | "interrupted" | "cancelled";
 export interface SessionSteer {
@@ -93,6 +94,9 @@ function validate(record: SessionRuntimeRecord, id: string): void {
       typeof record.updatedAt !== "string" || !Number.isFinite(Date.parse(record.updatedAt)) ||
       (record.ownerProcessStartTime !== undefined && typeof record.ownerProcessStartTime !== "string")) throw new Error(`Corrupt session runtime: ${id}`);
 }
+
+/** Files read at once by {@link SessionRuntimeStore.list} and `listSessions`. */
+export const LIST_CONCURRENCY = 8;
 
 // Shared across store instances; only the owning async stack may reenter.
 const lockTails = new Map<string, Promise<void>>();
@@ -206,13 +210,13 @@ export class SessionRuntimeStore {
     let entries: string[];
     try { entries = await fs.readdir(this.root); }
     catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return []; throw error; }
-    const records: SessionRuntimeRecord[] = [];
-    for (const id of entries) {
-      try { assertSessionRuntimeId(id); } catch { continue; }
-      if (id === "locks") continue;
-      const record = await this.read(id).catch(() => undefined);
-      if (record) records.push(record);
-    }
+    const ids = entries.filter(id => {
+      try { assertSessionRuntimeId(id); } catch { return false; }
+      return id !== "locks";
+    });
+    // Read a few runtimes at a time; results keep directory order before sorting.
+    const results = await mapWithConcurrency(ids, LIST_CONCURRENCY, id => this.read(id).catch(() => undefined));
+    const records = results.filter((record): record is SessionRuntimeRecord => record !== undefined);
     return records.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 }

@@ -1,6 +1,6 @@
 import { join, sep } from "node:path";
 import { describe, expect, it } from "vitest";
-import { canSetTerminalTitle, createTerminalTitle, formatTerminalTitle } from "../utils/terminal-title.js";
+import { canRingTerminalBell, canSetTerminalTitle, createTerminalBell, createTerminalTitle, formatTerminalTitle } from "../utils/terminal-title.js";
 
 function fakeStream(isTTY = true) {
   const writes: string[] = [];
@@ -68,5 +68,30 @@ describe("createTerminalTitle", () => {
     const { writes, stream } = fakeStream(isTTY);
     expect(createTerminalTitle(stream, enabled, env)).toBeUndefined();
     expect(writes).toEqual([]);
+  });
+});
+
+describe("terminal bell helpers", () => {
+  it("rings BEL through the title stream only while TTY and not restored", () => {
+    const { writes, stream } = fakeStream(true);
+    const title = createTerminalTitle(stream, true, { TERM: "xterm" })!;
+    title.bell?.();
+    expect(writes).toEqual(["\x1b[22;0t", "\x07"]);
+    title.restore();
+    title.bell?.();
+    expect(writes).toEqual(["\x1b[22;0t", "\x07", "\x1b[23;0t"]);
+  });
+
+  it("creates a standalone TTY bell even when terminalTitle is disabled, and skips non-TTY streams", () => {
+    const tty = fakeStream(true);
+    const bell = createTerminalBell(tty.stream);
+    expect(bell).toBeTypeOf("function");
+    bell?.();
+    expect(tty.writes).toEqual(["\x07"]);
+
+    const piped = fakeStream(false);
+    expect(canRingTerminalBell(piped.stream)).toBe(false);
+    expect(createTerminalBell(piped.stream)).toBeUndefined();
+    expect(piped.writes).toEqual([]);
   });
 });
