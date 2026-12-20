@@ -95,4 +95,12 @@ describe("diff line numbers and boundaries", () => {
     expect(diff[4_200]).toEqual({ type: "add", lineNo: 2_101, text: "new 2099" });
     expect(diff[4_201]).toEqual({ type: "context", lineNo: 2_102, text: "tail" });
   });
+
+  it("handles replacing a 130,000-line file without overflowing the call stack", () => {
+    const oldContent = Array.from({ length: 130_000 }, (_, i) => `old ${i}`).join("\n");
+    const diff = computeDiff(oldContent, "cleared", 1);
+    expect(diff[0]).toEqual({ type: "remove", lineNo: 1, text: "old 0" });
+    expect(diff[129_999]).toEqual({ type: "remove", lineNo: 130_000, text: "old 129999" });
+    expect(diff[130_000]).toEqual({ type: "add", lineNo: 1, text: "cleared" });
+  });
 });

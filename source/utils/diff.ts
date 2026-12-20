@@ -68,7 +68,7 @@ export function computeDiff(
   for (let i = 0; i < prefix; i++) {
     ops.push({ type: "equal", oldLineNo: i + 1, newLineNo: i + 1, text: oldLines[i]! });
   }
-  ops.push(...middleOps);
+  for (const op of middleOps) ops.push(op);
   const suffixLen = oldLines.length - oldEnd;
   for (let i = 0; i < suffixLen; i++) {
     ops.push({
@@ -189,17 +189,18 @@ function buildOps(a: string[], b: string[], dp: number[][]): Op[] {
 
   while (i > 0 || j > 0) {
     if (i > 0 && j > 0 && a[i - 1] === b[j - 1]) {
-      ops.unshift({ type: "equal", oldLineNo: i, newLineNo: j, text: a[i - 1]! });
+      ops.push({ type: "equal", oldLineNo: i, newLineNo: j, text: a[i - 1]! });
       i--;
       j--;
     } else if (j > 0 && (i === 0 || dp[i]![j - 1]! >= dp[i - 1]![j]!)) {
-      ops.unshift({ type: "insert", oldLineNo: 0, newLineNo: j, text: b[j - 1]! });
+      ops.push({ type: "insert", oldLineNo: 0, newLineNo: j, text: b[j - 1]! });
       j--;
     } else {
-      ops.unshift({ type: "delete", oldLineNo: i, newLineNo: 0, text: a[i - 1]! });
+      ops.push({ type: "delete", oldLineNo: i, newLineNo: 0, text: a[i - 1]! });
       i--;
     }
   }
+  ops.reverse();
   return ops;
 }
 
