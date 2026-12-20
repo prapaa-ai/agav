@@ -175,6 +175,11 @@ function buildLCS(a: string[], b: string[]): number[][] {
   return dp;
 }
 
+/**
+ * `lineOffset` is the number of leading lines stripped before diffing. Those lines are
+ * identical in both versions, so the same offset turns positions in `a` and `b` into
+ * full-file line numbers for the old and the new file alike.
+ */
 function buildOps(a: string[], b: string[], dp: number[][], lineOffset = 0): Op[] {
   const ops: Op[] = [];
   let i = a.length;

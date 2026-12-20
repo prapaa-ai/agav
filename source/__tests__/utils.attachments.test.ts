@@ -14,7 +14,10 @@ import {
   attachDroppedImages,
   ATTACHMENT_TILE_RE,
   attachmentTileScanner,
+  formatApproxTokenLabel,
+  getLargeAttachmentWarning,
 } from "../utils/attachments.js";
+import { estimateTokens } from "../utils/tokens.js";
 import { getAttachment, clearAttachmentRegistry, wasEvicted } from "../utils/attachment-registry.js";
 
 describe("dropped image paths", () => {
@@ -92,8 +95,47 @@ describe("utils/attachments", () => {
     expect(att1.kind).toBe("paste");
     expect(att1.label).toContain("Pasted #1");
     expect(att1.label).toContain("7 chars, 2 lines");
+    expect(att1.estimatedTokens).toBe(estimateTokens("one\ntwo"));
+    expect(att1.label).toContain(formatApproxTokenLabel(att1.estimatedTokens!));
     expect(att2.id).toBe(2);
     expect(att2.label).toContain("1k chars");
+    expect(att2.estimatedTokens).toBe(estimateTokens("x".repeat(1000)));
+  });
+
+  it("includes approximate token count on file tiles when provided and leaves image tiles unchanged", () => {
+    resetAttachmentCounter();
+    const paste = createTextAttachment("word ".repeat(400));
+    const image = createImageAttachmentFromData("YWJj", "image/png", 800, 600);
+    const fileWithTokens = createFileAttachment("/abs/src/app.ts", "src/app.ts", 600);
+
+    expect(paste.label).toMatch(/^<<Pasted #1 · 2k chars, 1 lines · ~[\d.]+[km]? tokens>>$/);
+    expect(image.label).toBe("<<Image #2 · 800x600>>");
+    expect(image.estimatedTokens).toBeUndefined();
+    expect(fileWithTokens.label).toBe("<<File #3 · src/app.ts · ~600 tokens>>");
+    expect(fileWithTokens.estimatedTokens).toBe(600);
+    expect(ATTACHMENT_TILE_RE.test(paste.label)).toBe(true);
+    expect(ATTACHMENT_TILE_RE.test(fileWithTokens.label)).toBe(true);
+  });
+
+  it("warns before send when a single non-image attachment exceeds most of the remaining context", () => {
+    expect(
+      getLargeAttachmentWarning([{ name: "Pasted #1", kind: "paste", estimatedTokens: 400 }], 1000),
+    ).toBeNull();
+    expect(
+      getLargeAttachmentWarning([{ name: "Pasted #1", kind: "paste", estimatedTokens: 500 }], 1000),
+    ).toBeNull();
+    expect(
+      getLargeAttachmentWarning([{ name: "Pasted #1", kind: "paste", estimatedTokens: 600 }], 1000),
+    ).toBe("Pasted #1 (~600 tokens) uses most of the remaining context (~1k left)");
+    expect(
+      getLargeAttachmentWarning([{ name: "src/big.ts", kind: "file", estimatedTokens: 1500 }], 1000),
+    ).toBe("src/big.ts (~1.5k tokens) exceeds remaining context (~1k left)");
+    expect(
+      getLargeAttachmentWarning([{ name: "Pasted #2", kind: "paste", estimatedTokens: 200 }], 0),
+    ).toBe("Pasted #2 (~200 tokens) — context window is full");
+    expect(
+      getLargeAttachmentWarning([{ name: "Image #1", kind: "image", estimatedTokens: 5000 }], 1000),
+    ).toBeNull();
   });
 
   it("detects large text by length and line count", () => {
