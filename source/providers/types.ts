@@ -23,6 +23,8 @@ export interface ContentBlock {
   imageMediaType?: string;
   imageWidth?: number;
   imageHeight?: number;
+  /** Persisted form only: sha256 of `imageData`, naming the sidecar file that holds it. */
+  imageRef?: string;
   /** Provider-specific opaque state that must survive history persistence. */
   providerMetadata?: Record<string, unknown>;
 }
@@ -63,7 +65,7 @@ export type StreamEvent =
   | { type: "message_start" }
   | { type: "message_end"; stopReason: string }
   | { type: "usage"; inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number }
-  | { type: "retry"; message: string; delayMs?: number }
+  | { type: "retry"; message: string; delayMs?: number; reason?: string; attempt?: number; maxRetries?: number }
   | { type: "error"; error: Error };
 
 export interface ToolSchema {

@@ -1,11 +1,11 @@
-import { readFile, readdir, unlink, rm, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { access, readFile, readdir, stat, unlink, rm, utimes } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import crypto from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { SessionExportContext } from "../agent/conversation.js";
 import { checkpointTranscript, deleteTranscript, type TranscriptCheckpoint } from "./session-transcript.js";
-import type { Message, ToolSchema } from "../providers/types.js";
-import { SessionRuntimeStore, assertSessionRuntimeId, type SessionRuntimeRecord, type SessionRuntimeStatus } from "../sessions/store.js";
+import type { ContentBlock, Message, ToolSchema } from "../providers/types.js";
+import { LIST_CONCURRENCY, SessionRuntimeStore, assertSessionRuntimeId, type SessionRuntimeRecord, type SessionRuntimeStatus } from "../sessions/store.js";
 import type { PermissionMode } from "./config.js";
 import { getAgavDir } from "./config.js";
 import { isInternalUserMessage } from "../agent/internal-prompts.js";
@@ -14,6 +14,7 @@ import { writeAtomic } from "../background-jobs/storage/atomic-file.js";
 import { includesRecordedUsage, type UsageAttribution } from "../utils/usage-attribution.js";
 import { submissionCarriesApiKey } from "../account/credential-input.js";
 import { attachmentTileScanner } from "../utils/attachments.js";
+import { mapWithConcurrency } from "../utils/concurrency.js";
 
 export interface SessionTokenUsage {
   inputTokens: number;
@@ -112,6 +113,166 @@ function historyPath(id: string): string {
   return join(getHistoryDir(), `${id}.json`);
 }
 
+/** Image payloads live in `history/assets/<sha256>.b64`, shared by content hash. */
+const ASSET_REF = /^[a-f0-9]{64}$/;
+const ASSET_REF_IN_JSON = /"imageRef":\s*"([a-f0-9]{64})"/g;
+const ASSET_GC_GRACE_MS = 5 * 60 * 1000;
+
+function assetPath(hash: string): string {
+  return join(getHistoryDir(), "assets", `${hash}.b64`);
+}
+
+/**
+ * The sha256 of each in-memory image block's payload. Saves get the same block objects
+ * every time, so this keeps repeat saves from re-hashing every image in the conversation.
+ * The payload is kept with the hash, so a block whose data was replaced is hashed again.
+ */
+const imageHashes = new WeakMap<ContentBlock, { data: string; hash: string }>();
+
+function imageHash(block: ContentBlock, data: string): string {
+  const cached = imageHashes.get(block);
+  if (cached?.data === data) return cached.hash;
+  const hash = crypto.createHash("sha256").update(data).digest("hex");
+  imageHashes.set(block, { data, hash });
+  return hash;
+}
+
+/** Replace inline image payloads with references, collecting the payloads to write. */
+function externalizeBlocks(blocks: ContentBlock[], assets: Map<string, string>): ContentBlock[] {
+  return blocks.map(block => {
+    let next = block;
+    if (block.imageData !== undefined) {
+      const hash = imageHash(block, block.imageData);
+      assets.set(hash, block.imageData);
+      const { imageData: _data, ...rest } = block;
+      next = { ...rest, imageRef: hash };
+    }
+    if (next.toolResultContent?.length) {
+      next = { ...next, toolResultContent: externalizeBlocks(next.toolResultContent, assets) };
+    }
+    return next;
+  });
+}
+
+/**
+ * Sidecar writes and sidecar garbage collection share one queue. Otherwise another
+ * session's cleanup could unlink a sidecar between this session's existence check
+ * and its JSON write, leaving a dangling reference. Lock order: runtime lock, then this queue.
+ */
+let assetQueue: Promise<unknown> = Promise.resolve();
+function withAssetLock<T>(fn: () => Promise<T>): Promise<T> {
+  const run = assetQueue.then(fn, fn);
+  assetQueue = run.catch(() => undefined);
+  return run;
+}
+
+/**
+ * Write image sidecars first, then the session JSON, so a crash never leaves a dangling reference.
+ * Sidecars this session no longer references are removed once the JSON is written.
+ */
+async function writeSessionFile(path: string, record: SessionRecord): Promise<void> {
+  const assets = new Map<string, string>();
+  const messages = record.messages.map(message => ({ ...message, content: externalizeBlocks(message.content, assets) }));
+  const json = JSON.stringify({ ...record, messages }, null, 2);
+  const nextRefs = new Set([...json.matchAll(ASSET_REF_IN_JSON)].map(match => match[1]!));
+  const previousRefs = await readAssetRefsAt(path);
+  await withAssetLock(async () => {
+    for (const [hash, data] of assets) {
+      const target = assetPath(hash);
+      try {
+        await access(target);
+        const now = new Date();
+        await utimes(target, now, now);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        await writeAtomic(target, data);
+      }
+    }
+    await writeAtomic(path, json);
+    await removeUnreferencedAssets(new Set([...previousRefs].filter(hash => !nextRefs.has(hash))));
+  });
+}
+
+/** Sidecar hashes named by the session JSON at `path`, if it exists. */
+async function readAssetRefsAt(path: string): Promise<Set<string>> {
+  const refs = new Set<string>();
+  try {
+    const raw = await readFile(path, "utf-8");
+    for (const match of raw.matchAll(ASSET_REF_IN_JSON)) refs.add(match[1]!);
+  } catch { /* no previous file */ }
+  return refs;
+}
+
+/** Re-attach sidecar payloads to references. A missing sidecar leaves the reference in place. */
+async function restoreBlocks(blocks: ContentBlock[], cache: Map<string, Promise<string | undefined>>): Promise<ContentBlock[]> {
+  return Promise.all(blocks.map(async block => {
+    let next = block;
+    if (block.imageRef !== undefined && block.imageData === undefined && ASSET_REF.test(block.imageRef)) {
+      const hash = block.imageRef;
+      if (!cache.has(hash)) cache.set(hash, readFile(assetPath(hash), "utf-8").catch(() => undefined));
+      const data = await cache.get(hash);
+      if (data !== undefined) {
+        const { imageRef: _ref, ...rest } = block;
+        next = { ...rest, imageData: data };
+      }
+    }
+    if (next.toolResultContent?.length) {
+      next = { ...next, toolResultContent: await restoreBlocks(next.toolResultContent, cache) };
+    }
+    return next;
+  }));
+}
+
+/** Image hashes referenced by a saved session, read before it is deleted. */
+async function sessionAssetRefs(id: string): Promise<Set<string>> {
+  const refs = new Set<string>();
+  try {
+    const raw = await readFile(historyPath(id), "utf-8");
+    for (const match of raw.matchAll(ASSET_REF_IN_JSON)) refs.add(match[1]!);
+  } catch { /* no saved history, so no sidecars to clean up */ }
+  return refs;
+}
+
+/**
+ * When a sweep left a sidecar in place because of the grace period, the time the
+ * earliest one becomes collectible. A save that drops no image sweeps only once it
+ * has passed, rather than on every save during the grace period.
+ */
+let nextSweepAt: number | undefined;
+
+/** Delete candidate sidecars that no remaining session JSON references. */
+async function removeUnreferencedAssets(candidates: Set<string>): Promise<void> {
+  if (candidates.size === 0 && (nextSweepAt === undefined || Date.now() < nextSweepAt)) return;
+  nextSweepAt = undefined;
+  const referenced = new Set<string>();
+  const dir = getHistoryDir();
+  for (const file of await readdir(dir).catch(() => [] as string[])) {
+    if (!file.endsWith(".json")) continue;
+    const raw = await readFile(join(dir, file), "utf-8").catch(() => "");
+    for (const match of raw.matchAll(ASSET_REF_IN_JSON)) referenced.add(match[1]!);
+  }
+  // Sweep all sidecars so a recently-used orphan skipped by the grace period can
+  // still be collected on a later save, even after its original ref was removed.
+  const assetDir = join(dir, "assets");
+  const sidecars = await readdir(assetDir).catch(() => [] as string[]);
+  const unreferenced = new Set([...candidates, ...sidecars
+    .filter(file => file.endsWith(".b64") && ASSET_REF.test(file.slice(0, -4)))
+    .map(file => file.slice(0, -4))]);
+  for (const hash of unreferenced) {
+    if (referenced.has(hash)) continue;
+    try {
+      const path = assetPath(hash);
+      const info = await stat(path);
+      if (Date.now() - info.mtimeMs < ASSET_GC_GRACE_MS) {
+        const due = info.mtimeMs + ASSET_GC_GRACE_MS;
+        nextSweepAt = nextSweepAt === undefined ? due : Math.min(nextSweepAt, due);
+        continue;
+      }
+      await unlink(path);
+    } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  }
+}
+
 function supportsRuntime(id: string): boolean {
   try { assertSessionRuntimeId(id); return true; } catch { return false; }
 }
@@ -201,7 +362,7 @@ export async function saveSession(
       ...(effectiveTools !== undefined ? { tools: effectiveTools } : {}),
       ...(effectiveDraft !== undefined ? { draft: effectiveDraft } : {}),
     };
-    await writeAtomic(historyPath(id), JSON.stringify(record, null, 2));
+    await writeSessionFile(historyPath(id), record);
     // Local continuations may update a terminal snapshot, never a live owner.
     if (runtime && terminal(runtime.status)) {
       await store!.update(id, runtime.generation, current => {
@@ -231,12 +392,12 @@ export async function saveSessionDraft(id: string, draft: string | null | undefi
   await withRuntimeLock(id, async () => {
     // Follow renameSession's pattern: the runtime remains authoritative for worker-owned
     // sessions; only mirror the draft when a history record already exists.
-    const existing = await loadSession(id);
+    const existing = await readSessionFile(id);
     if (!existing) return;
     if (existing.draft === sanitized) return;
     const { draft: _prev, ...rest } = existing;
     const updated: SessionRecord = sanitized !== undefined ? { ...rest, draft: sanitized } : rest;
-    await writeAtomic(historyPath(id), JSON.stringify(updated, null, 2));
+    await writeSessionFile(historyPath(id), updated);
   });
 }
 
@@ -281,7 +442,7 @@ export async function saveSessionRuntime(record: SessionRuntimeRecord, store = n
   return store.lock(record.id, async () => {
     const current = await store.read(record.id);
     if (!current || current.generation !== record.generation) throw new Error(`Missing or stale session runtime generation: ${record.id}`);
-    const existing = await loadSession(record.id);
+    const existing = await readSessionFile(record.id);
     // A rename may have happened since the worker obtained its snapshot.
     const name = current.name ?? existing?.name ?? current.title;
     const saved: SessionRecord = {
@@ -299,29 +460,152 @@ export async function saveSessionRuntime(record: SessionRuntimeRecord, store = n
       permissionMode: current.permissionMode,
       systemPrompt: record.systemPrompt, tools: record.tools,
     };
-    await writeAtomic(historyPath(record.id), JSON.stringify(saved, null, 2));
+    await writeSessionFile(historyPath(record.id), saved);
     return record.id;
   });
 }
 
+interface CachedSession {
+  mtimeMs: number;
+  size: number;
+  /** `Date.now()` before the file was read; see {@link listSessions}. */
+  readAt: number;
+  record: SessionRecord | null;
+}
+
+/**
+ * Parsed history files from earlier {@link listSessions} calls, keyed by path,
+ * in least-recently-used order (oldest first). See {@link setCachedSession}
+ * for when entries are evicted.
+ */
+const sessionCache = new Map<string, CachedSession>();
+/** Sum of the cached files' on-disk `size`. */
+let sessionCacheBytes = 0;
+/**
+ * Default cap on {@link sessionCacheBytes}. Files that don't fit are not cached;
+ * changed or deleted files free their space.
+ */
+const MAX_CACHE_BYTES = 64 * 1024 * 1024;
+let maxCacheBytes = MAX_CACHE_BYTES;
+
+/** Change the session cache cap (for tests); returns the previous cap. */
+export function setSessionCacheMaxBytes(bytes = MAX_CACHE_BYTES): number {
+  const previous = maxCacheBytes;
+  maxCacheBytes = bytes;
+  trimSessionCache();
+  return previous;
+}
+
+/** Total on-disk size of the cached session files (for tests). */
+export function getSessionCacheBytes(): number {
+  return sessionCacheBytes;
+}
+
+function deleteCachedSession(path: string): void {
+  const cached = sessionCache.get(path);
+  if (!cached) return;
+  sessionCacheBytes -= cached.size;
+  sessionCache.delete(path);
+}
+
+/** Mark a cache hit as most recently used. */
+function touchCachedSession(path: string, entry: CachedSession): void {
+  sessionCache.delete(path);
+  sessionCache.set(path, entry);
+}
+
+/**
+ * Cache `entry` if it fits under the cap. Entries outside `keep` (the files of
+ * the listing in progress) are evicted least-recently-used first to make room;
+ * in practice that only happens when the history directory changes, since every
+ * cached file of the current directory is in `keep`. Otherwise the cache admits
+ * files until full and then keeps that stable subset, so a history larger than
+ * the cap doesn't evict every file before its next use.
+ */
+function setCachedSession(path: string, entry: CachedSession, keep: ReadonlySet<string>): void {
+  deleteCachedSession(path);
+  for (const old of sessionCache.keys()) {
+    if (sessionCacheBytes + entry.size <= maxCacheBytes) break;
+    if (!keep.has(old)) deleteCachedSession(old);
+  }
+  if (sessionCacheBytes + entry.size > maxCacheBytes) return;
+  sessionCache.set(path, entry);
+  sessionCacheBytes += entry.size;
+}
+
+function trimSessionCache(): void {
+  for (const path of sessionCache.keys()) {
+    if (sessionCacheBytes <= maxCacheBytes) break;
+    deleteCachedSession(path);
+  }
+}
+
+/** Freeze a cached record so tests catch callers that mutate shared nested fields. */
+function deepFreeze<T>(value: T): T {
+  if (value && typeof value === "object" && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const child of Object.values(value)) deepFreeze(child);
+  }
+  return value;
+}
+
+/**
+ * List saved sessions, newest first. Malformed or unreadable files are skipped.
+ *
+ * Parsed files are cached in-process by path, `mtimeMs` and `size`; later calls
+ * `stat` every file and re-parse only new or changed ones. The cache holds at
+ * most {@link MAX_CACHE_BYTES} of files (by on-disk size): it admits files
+ * until the cap is reached, and changed or deleted files free their space.
+ * Further files are parsed on every call without being cached. Cached files of
+ * another history directory are evicted, least recently used first, to make room. A
+ * cached entry is reused only if the file's mtime was at least
+ * {@link MTIME_SLACK_MS} older than the moment it was read, so a same-size
+ * rewrite within the same coarse mtime tick (HFS+, ext3, FAT, some network
+ * mounts) is never served stale.
+ * Known gap: a file replaced by different content of the same size whose mtime
+ * is set back to an older value, or kept from the source (`rsync -a`, `cp -p`,
+ * a backup restore, dotfile or cloud sync), still matches its cached `mtimeMs`
+ * and `size` and is served stale until it changes again or the process restarts.
+ * Callers receive shallow copies; nested fields such as `messages` are shared
+ * with the cache and must not be mutated (they are frozen under Vitest).
+ */
 export async function listSessions(): Promise<SessionRecord[]> {
   const dir = getHistoryDir();
   try {
     await ensureDir(dir);
     const files = await readdir(dir);
     const jsonFiles = files.filter((f) => f.endsWith(".json"));
+    const paths = new Set(jsonFiles.map((file) => join(dir, file)));
+    for (const path of sessionCache.keys()) {
+      if (dirname(path) === dir && !paths.has(path)) deleteCachedSession(path);
+    }
 
-    const sessions = await Promise.all(
-      jsonFiles.map(async (file) => {
-        try {
-          const raw = await readFile(join(dir, file), "utf-8");
-          const parsed: unknown = JSON.parse(raw);
-          return isSessionRecord(parsed) ? parsed : null;
-        } catch {
-          return null;
+    const sessions = await mapWithConcurrency(jsonFiles, LIST_CONCURRENCY, async (file) => {
+      const path = join(dir, file);
+      try {
+        const { mtimeMs, size } = await stat(path);
+        const cached = sessionCache.get(path);
+        if (cached && cached.mtimeMs === mtimeMs && cached.size === size && mtimeMs + MTIME_SLACK_MS < cached.readAt) {
+          touchCachedSession(path, cached);
+          return cached.record && { ...cached.record };
         }
-      }),
-    );
+        const readAt = Date.now();
+        const raw = await readFile(path, "utf-8");
+        let record: SessionRecord | null = null;
+        try {
+          const parsed: unknown = JSON.parse(raw);
+          if (isSessionRecord(parsed)) record = parsed;
+        } catch { /* malformed: cached as skipped until the file changes */ }
+        // Freeze only under Vitest: a caller that mutates shared nested fields fails
+        // in tests, without a full object walk (or a user-facing crash) in production.
+        if (record && process.env.VITEST) deepFreeze(record);
+        setCachedSession(path, { mtimeMs, size, readAt, record }, paths);
+        return record && { ...record };
+      } catch {
+        deleteCachedSession(path);
+        return null;
+      }
+    });
 
     return sessions
       .filter((s): s is SessionRecord => s !== null)
@@ -385,11 +669,13 @@ export async function deleteSession(id: string): Promise<boolean> {
   return withRuntimeLock(id, async store => {
     const runtime = await store?.read(id);
     if (runtime && !terminal(runtime.status)) return false;
+    const assetRefs = await sessionAssetRefs(id);
     let removedHistory = false;
     try { await unlink(historyPath(id)); removedHistory = true; }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
     if (runtime) await rm(store!.directory(id), { recursive: true, force: true });
     await deleteTranscript(id);
+    await withAssetLock(() => removeUnreferencedAssets(assetRefs));
     return removedHistory || runtime !== undefined;
   });
 }
@@ -400,12 +686,12 @@ export async function renameSession(id: string, name: string): Promise<SessionRe
   if (!trimmedName) return null;
   return withRuntimeLock(id, async store => {
     const runtime = await store?.read(id);
-    const saved = await loadSession(id);
+    const saved = await readSessionFile(id);
     if (!runtime && !saved) return null;
     if (runtime) {
       const updated = await store!.update(id, runtime.generation, current => { current.title = trimmedName; current.name = trimmedName; });
       // The runtime remains authoritative. Only mirror metadata when history already exists.
-      if (saved) await writeAtomic(join(getHistoryDir(), `${id}.json`), JSON.stringify({ ...saved, title: trimmedName, name: trimmedName }, null, 2));
+      if (saved) await writeSessionFile(historyPath(id), { ...saved, title: trimmedName, name: trimmedName });
       const { listPendingApprovals } = await import("../sessions/approvals.js");
       const pendingCount = (await listPendingApprovals(store!, id)).length;
       return { ...saved, id, createdAt: saved?.createdAt ?? saved?.updatedAt ?? updated.createdAt, model: updated.model, provider: updated.provider,
@@ -417,12 +703,13 @@ export async function renameSession(id: string, name: string): Promise<SessionRe
     const now = new Date().toISOString();
     const renamed: SessionRecord = { ...saved!, name: trimmedName, title: trimmedName,
       createdAt: saved!.createdAt ?? saved!.updatedAt ?? now, updatedAt: now };
-    await writeAtomic(join(getHistoryDir(), `${id}.json`), JSON.stringify(renamed, null, 2));
-    return renamed;
+    await writeSessionFile(historyPath(id), renamed);
+    return restoreSessionImages(renamed);
   });
 }
 
-export async function loadSession(id: string): Promise<SessionRecord | null> {
+/** Read the session JSON as stored: image payloads may still be references. */
+async function readSessionFile(id: string): Promise<SessionRecord | null> {
   try {
     const filePath = historyPath(id);
     const raw = await readFile(filePath, "utf-8");
@@ -431,4 +718,22 @@ export async function loadSession(id: string): Promise<SessionRecord | null> {
   } catch {
     return null;
   }
+}
+
+/** Load a session with image payloads restored from their sidecars. */
+export async function loadSession(id: string): Promise<SessionRecord | null> {
+  const record = await readSessionFile(id);
+  return record ? restoreSessionImages(record) : null;
+}
+
+/**
+ * Re-attach image payloads to a session record as stored, for example one returned by
+ * `listSessions()`, which keeps sidecar references rather than image data.
+ */
+export async function restoreSessionImages(record: SessionRecord): Promise<SessionRecord> {
+  const cache = new Map<string, Promise<string | undefined>>();
+  const messages = await Promise.all(record.messages.map(async message => ({
+    ...message, content: await restoreBlocks(message.content, cache),
+  })));
+  return { ...record, messages };
 }

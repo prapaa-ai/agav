@@ -1483,8 +1483,9 @@ export async function main() {
     } catch { }
   }
 
-  const { createTerminalTitle } = await import("./utils/terminal-title.js");
+  const { createTerminalTitle, createTerminalBell } = await import("./utils/terminal-title.js");
   const terminalTitle = createTerminalTitle(process.stdout, config.terminalTitle);
+  const terminalBell = createTerminalBell(process.stdout);
 
   // Mark clean exits so crash recovery only offers truly interrupted sessions.
   process.on("exit", () => {
@@ -1537,7 +1538,7 @@ export async function main() {
     import("./app.js"),
   ]);
 
-  const instance = render(<App config={config} keybindings={keybindings} resumeMessages={resumeMessages} resumeExportContext={resumeSelection} resumeSessionId={resumeSessionId} resumeTokenUsage={resumeTokenUsage} resumeUsageAttribution={resumeUsageAttribution} resumeCompacted={resumeCompacted} resumeSessionName={initialSessionName} resumePermissionMode={resumePermissionMode} resumeDraft={resumeDraft} resumeRuntime={resumeRuntime} repoBranch={repoBranch ?? undefined} enhancedKeyboard={enhancedKeyboard} showChangelogOnLaunch={showChangelogOnLaunch} startupWarning={startupWarning} shutdownRef={shutdownRef} detachedSessionRef={detachedSessionRef} exitSummaryRef={exitSummaryRef} terminalTitle={terminalTitle} />, {
+  const instance = render(<App config={config} keybindings={keybindings} resumeMessages={resumeMessages} resumeExportContext={resumeSelection} resumeSessionId={resumeSessionId} resumeTokenUsage={resumeTokenUsage} resumeUsageAttribution={resumeUsageAttribution} resumeCompacted={resumeCompacted} resumeSessionName={initialSessionName} resumePermissionMode={resumePermissionMode} resumeDraft={resumeDraft} resumeRuntime={resumeRuntime} repoBranch={repoBranch ?? undefined} enhancedKeyboard={enhancedKeyboard} showChangelogOnLaunch={showChangelogOnLaunch} startupWarning={startupWarning} shutdownRef={shutdownRef} detachedSessionRef={detachedSessionRef} exitSummaryRef={exitSummaryRef} terminalTitle={terminalTitle} terminalBell={terminalBell} />, {
     // App owns Ctrl+C so foreground workflows can abort and checkpoint before exit.
     exitOnCtrlC: false,
     // Alt-screen keeps the UI self-contained (no scrollback pollution, no
