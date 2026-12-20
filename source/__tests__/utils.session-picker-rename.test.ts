@@ -159,6 +159,9 @@ describe("session picker rename view", () => {
     expect(allOutput(stdout)).not.toContain("runtime read-only");
     stdin.send("d");
     await tick();
+    expect(deleteSession).not.toHaveBeenCalled();
+    stdin.send("d");
+    await tick();
     expect(deleteSession).toHaveBeenCalledWith(sessions[0]!.id);
     stdin.send("\n");
     expect(await promise).toEqual(sessions[1]);
@@ -567,6 +570,7 @@ describe("session picker rename view", () => {
     const promise = pickSession(makeSessions().slice(0, 1));
     try {
       stdin.send("d");
+      stdin.send("d");
       stdin.send("r");
       stdin.send("\x1b"); // Esc disambiguation is still pending
       finishDelete(true);
@@ -907,6 +911,7 @@ describe("session picker prompt-style mouse rename", () => {
     renameSession.mockImplementationOnce(() => new Promise((resolve) => { finishRename = resolve; }));
     const sessions = makeSessions().slice(0, 1);
     const promise = pickSession(sessions);
+    stdin.send("d");
     stdin.send("d");
     stdin.send("r");
     stdin.send("Name\r");
@@ -1768,6 +1773,7 @@ describe("resume picker review regressions", () => {
     const sessions = Array.from({ length: 4 }, (_, i) => ({ ...makeSessions()[0]!, id: `session-${i}`, title: `Session ${i}` }));
     const promise = pickSession(sessions);
     for (let i = 0; i < index; i++) stdin.send("j");
+    stdin.send("d");
     stdin.send("d");
     await tick();
     stdin.send("\r");

@@ -43,6 +43,7 @@ const DOCUMENTS: Record<string, string> = {
   "tables": "| Name | Value |\n| :--- | ---: |\n| a | 1 |\n| **b** | `2` |\n\n| not | a table |\n\nText\n| x | y |\n| - | - |\n| 1 | 2 |\n\nEnd.\n",
   "fenced code with blank lines": FENCE + "\n\nDone.\n",
   "block quotes": "> quoted line\n> second line\n\n> another quote\n>\n> with two paragraphs\n\n> - list in quote\n> - item\nlazy continuation\n\nPlain.\n",
+  "ordered starts, nested continuations and quoted blocks": "3. three\n4. four\n\n   1. x\n\n      x continued\n\n   2. y\n\n   after nested\n5. five\n\n> 3. quoted\n> 4. quoted2\n\n> ```\n> line1\n> line2\n> ```\n\nDone.\n",
   "headings": "# Title\n\nIntro.\n\n## Section\nBody right below.\n\n### Sub\n\n#### Deep\n\nSetext\n======\n\nAnother\n---\n\n---\n\nEnd.\n",
   "long paragraphs": [paragraph(20), paragraph(21) + "\n" + paragraph(22), paragraph(23)].join("\n\n") + "\n",
   "indented code and html": "Text.\n\n    indented code\n\n    still the same block\n\nBack.\n\n<details>\n<summary>More</summary>\n\nHidden *text*.\n\n</details>\n\n<!-- a\n\ncomment -->\n\nEnd.\n",
@@ -50,6 +51,7 @@ const DOCUMENTS: Record<string, string> = {
   "reference links": "See [the docs][docs] and [other].\n\nMore text.\n\n[docs]: https://example.com/docs\n\nAnd [docs] again.\n\n> [other]: https://example.com/other\n\nEnd.\n",
   "math": "Inline $x^2$ and a price of $5.\n\n$$\n\\alpha + \\beta\n\n$$\n\nUse `$HOME` here.\n\n\\[ a \\le b \\]\n\nEnd.\n",
   "inline math and prose dollars": "Inline $x^2$ and \\(a + b\\) stay inline.\n\nSet $HOME first; the plan costs $5.\n\nA dangling $ stays literal.\n\nNext block.\n",
+  "inline math after an unclosed fence in a list": "- open\n  ```\n  never closed\n\nParagraph.\n\nInline $x^2$ and \\(a + b\\) here.\n",
   "entities and code dollars": "Prose uses &mdash; here, while `&copy;` and `$HOME` stay literal.\n\n```sh\necho $HOME\necho ${USER}\n```\n\nEnd.\n",
   "windows line endings": "One.\r\n\r\n- a\r\n- b\r\n\r\nTwo.\r\n",
   "escapes and stray markers": "A \\*literal\\* star and a stray ` backtick.\n\nSecond `one closes` here * and here *.\n\n2\n\n2. not the same list\n\n-\n\n- x\n",
@@ -91,7 +93,7 @@ describe("streaming Markdown rendering", () => {
 
   it("matches the one-shot render of all documents streamed as one reply", () => {
     const text = PREAMBLE + Object.entries(DOCUMENTS)
-      .filter(([name]) => !["reference links", "math", "inline math and prose dollars", "windows line endings"].includes(name))
+      .filter(([name]) => !["reference links", "math", "windows line endings"].includes(name))
       .map(([, body]) => body).join("\n");
     const render = createStreamingMarkdown();
     let last = "";

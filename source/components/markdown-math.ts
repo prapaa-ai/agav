@@ -345,7 +345,8 @@ function isEscaped(text: string, index: number): boolean {
  * and link/image destinations. Returns sorted, non-overlapping [start, end)
  * ranges into `text`.
  */
-function protectedRanges(text: string): Array<[number, number]> {
+/** Fenced code ranges in `text`, and whether a fence is still open at its end. */
+function fenceScan(text: string): { ranges: Array<[number, number]>; open: boolean } {
   const ranges: Array<[number, number]> = [];
   // A closer must use the same character and at least the opening run's
   // length. Unclosed fences extend through EOF (including streaming output).
@@ -366,6 +367,20 @@ function protectedRanges(text: string): Array<[number, number]> {
     }
   }
   if (openFence) ranges.push([openFence.start, text.length]);
+  return { ranges, open: openFence !== undefined };
+}
+
+/**
+ * Whether the math pre-pass sees `text` as ending inside an unclosed code fence.
+ * Marked may close that fence earlier (at the end of a list item), so text after
+ * it is still protected from math in a whole render.
+ */
+export function endsInsideCodeFence(text: string): boolean {
+  return fenceScan(text).open;
+}
+
+function protectedRanges(text: string): Array<[number, number]> {
+  const ranges = fenceScan(text).ranges;
   // Inline code spans: runs of backticks balanced by the same count.
   const inline = /(`+)(?:[^`]|(?!\1)`)*?\1/g;
   for (let m = inline.exec(text); m; m = inline.exec(text)) {

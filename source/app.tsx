@@ -55,10 +55,14 @@ import { createResourceAdapter } from "./resources/adapters.js";
 import type { ResourceKind, ResourceAdapter } from "./resources/types.js";
 import {
   type Attachment,
+  type AttachmentTokenEstimate,
   createTextAttachment,
   createImageAttachmentFromData,
   attachDroppedImages,
+  getLargeAttachmentWarning,
 } from "./utils/attachments.js";
+import { getContextLimits } from "./utils/tokens.js";
+import { computeContextOccupancySync, loadFallbackSystemPrompt } from "./commands/context-usage.js";
 import { getAttachment, clearAttachmentRegistry, compactImageAttachments, unregisterAttachment, wasEvicted } from "./utils/attachment-registry.js";
 import { canRetryLastTurn, formatRetryErrorHint, getRandomHint } from "./utils/hints.js";
 import { getClipboardImage, type ClipboardImage } from "./utils/clipboard-image.js";
@@ -77,7 +81,7 @@ import { resolvedCwd } from "./utils/fs.js";
 import { formatWorkspaceSegment } from "./utils/workspace-label.js";
 import { formatTerminalTitle, type TerminalTitle } from "./utils/terminal-title.js";
 import { basename } from "node:path";
-import { expandFileMentions } from "./utils/file-mentions.js";
+import { expandFileMentions, estimateMentionedFilesForWarning } from "./utils/file-mentions.js";
 import { terminalRelativePaths } from "./utils/display-path.js";
 import { openTarget } from "./utils/open-target.js";
 import { subscribeClipboardCopy, writeClipboard, type ClipboardNotice } from "./ink/termio/clipboard.js";
@@ -126,6 +130,13 @@ let sysMessageId = 0;
 /** How long the "Press Ctrl+C again to exit" notice waits for the second press. */
 const EXIT_CONFIRM_MS = 3000;
 const AUTO_ACCEPT_NOTICE = "Auto-accept is on for this session. Turn it off with /permission ask.";
+/** Start of the warning shown when a /customize layout could not be saved. */
+const STATUS_BAR_SAVE_FAILED = "Could not save the status bar layout";
+
+/** Drop earlier status bar save warnings: a later save either fixed the problem or reports it again. */
+function withoutStatusBarSaveWarning(notices: SessionNotice[]): SessionNotice[] {
+  return notices.filter((notice) => !notice.text.startsWith(STATUS_BAR_SAVE_FAILED));
+}
 
 // One ToolConfirm per confirmation request, so no editor or selection state carries over to the next
 // prompt. Keyed on the request object: two queued requests can carry the same tool and input.
@@ -217,8 +228,9 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
   const [focusedToolId, setFocusedToolId] = useState<string | null>(null);
   const [showPlanDetail, setShowPlanDetail] = useState(false);
   const [showThinking, setShowThinking] = useState(initialConfig.showThinking ?? false);
-  const [, setAttachments] = useState<Attachment[]>([]);
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
   const attachmentsRef = useRef<Attachment[]>([]);
+  const [mentionTokenEstimates, setMentionTokenEstimates] = useState<AttachmentTokenEstimate[]>([]);
   const updateAttachments = useCallback((next: Attachment[] | ((prev: Attachment[]) => Attachment[])) => {
     const updated = typeof next === "function" ? next(attachmentsRef.current) : next;
     attachmentsRef.current = updated;
@@ -241,9 +253,10 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
   // footer. It stays uncontrolled: holding the offset in React state would mean
   // this component deciding where the end of the content is, which only the
   // box can measure — and would cost a re-render of the whole app per tick.
+  const { stdout } = useStdout();
   const docControls = useRef<ScrollBoxControls | null>(null);
-  const [termRows, setTermRows] = useState(process.stdout.rows || 24);
-  const [termCols, setTermCols] = useState(process.stdout.columns || 80);
+  const [termRows, setTermRows] = useState(stdout.rows || 24);
+  const [termCols, setTermCols] = useState(stdout.columns || 80);
   useEffect(() => {
     // macOS terminals (Cursor's xterm.js, iTerm2, Terminal.app) fire bursts of
     // resize events — often with identical or no-op dimensions — on focus, wake
@@ -254,14 +267,14 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     // Two guards defuse it: drop resizes that don't actually change the reported
     // size, and coalesce any remaining burst into a single trailing update on
     // the next tick so N events cost one render, not N.
-    let lastRows = process.stdout.rows || 24;
-    let lastCols = process.stdout.columns || 80;
+    let lastRows = stdout.rows || 24;
+    let lastCols = stdout.columns || 80;
     let scheduled: ReturnType<typeof setTimeout> | undefined;
 
     const apply = () => {
       scheduled = undefined;
-      const rows = process.stdout.rows || 24;
-      const cols = process.stdout.columns || 80;
+      const rows = stdout.rows || 24;
+      const cols = stdout.columns || 80;
       if (rows === lastRows && cols === lastCols) return;
       lastRows = rows;
       lastCols = cols;
@@ -270,8 +283,8 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     };
 
     const onResize = () => {
-      const rows = process.stdout.rows || 24;
-      const cols = process.stdout.columns || 80;
+      const rows = stdout.rows || 24;
+      const cols = stdout.columns || 80;
       // No-op resize (same dimensions): ignore entirely.
       if (rows === lastRows && cols === lastCols) return;
       // Coalesce a burst: the last event in the tick wins.
@@ -279,12 +292,12 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
       scheduled = setTimeout(apply, 16);
     };
 
-    process.stdout.on("resize", onResize);
+    stdout.on("resize", onResize);
     return () => {
       if (scheduled) clearTimeout(scheduled);
-      process.stdout.off("resize", onResize);
+      stdout.off("resize", onResize);
     };
-  }, []);
+  }, [stdout]);
   const [showCompactionSummary, setShowCompactionSummary] = useState(false);
   const [runningShellCommand, setRunningShellCommand] = useState<string | null>(null);
   const workflowAbortRef = useRef<AbortController | null>(null);
@@ -425,6 +438,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     turnStartTime,
     lastTurnDurationMs,
     outputTokensPerSecond,
+    retryStatus,
     contextPercent,
     isGenerationPaused,
     togglePause,
@@ -483,13 +497,20 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
   ], [feedback, error, retryActionHint, mcpAuthWarning, mcpStartupWarnings, startupWarning]);
   const [copyNotice, setCopyNotice] = useState<ClipboardNotice | null>(null);
   const [queuedCommandNotice, setQueuedCommandNotice] = useState<string | null>(null);
+  const [scrolledAway, setScrolledAway] = useState(false);
   const [hasNewOutput, setHasNewOutput] = useState(false);
   const markerPressedRef = useRef(false);
-  usePointerMotion(hasNewOutput);
-  const { hovered: markerHovered, ...markerHoverHandlers } = useHover(hasNewOutput);
+  usePointerMotion(scrolledAway);
+  const { hovered: markerHovered, ...markerHoverHandlers } = useHover(scrolledAway);
   const handleNewContentWhileScrolledUp = useCallback(() => setHasNewOutput(true), []);
+  const handleScrollStateSync = useCallback((away: boolean) => {
+    setScrolledAway(away);
+    if (!away) setHasNewOutput(false);
+  }, []);
+  const handleScrollAwayFromBottom = useCallback(() => setScrolledAway(true), []);
   const handleScrollToBottom = useCallback(() => {
     markerPressedRef.current = false;
+    setScrolledAway(false);
     setHasNewOutput(false);
   }, []);
   const queuedCommandNoticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -501,7 +522,6 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
   useEffect(() => () => {
     if (queuedCommandNoticeTimer.current) clearTimeout(queuedCommandNoticeTimer.current);
   }, []);
-  const { stdout } = useStdout();
   const { stdin, setMouseMotionTracking } = useStdin();
 
   useEffect(() => {
@@ -901,6 +921,71 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
   // "attach a second copy of the same thing" — similar to Claude Code's
   // double-paste-to-expand.
   const lastPasteRef = useRef<{ text: string; attachmentId: number } | null>(null);
+  const [fallbackSystemPrompt, setFallbackSystemPrompt] = useState("");
+  useEffect(() => {
+    if (conversation?.getSystemPrompt?.() !== undefined || config.systemPrompt !== undefined) return;
+    let cancelled = false;
+    void loadFallbackSystemPrompt().then((prompt) => {
+      if (!cancelled) setFallbackSystemPrompt(prompt);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [conversation, config.systemPrompt]);
+
+  const remainingContextTokens = useMemo(() => {
+    const explicitWindow = conversation?.getContextWindow?.();
+    const { maxTokens } = getContextLimits(config.model, explicitWindow);
+    const { usedTokens } = computeContextOccupancySync(
+      { config, conversation, toolRegistry },
+      fallbackSystemPrompt,
+    );
+    return Math.max(0, maxTokens - usedTokens);
+  }, [
+    config,
+    conversation,
+    toolRegistry,
+    fallbackSystemPrompt,
+    messages.length,
+    tokenUsage.inputTokens,
+    tokenUsage.outputTokens,
+    mcpServers.length,
+    skillCommands.length,
+  ]);
+
+  useEffect(() => {
+    if (!input.includes("@")) {
+      setMentionTokenEstimates((prev) => (prev.length === 0 ? prev : []));
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      void estimateMentionedFilesForWarning(input, {
+        cwd: process.cwd(),
+        remainingTokens: remainingContextTokens,
+      }).then((estimates) => {
+        if (!cancelled) setMentionTokenEstimates(estimates);
+      }).catch(() => {
+        if (!cancelled) setMentionTokenEstimates([]);
+      });
+    }, 150);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [input, remainingContextTokens]);
+
+  const attachmentWarning = useMemo(() => {
+    const candidates: AttachmentTokenEstimate[] = [
+      ...attachments.map((a) => ({
+        name: a.kind === "paste" ? `Pasted #${a.id}` : a.summary,
+        kind: a.kind,
+        estimatedTokens: a.estimatedTokens,
+      })),
+      ...mentionTokenEstimates,
+    ];
+    return getLargeAttachmentWarning(candidates, remainingContextTokens);
+  }, [attachments, mentionTokenEstimates, remainingContextTokens]);
   const [psResponse, setPsResponse] = useState<string | undefined>();
   const [psLoading, setPsLoading] = useState(false);
 
@@ -1417,7 +1502,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
       return;
     }
     if (match.action === "showKeybindings" && !pendingConfirmation) {
-      setSystemMessages([{ id: `sys-${++sysMessageId}`, role: "system", content: formatKeybindings(keybindings) }]);
+      setSystemMessages([{ id: `sys-${++sysMessageId}`, role: "system", content: formatKeybindings(keybindings), plainText: true }]);
       return;
     }
     if (match.action === "clearScreen" && !pendingConfirmation) {
@@ -1749,6 +1834,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
             provider: activeProvider ?? undefined,
             getModelSelectionVersion: () => modelSelectionVersion.current,
             getEffectivePermissionMode,
+            keybindings,
             detachSession: detachCurrentSession,
             setModel: (model: string) => {
               // Enforce the org policy on interactive model changes (/model,
@@ -2277,13 +2363,18 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
         height={documentHeight}
         stickToBottom={false}
         controls={docControls}
+        onScrollStateSync={handleScrollStateSync}
         onNewContentWhileScrolledUp={handleNewContentWhileScrolledUp}
+        onScrollAwayFromBottom={handleScrollAwayFromBottom}
         onScrollToBottom={handleScrollToBottom}
         marker={
-          hasNewOutput ? (() => {
+          scrolledAway ? (() => {
             const theme = getTheme();
             const bg = theme.userBg ?? "#2d2d2d";
-            const label = joinHints(["↓ New output", formatKeybinding(keybindings, "scrollBottom")]);
+            const label = joinHints([
+              hasNewOutput ? "↓ New output" : "↓ Jump to bottom",
+              formatKeybinding(keybindings, "scrollBottom"),
+            ]);
             return (
               <Box
                 flexGrow={1}
@@ -2435,6 +2526,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
                 showThinking={showThinking}
                 isPaused={isGenerationPaused}
                 thinkingShortcut={formatUsableKeybinding(keybindings, "toggleThinking", enhancedKeyboard)}
+                retry={retryStatus}
               />
               {hasSubagents && (
                 <Box marginTop={1} paddingLeft={2} flexWrap="wrap" key={subagentSurface.revision}>
@@ -2599,8 +2691,12 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
                 try {
                   const { saveStatusBarLayout } = await import("./config/config.js");
                   await saveStatusBarLayout(toStore);
-                } catch {
-                  // Never let a persistence failure break the session.
+                  setFeedback(withoutStatusBarSaveWarning);
+                } catch (error) {
+                  // ConfigLockTimeoutError has no `code`, so name the reason only when there is one.
+                  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+                  setFeedback(withoutStatusBarSaveWarning);
+                  reportNotice(`${STATUS_BAR_SAVE_FAILED}${typeof code === "string" ? ` (${code})` : ""}. It applies to this session only.`, "warning");
                 }
               })();
               const resolve = customizeTUIResolveRef.current;
@@ -2674,6 +2770,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
             onSubmit={handleSubmit}
             onPaste={handlePaste}
             canExpandPaste={lastPasteRef.current !== null}
+            attachmentWarning={attachmentWarning}
             onRemoveAttachment={(id?: number) => {
               composerEditVersionRef.current++;
               updateAttachments((prev) => (id !== undefined ? prev.filter((a) => a.id !== id) : prev.slice(0, -1)));
@@ -2738,6 +2835,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
         <Box flexDirection="column" ref={statusRef}>
           <SessionNoticeLine notices={notices} columns={termCols} />
           <StatusBar
+            columns={termCols}
             copyNotice={copyNotice}
             queuedCommandNotice={queuedCommandNotice}
             isPaused={isGenerationPaused || !!pendingConfirmation}

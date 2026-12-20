@@ -1,10 +1,10 @@
 import React from "react";
 import { Text } from "../ink/index.js";
-import { Marked, type Token } from "marked";
+import { Marked, type Token, type Tokens } from "marked";
 import { markedTerminal } from "marked-terminal";
 import chalk from "chalk";
 import stringWidth from "string-width";
-import { hasUnprotectedDisplayMathDelimiter, renderMathInMarkdown } from "./markdown-math.js";
+import { endsInsideCodeFence, hasUnprotectedDisplayMathDelimiter, renderMathInMarkdown } from "./markdown-math.js";
 
 /** Usable width for rendered markdown, read fresh so terminal resizes are honoured. */
 function currentWidth(): number {
@@ -510,6 +510,18 @@ function getMarked(): Marked {
       },
     },
   });
+  // marked-terminal numbers an ordered list itself: always from 1, and counting
+  // every item line in its body, nested lists included. So `3. a` showed as
+  // `1. a`, and the item after a nested list was off by that list's length.
+  // Render the list as bullets and number only its own items, from `start`.
+  // Bulleted lists take the same path, unnumbered, so the lines of their nested
+  // lists are aligned the same way.
+  // This assumes marked-terminal's list output shape: one line per item that
+  // starts with the list's indent followed by "* ", with continuation lines and
+  // nested lists indented further. If an upgrade changes that shape, no line
+  // matches and ordered lists fall back to plain bullets (the tests catch it).
+  const terminalList = (instance.defaults.renderer as any).list as (token: Tokens.List) => string;
+  const terminalBlockquote = (instance.defaults.renderer as any).blockquote as (quote: string) => string;
   // marked emits a `checkbox` token at the start of every task item, and
   // marked-terminal's `listitem` prepends a checkbox of its own for items
   // flagged `task`, so each item showed its marker twice. Clear the flag so
@@ -520,7 +532,60 @@ function getMarked(): Marked {
       // never runs; clear the flag here, then fall through to marked-terminal.
       list(token) {
         for (const item of token.items) item.task = false;
-        return false;
+        const body = terminalList.call(this, { ...token, ordered: false });
+        // The first line is this list's first item, so its indent is the list's.
+        const tab = /^( *)\* /.exec(body)?.[1] ?? "";
+        let n = typeof token.start === "number" ? token.start - 1 : 0;
+        let pad = "";
+        // Text column of the nested list item being passed through, or undefined
+        // outside a nested list. A nested list already sits at marked-terminal's
+        // own indent for its level; shifting it by this level's marker width as
+        // well made deep lists drift right, so only this list's own text gets the
+        // shift.
+        let nestedText: number | undefined;
+        let nestedIndent = 0;
+        return body
+          .split("\n")
+          .map((line) => {
+            if (line.startsWith(tab + "* ")) {
+              nestedText = undefined;
+              if (!token.ordered) return line;
+              const marker = `${++n}. `;
+              pad = " ".repeat(marker.length - 2);
+              return tab + marker + line.slice(tab.length + 2);
+            }
+            const rest = line.slice(tab.length);
+            const nestedItem = NESTED_LIST_ITEM_RE.exec(rest);
+            if (nestedItem) {
+              const indent = nestedItem[1]!.length;
+              // Items of deeper lists inside the nested one keep the outer column.
+              if (nestedText === undefined || indent <= nestedIndent) {
+                nestedIndent = indent;
+                nestedText = indent + nestedItem[2]!.length;
+              }
+              return line;
+            }
+            if (nestedText !== undefined && line.trim() && line.startsWith(tab)) {
+              // marked-terminal indents every unmarked line of an item by two
+              // spaces to sit under the item's text, including the lines of a
+              // nested list that already sit under their own item's text. Undo
+              // that for lines inside the nested list; a shallower line is the
+              // parent item's own text again.
+              const depth = rest.length - rest.trimStart().length;
+              if (depth >= nestedText + 2) return tab + rest.slice(2);
+              nestedText = undefined;
+            }
+            if (nestedText !== undefined) return line;
+            // Keep an item's continuation lines under its text.
+            return pad && line.startsWith(tab) ? tab + pad + rest : line;
+          })
+          .join("\n");
+      },
+      blockquote(token) {
+        // marked-terminal trims the quote's body before indenting every line,
+        // which removes only the first line's indent, so a list or code block in
+        // a quote stair-stepped. Remove the indent all lines share instead.
+        return terminalBlockquote.call(this, dedent(this.parser.parse(token.tokens)));
       },
       checkbox({ checked }: { checked: boolean }) {
         return checked ? "[✓] " : "[ ] ";
@@ -530,6 +595,18 @@ function getMarked(): Marked {
   cachedWidth = width;
   cachedMarked = instance;
   return instance;
+}
+
+// A line that opens a nested list item (bulleted or already numbered), after
+// the parent list's own indent has been removed: its indent, then its marker.
+const NESTED_LIST_ITEM_RE = /^( +)(\* |• |\d+\. )/;
+
+/** Remove the leading spaces that every non-blank line of `text` shares. */
+function dedent(text: string): string {
+  const lines = text.split("\n");
+  const depths = lines.filter((line) => line.trim()).map((line) => /^ */.exec(line)![0].length);
+  const common = depths.length > 0 ? Math.min(...depths) : 0;
+  return common > 0 ? lines.map((line) => line.slice(Math.min(common, /^ */.exec(line)![0].length))).join("\n") : text;
 }
 
 // marked keeps character references as written and marked-terminal decodes only
@@ -726,7 +803,9 @@ export function createStreamingMarkdown(): (text: string) => string {
         // Settle the blocks only if rendering them apart changes nothing.
         const head = renderText(tail.slice(0, rest.settled), true);
         const next = renderText(tail.slice(rest.settled), true);
-        if (head && next && head.output.endsWith("\n") && head.output + next.output === rest.output) {
+        // A head that leaves a fence open (to the math pre-pass) still protects later text from math.
+        if (head && next && head.output.endsWith("\n") && head.output + next.output === rest.output
+          && !endsInsideCodeFence(tail.slice(0, rest.settled))) {
           settled = boundary;
           settledOutput += head.output;
           rest = next;
