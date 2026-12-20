@@ -185,6 +185,41 @@ export function messagesToDisplay(msgs: Message[]): DisplayMessage[] {
   return displayMsgs;
 }
 
+/** A transcript entry with no conversation message behind it, such as `/watch` or `!cmd` output. */
+export interface DisplayOnlyEntry {
+  message: DisplayMessage;
+  /** The conversation's messages when the entry was added. */
+  after: Message[];
+}
+
+/**
+ * Rebuild the transcript from `messages` with each display-only entry back in place: after
+ * the latest message that preceded it and is still in the conversation, either the same
+ * object or a copy that compaction kept, matched by what the transcript shows for it. So
+ * entries stay put when nothing changed, follow the turns that compaction kept, and stay
+ * at the end when later turns were removed. An entry whose earlier messages were all
+ * compacted away goes first.
+ */
+export function messagesWithDisplayOnly(messages: Message[], entries: DisplayOnlyEntry[]): DisplayMessage[] {
+  const shown = messages.map((message) => messagesToDisplay([message]));
+  const signature = (display: DisplayMessage[]) => display.map((entry) => `${entry.role}\n${entry.content}`).join("\n\n");
+  const indexOf = new Map(messages.map((message, index) => [message, index]));
+  // Later duplicates overwrite earlier ones, so a repeated text matches its latest copy.
+  const indexOfShown = new Map<string, number>();
+  shown.forEach((display, index) => { if (display.length > 0) indexOfShown.set(signature(display), index); });
+  const placed = new Map<number, DisplayMessage[]>();
+  for (const entry of entries) {
+    let at = -1;
+    for (let i = entry.after.length - 1; i >= 0 && at < 0; i--) {
+      const earlier = entry.after[i]!;
+      const display = indexOf.has(earlier) ? undefined : messagesToDisplay([earlier]);
+      at = indexOf.get(earlier) ?? (display && display.length > 0 ? indexOfShown.get(signature(display)) ?? -1 : -1);
+    }
+    placed.set(at, [...(placed.get(at) ?? []), entry.message]);
+  }
+  return [...(placed.get(-1) ?? []), ...shown.flatMap((display, index) => [...display, ...(placed.get(index) ?? [])])];
+}
+
 /**
  * How many times the plan auto-continue may resubmit a step that has not moved
  * off `pending`/`in_progress` before it stops and hands control back.
@@ -541,6 +576,9 @@ export function useAgent(
   } else attachedConfirmationRef.current = null;
 
 
+  /** Entries added with addDisplayMessage, kept across transcript rebuilds for this conversation. */
+  const displayOnlyMessagesRef = useRef<DisplayOnlyEntry[]>([]);
+
   const refreshDisplay = useCallback(() => {
     // Erase the screen through Ink rather than writing RIS ourselves.
     // A hard reset drops the alternate screen buffer, mouse tracking and
@@ -548,8 +586,7 @@ export function useAgent(
     // to the terminal's native scrollback and lost its own wheel scrolling the
     // first time anything called refreshDisplay().
     resetDisplay();
-    const displayMsgs = messagesToDisplay(conversationRef.current.getMessages());
-    setMessages(displayMsgs);
+    setMessages(messagesWithDisplayOnly(conversationRef.current.getMessages(), displayOnlyMessagesRef.current));
     setTranscriptRevision((revision) => revision + 1);
   }, [resetDisplay]);
 
@@ -870,6 +907,7 @@ export function useAgent(
   }, []);
 
   const addDisplayMessage = useCallback((msg: DisplayMessage) => {
+    displayOnlyMessagesRef.current.push({ message: msg, after: conversationRef.current.getMessages() });
     setMessages((prev) => [...prev, msg]);
   }, []);
 
@@ -879,6 +917,7 @@ export function useAgent(
     attachment.detach();
     invalidateContinuation();
     sessionRevisionRef.current++;
+    displayOnlyMessagesRef.current = [];
     setMessages([]);
     conversationRef.current = new ConversationState(true);
     conversationRef.current.setModel(configRef.current.model);
@@ -1113,6 +1152,7 @@ export function useAgent(
     attachment.detach();
     invalidateContinuation();
     sessionRevisionRef.current++;
+    displayOnlyMessagesRef.current = [];
     conversationRef.current = new ConversationState(true);
     conversationRef.current.setModel(configRef.current.model);
     // Attachment records are process-local. Forget the prior session before
