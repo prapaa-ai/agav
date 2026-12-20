@@ -483,11 +483,22 @@ export function formatKeybindings(bindings: Keybindings, filter = ""): string {
   if (rows.length === 0) return `No keyboard shortcuts match "${filter.trim()}".`;
 
   const actionWidth = Math.max(...rows.map((row) => row.action.length));
-  const keysWidth = Math.max(...rows.map((row) => row.keys.length));
+  const text = (row: (typeof rows)[number]) => `${row.description}${row.overridden ? " (customized)" : ""}`;
+  // Keep the view within 80 columns. One long key list (newline's "Shift+Enter, Alt+Enter,
+  // Ctrl+J" where keys are spelled out) would otherwise push every description right, so the
+  // keys column is only as wide as the descriptions leave room for; a longer list wraps its
+  // description onto the next line instead.
+  const room = 80 - (4 + actionWidth + 2) - 2 - Math.max(...rows.map((row) => text(row).length));
+  const keysWidth = Math.max(1, Math.min(room, Math.max(...rows.map((row) => row.keys.length))));
   const sections = KEYBINDING_GROUPS.flatMap((group) => {
     const lines = rows
       .filter((row) => row.group === group)
-      .map((row) => `    ${row.action.padEnd(actionWidth)}  ${row.keys.padEnd(keysWidth)}  ${row.description}${row.overridden ? " (customized)" : ""}`);
+      .map((row) => {
+        const lead = `    ${row.action.padEnd(actionWidth)}  `;
+        return row.keys.length > keysWidth
+          ? `${lead}${row.keys}\n${" ".repeat(lead.length + keysWidth + 2)}${text(row)}`
+          : `${lead}${row.keys.padEnd(keysWidth)}  ${text(row)}`;
+      });
     return lines.length > 0 ? [`  ${group}\n${lines.join("\n")}`] : [];
   });
   return [

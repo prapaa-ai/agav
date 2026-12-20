@@ -90,12 +90,32 @@ describe("/keys", () => {
     expect(await keys("no-such-shortcut")).toBe('No keyboard shortcuts match "no-such-shortcut".');
   });
 
-  it("fits the default view in 80 columns with PC labels", async () => {
-    setKeyLabelStyle({ platform: "pc", glyphs: true });
+  it.each([
+    { platform: "pc", glyphs: true }, { platform: "pc", glyphs: false },
+    { platform: "mac", glyphs: true }, { platform: "mac", glyphs: false },
+  ] as const)("fits the default view in 80 columns with %o key labels", async (style) => {
+    setKeyLabelStyle(style);
     const overlong = (await keys()).split("\n")
       .map((line) => ({ line, width: stringWidth(line) }))
       .filter(({ width }) => width > 80);
     expect(overlong).toEqual([]);
+  });
+
+  it("keeps a long key list on one line when the view has room for it", async () => {
+    setKeyLabelStyle({ platform: "pc", glyphs: false });
+    const lines = (await keys("newline")).split("\n");
+    const row = lines.find((line) => line.includes("Shift+Enter, Alt+Enter, Ctrl+J"))!;
+    expect(row).toContain("Insert a line break");
+    expect(stringWidth(row)).toBeLessThanOrEqual(80);
+  });
+
+  it("wraps a long customized key list instead of widening the view", async () => {
+    const customized = { ...DEFAULT_KEYBINDINGS, scrollTop: ["ctrl+home", "ctrl+shift+up"] };
+    const lines = (await keys("scroll", customized)).split("\n");
+    expect(lines.filter((line) => stringWidth(line) > 80)).toEqual([]);
+    const keysLine = lines.findIndex((line) => line.includes("Ctrl+Home, Ctrl+Shift+↑"));
+    expect(lines[keysLine]).not.toContain("Jump to the transcript top");
+    expect(lines[keysLine + 1]!.trim()).toBe("Jump to the transcript top (customized)");
   });
 
   it("writes keys the way the platform does and still matches the config spelling", async () => {
