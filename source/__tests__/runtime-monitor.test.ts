@@ -5,14 +5,14 @@ import { parse } from 'yaml';
 import { validateReview, needsReview, monitorAdvisories, liveAcknowledgedAdvisories } from '../../scripts/runtime-monitor.mjs';
 const policy = JSON.parse(readFileSync('security/runtime-review.json', 'utf8'));
 const now = Date.parse(policy.reviewedAt);
-const versions = { bun: '1.4.5', brotli: '1.2.1', 'c-ares': '1.34.9', 'zlib-ng': '2.3.3', libarchive: '3.8.9', 'whisper.cpp': '1.7.6', miniaudio: '0.11.22' };
-const advisory = { ghsa_id: 'GHSA-wpr3-8q3r-4q8c', severity: 'high', vulnerabilities: [{ patched_versions: '1.34.9' }] };
+const versions = { bun: '1.5.0', lsquic: '4.11.2', 'ls-qpack': '2.7.0', 'lol-html': '2.7.2', sqlite: '3.54.1', 'whisper.cpp': '1.7.6', miniaudio: '0.11.22' };
+const advisory = { ghsa_id: 'GHSA-fg6p-g89q-65wr', severity: 'high', vulnerabilities: [{ patched_versions: '4.11.2' }] };
 // A HIGH advisory that is NOT acknowledged in the policy, for asserting the
 // unsuppressed fail-closed path.
-const unackedAdvisory = { ghsa_id: 'GHSA-aaaa-bbbb-cccc', severity: 'high', vulnerabilities: [{ patched_versions: '1.34.9' }] };
+const unackedAdvisory = { ghsa_id: 'GHSA-aaaa-bbbb-cccc', severity: 'high', vulnerabilities: [{ patched_versions: '4.11.2' }] };
 const acknowledged = {
-  component: 'c-ares',
-  ghsa: 'GHSA-wpr3-8q3r-4q8c',
+  component: 'lsquic',
+  ghsa: 'GHSA-fg6p-g89q-65wr',
   reason: 'Fixture acknowledgment for testing scoped, time-bound advisory handling.',
   expires: '2027-01-23T00:00:00Z',
 };
@@ -26,18 +26,18 @@ describe('runtime monitoring', () => {
     expect(() => validateReview({ ...policy, maxAgeDays: 365 }, now)).toThrow();
     expect(() => validateReview({ ...policy, sources: { bun: 'oven-sh/bun' } }, now)).toThrow();
   });
-  it('detects the actual vulnerable c-ares version and accepts an explicit fixed version', () => {
-    expect(needsReview(advisory, '1.34.8')).toBe(true);
-    expect(needsReview(advisory, '1.34.9')).toBe(false);
-    expect(needsReview({ ...advisory, vulnerabilities: [] }, '1.34.9')).toBe(true);
-    expect(needsReview({ ...advisory, vulnerabilities: [{ patched_versions: 'unknown' }] }, '1.34.9')).toBe(true);
-    expect(needsReview({ ...advisory, withdrawn_at: '2026-10-25' }, '1.34.8')).toBe(false);
-    expect(() => needsReview({}, '1.34.8')).toThrow();
+  it('detects the actual vulnerable lsquic version and accepts an explicit fixed version', () => {
+    expect(needsReview(advisory, '4.10.2')).toBe(true);
+    expect(needsReview(advisory, '4.11.2')).toBe(false);
+    expect(needsReview({ ...advisory, vulnerabilities: [] }, '4.11.2')).toBe(true);
+    expect(needsReview({ ...advisory, vulnerabilities: [{ patched_versions: 'unknown' }] }, '4.11.2')).toBe(true);
+    expect(needsReview({ ...advisory, withdrawn_at: '2026-10-25' }, '4.10.2')).toBe(false);
+    expect(() => needsReview({}, '4.10.2')).toThrow();
   });
   it('queries every source and propagates auth, timeouts, and no redirects', async () => {
     const fetcher = vi.fn().mockResolvedValue({ ok: true, json: async () => [] });
     await expect(monitorAdvisories(versions, policy, fetcher, 'fixture')).resolves.toContain('not exhaustive');
-    // One advisory-feed request per recorded source (now 7: Bun + 3 vendored C
+    // One advisory-feed request per recorded source (now 7: Bun + 4 vendored native
     // libs + the two native voice components).
     expect(fetcher).toHaveBeenCalledTimes(7);
     expect(fetcher.mock.calls[0][1]).toMatchObject({ redirect: 'error', headers: { Authorization: 'Bearer fixture' } });
@@ -47,7 +47,7 @@ describe('runtime monitoring', () => {
   });
   it('fails on malformed responses and unresolved findings', async () => {
     await expect(monitorAdvisories(versions, policy, async () => ({ ok: true, json: async () => ({}) }))).rejects.toThrow(/Invalid/);
-    await expect(monitorAdvisories({ ...versions, 'c-ares': '1.34.8' }, policy, async (url: string) => ({ ok: true, json: async () => url.includes('c-ares') ? [unackedAdvisory] : [] }))).rejects.toThrow(unackedAdvisory.ghsa_id);
+    await expect(monitorAdvisories({ ...versions, 'lsquic': '4.10.2' }, policy, async (url: string) => ({ ok: true, json: async () => url.includes('lsquic') ? [unackedAdvisory] : [] }))).rejects.toThrow(unackedAdvisory.ghsa_id);
   });
   it('follows pagination and fails if the bounded scan cannot finish', async () => {
     const withdrawn = { ...advisory, withdrawn_at: '2026-10-25' };
@@ -61,25 +61,25 @@ describe('runtime monitoring', () => {
     // A live acknowledgment suppresses that exact (component, advisory) pair;
     // it does not mask the same id on a different component or another advisory.
     const acks = liveAcknowledgedAdvisories(acknowledgedPolicy, now);
-    expect(acks.has('c-ares:GHSA-wpr3-8q3r-4q8c')).toBe(true);
-    expect(needsReview(advisory, '1.34.8', acks, 'c-ares')).toBe(false);
-    expect(needsReview(advisory, '1.34.8', acks, 'bun')).toBe(true);
-    expect(needsReview(unackedAdvisory, '1.34.8', acks, 'c-ares')).toBe(true);
+    expect(acks.has('lsquic:GHSA-fg6p-g89q-65wr')).toBe(true);
+    expect(needsReview(advisory, '4.10.2', acks, 'lsquic')).toBe(false);
+    expect(needsReview(advisory, '4.10.2', acks, 'bun')).toBe(true);
+    expect(needsReview(unackedAdvisory, '4.10.2', acks, 'lsquic')).toBe(true);
   });
   it('ignores an expired acknowledgment and fails closed again', async () => {
     const expires = acknowledged.expires;
     const afterExpiry = Date.parse(expires) + 1;
     // Past expiry the ack is gone, so the acknowledged advisory re-blocks.
     expect(liveAcknowledgedAdvisories(acknowledgedPolicy, afterExpiry).size).toBe(0);
-    expect(needsReview(advisory, '1.34.8', liveAcknowledgedAdvisories(acknowledgedPolicy, afterExpiry), 'c-ares')).toBe(true);
-    await expect(monitorAdvisories({ ...versions, 'c-ares': '1.34.8' }, acknowledgedPolicy,
-      async (url: string) => ({ ok: true, json: async () => url.includes('c-ares') ? [advisory] : [] }),
+    expect(needsReview(advisory, '4.10.2', liveAcknowledgedAdvisories(acknowledgedPolicy, afterExpiry), 'lsquic')).toBe(true);
+    await expect(monitorAdvisories({ ...versions, 'lsquic': '4.10.2' }, acknowledgedPolicy,
+      async (url: string) => ({ ok: true, json: async () => url.includes('lsquic') ? [advisory] : [] }),
       undefined, afterExpiry)).rejects.toThrow(advisory.ghsa_id);
   });
   it('live monitoring honours the acknowledgment within its window', async () => {
-    // The acknowledged c-ares advisory does not fail the run before expiry.
+    // The acknowledged lsquic advisory does not fail the run before expiry.
     await expect(monitorAdvisories(versions, acknowledgedPolicy,
-      async (url: string) => ({ ok: true, json: async () => url.includes('c-ares') ? [advisory] : [] }),
+      async (url: string) => ({ ok: true, json: async () => url.includes('lsquic') ? [advisory] : [] }),
       undefined, now)).resolves.toContain('not exhaustive');
   });
   it('rejects a malformed or over-long-lived acknowledgment', () => {

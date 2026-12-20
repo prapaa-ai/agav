@@ -2,7 +2,7 @@
 // Verify a compiled Agav binary embeds the pinned Bun runtime.
 //
 // Why this exists: `bun build --compile` statically embeds the Bun runtime (and
-// its vendored C libraries: Brotli, c-ares, zlib, libarchive) into the published
+// the third-party native libraries it vendors, e.g. lsquic, SQLite) into the published
 // executable. The ADVISORY gate for those components is scripts/check-bun-advisories.mjs,
 // which maps the pinned Bun version and its vendored component versions to a
 // maintained advisory floor. That gate only means something if the artifact that
@@ -53,10 +53,11 @@ function readPinnedBunVersion() {
  * BANNER — `Bun v<x.y.z> (<commit>)` — into the binary. That banner is the
  * runtime's own identity string; it is distinct from bare `bun-v<x.y.z>`
  * substrings that legitimately appear in application strings (e.g. a
- * `github.com/oven-sh/bun/compare/bun-v1.4.3...bun-v1.4.5` URL in bundled text).
+ * `github.com/oven-sh/bun/compare/bun-v1.4.5...bun-v1.5.0` URL in bundled text).
  * Anchoring on the banner proves the embedded runtime without false positives
- * from app content. Verified present exactly once in real 1.4.5 artifacts across
- * every target (native and cross-compiled).
+ * from app content. Real 1.5.0 artifacts (linux-x64 cross-compiled, darwin-arm64
+ * native) carry the banner twice, both with the same version; the check compares
+ * the SET of banner versions, so repeats of the pinned version are expected.
  */
 function verifyEmbeddedBunVersion(binaryPath, expected) {
   let text;

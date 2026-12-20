@@ -15,8 +15,8 @@
 // application itself, directly depends on.
 //
 // Scope and caveat: each BOM covers the npm dependency graph only. Agav ships a
-// compiled binary that statically embeds the Bun runtime and its vendored C
-// libraries (Brotli, c-ares, zlib, libarchive); those are invisible to the npm
+// compiled binary that statically embeds the Bun runtime and the third-party
+// native libraries it vendors (lsquic, ls-qpack, lol-html, SQLite, ...); those are invisible to the npm
 // graph and are tracked separately by scripts/check-bun-advisories.mjs. The
 // build BOM likewise leaves out the Bun compiler and the voice helper's native
 // toolchain. The caveat is also recorded in the BOM's metadata.properties so a
@@ -380,7 +380,7 @@ const bom = {
           {
             name: "agav:excludes",
             value:
-              "embedded Bun runtime and vendored C libraries (Brotli, c-ares, zlib, libarchive) — tracked by scripts/check-bun-advisories.mjs",
+              "embedded Bun runtime and its vendored native libraries (lsquic, ls-qpack, lol-html, SQLite, ...) — tracked by scripts/check-bun-advisories.mjs",
           },
         ],
   },

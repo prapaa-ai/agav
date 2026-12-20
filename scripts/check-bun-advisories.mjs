@@ -2,16 +2,16 @@
 // Validate the pinned Bun toolchain version against a maintained advisory floor.
 //
 // Why this exists: Agav ships release binaries built with `bun build --compile`,
-// which embeds the Bun runtime (and its vendored C libraries such as Brotli and
-// c-ares) INTO the published executable. That runtime is not an npm dependency,
+// which embeds the Bun runtime (and the third-party native libraries it vendors,
+// such as lsquic and SQLite) INTO the published executable. That runtime is not an npm dependency,
 // so `pnpm audit`, the SBOM, and Semgrep never see it. A Bun-level CVE — for
 // example CVE-2026-111497, the Brotli decoder out-of-bounds write reachable from
 // fetch() on a `Content-Encoding: br` response — therefore ships to users with
 // every green CI run unless something explicitly maps the pinned Bun version to
 // known advisories. This script is that gate.
 //
-// It also validates the native C libraries Bun statically links (Brotli,
-// c-ares, zlib, libarchive) against per-component advisory floors. Trivy cannot
+// It also validates the third-party native libraries Bun statically links (see
+// `vendoredComponents`) against per-component advisory floors. Trivy cannot
 // advisory-match those from an SBOM — its CycloneDX decoder keys on PURL
 // ecosystem, has no CPE path, and classifies `pkg:generic` as Unknown and skips
 // it — so this maintained floor, not a scanner, is their enforceable gate.
@@ -104,28 +104,48 @@ const advisories = [
  * and has no CPE path; `pkg:generic` is classified Unknown and skipped), so this
  * maintained floor — not a scanner — is the enforceable gate for them.
  *
- * Versions are traced from Bun's `scripts/build/deps/*.ts` at the pinned tag and
- * their upstream version headers. Update together with `.bun-version`:
- *   - c-ares: include/ares_version.h at Bun's pinned commit
- *   - zlib: Bun bundles zlib-ng in zlib-compat mode (its own release tag)
- *   - libarchive: build/version at Bun's pinned commit
- *   - brotli: the google/brotli tag at Bun's pinned commit
+ * Versions are traced from Bun's `scripts/build/deps/*.ts` at the pinned tag:
+ * each `*_COMMIT` is resolved to the upstream release tag that points at it.
+ * Update together with `.bun-version`.
+ *
+ * Bun 1.5.0 replaced Brotli, c-ares, zlib-ng and libarchive (tracked here up to
+ * 1.4.5) with in-tree Rust ports (src/brotli, src/dns, src/zlib, src/archive).
+ * Those are Bun's own code now, so their advisories arrive through the
+ * oven-sh/bun feed that scripts/runtime-monitor.mjs already watches.
+ *
+ * Tracked: the remaining third-party libraries that parse untrusted input.
+ * Not tracked, deliberately:
+ *   - BoringSSL: Bun builds a commit-pinned fork (oven-sh/boringssl) with no
+ *     upstream release versions, so no x.y.z floor can describe it; TLS fixes
+ *     ship as Bun releases and surface in the oven-sh/bun feed.
+ *   - highway (google/highway 1.4.0): SIMD compute kernels, no input parsing.
+ *   - tinycc, rust-argon2, WebKit: Bun forks / in-tree, covered by Bun's feed.
  *
  * `floor` is the lowest version free of known Agav-relevant advisories for that
  * component. `current` below the `floor` fails closed.
  */
 const vendoredComponents = {
-  "1.4.5": [
+  "1.5.0": [
     {
-      name: "brotli",
-      current: "1.2.1",
-      floor: "1.2.1",
-      note: "1.2.1 carries the CVE-2026-111497 fix (google/brotli@0ed4268).",
+      name: "lsquic",
+      current: "4.11.2",
+      floor: "4.11.2",
+      note: "QUIC/HTTP3 transport (litespeedtech/lsquic@f52c001). 4.11.2 fixes GHSA-fg6p-g89q-65wr.",
     },
-    { name: "c-ares", current: "1.34.9", floor: "1.34.9" },
-    // Bun bundles zlib-ng (zlib-compatible ABI), pinned to its 2.3.3 tag.
-    { name: "zlib-ng", current: "2.3.3", floor: "2.3.3" },
-    { name: "libarchive", current: "3.8.9", floor: "3.8.9" },
+    // QPACK header compression used by lsquic (litespeedtech/ls-qpack@9156770).
+    { name: "ls-qpack", current: "2.7.0", floor: "2.7.0" },
+    {
+      name: "lol-html",
+      current: "2.7.2",
+      floor: "2.7.2",
+      note: "HTMLRewriter. Bun builds oven-sh/lol-html rebased on upstream v2.7.2 (LOLHTML_UPSTREAM_BASE).",
+    },
+    {
+      name: "sqlite",
+      current: "3.54.1",
+      floor: "3.54.1",
+      note: "In-tree amalgamation (src/jsc/bindings/sqlite, SQLITE_VERSION). Statically linked on Linux and Windows; macOS dlopens the system library.",
+    },
   ],
 };
 
@@ -279,7 +299,7 @@ async function main() {
     fail(
       `No vendored-component map for Bun ${pinned.value}. Add its bundled component versions and advisory ` +
         `floors to vendoredComponents in scripts/check-bun-advisories.mjs when bumping the Bun pin, so the ` +
-        `statically linked C libraries (Brotli, c-ares, zlib, libarchive, ...) remain gated. Refusing to pass blind.`,
+        `statically linked third-party libraries remain gated. Refusing to pass blind.`,
     );
   }
   for (const component of components) {
