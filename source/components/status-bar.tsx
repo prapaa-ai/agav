@@ -1,8 +1,10 @@
 import React, { useState, useEffect } from "react";
-import { Box, Text, Spinner } from "../ink/index.js";
+import stringWidth from "string-width";
+import { Box, Text, Spinner, subscribeToAnimationClock } from "../ink/index.js";
 import { getRandomHint } from "../utils/hints.js";
 import { formatOutputSpeed } from "../utils/output-speed.js";
 import { terminalRelativePaths } from "../utils/display-path.js";
+import { stripAnsi, visualLen } from "../utils/wrap-text.js";
 import type { ClipboardNotice } from "../ink/termio/clipboard.js";
 import type { PermissionMode } from "../config/config.js";
 import {
@@ -39,6 +41,8 @@ interface Props {
   sandboxBackend?: string;
   /** Effective session permission mode, after org-floor clamping. */
   permissionMode?: PermissionMode;
+  /** Context window fill as a whole percentage; omitted when unknown. */
+  contextPercent?: number;
   /** Pre-formatted workspace segment, e.g. "agav (feat/footer)". */
   workspace?: string;
   branchName?: string;
@@ -51,6 +55,8 @@ interface Props {
   agentLock?: { name: string; full: boolean };
   /** Customized footer layout; omitted/invalid falls back to the default. */
   layout?: StatusBarLayout;
+  /** Terminal width in columns; when set, low-priority segments drop and model/tip truncate to keep the footer on one line. */
+  columns?: number;
 }
 
 export const LOOP_STATUS_REFRESH_MS = 5_000;
@@ -94,17 +100,138 @@ export function formatPermissionSegment(mode?: PermissionMode): string {
   return mode && mode !== "ask" ? mode : "";
 }
 
+/** Empty while the fill is unknown. */
+export function formatContextSegment(percent?: number): string {
+  return percent === undefined ? "" : `ctx ${percent}%`;
+}
+
+const SEPARATOR = " · ";
+const SEPARATOR_WIDTH = visualLen(SEPARATOR);
+const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+/**
+ * Lowest-priority segments dropped first when the inline status line exceeds
+ * the terminal width. `model` and non-default `permission` are never dropped.
+ */
+const DROP_PRIORITY: readonly StatusBarItemId[] = [
+  "session",
+  "speed",
+  "sandbox",
+  "messages",
+  "effort",
+  "duration",
+  "usage",
+  "workspace",
+  "context",
+];
+
+const PROTECTED_SEGMENTS: ReadonlySet<StatusBarItemId> = new Set(["model", "permission"]);
+
+/** Truncate text to at most `maxWidth` visible columns, appending `…` when shortened. */
+function truncateToWidth(text: string, maxWidth: number): string {
+  const limit = Math.floor(maxWidth);
+  if (limit <= 0) return "";
+  if (visualLen(text) <= limit) return text;
+  if (limit === 1) return "…";
+  const budget = limit - 1;
+  let used = 0;
+  let out = "";
+  for (const { segment } of graphemeSegmenter.segment(stripAnsi(text))) {
+    const w = stringWidth(segment);
+    if (used + w > budget) break;
+    out += segment;
+    used += w;
+  }
+  return `${out}…`;
+}
+
+function joinedVisibleWidth(pieces: readonly { text: string }[]): number {
+  if (pieces.length === 0) return 0;
+  let width = SEPARATOR_WIDTH * (pieces.length - 1);
+  for (const piece of pieces) width += visualLen(piece.text);
+  return width;
+}
+
+/**
+ * Fit inline status segments into `maxWidth` visible columns by dropping
+ * lowest-priority segments first (never `model` or non-default `permission`)
+ * and truncating `model` with `…` if it still overflows.
+ */
+function fitStatusBarPieces(
+  pieces: { id: StatusBarItemId; text: string }[],
+  maxWidth?: number,
+): { id: StatusBarItemId; text: string }[] {
+  if (maxWidth === undefined) return pieces;
+  const limit = Math.floor(maxWidth);
+  if (limit <= 0) return [];
+  if (joinedVisibleWidth(pieces) <= limit) return pieces;
+
+  const fitted = pieces.map((piece) => ({ ...piece }));
+
+  for (const id of DROP_PRIORITY) {
+    if (joinedVisibleWidth(fitted) <= limit) break;
+    const index = fitted.findIndex((piece) => piece.id === id);
+    if (index !== -1) fitted.splice(index, 1);
+  }
+
+  // Fallback for any non-protected segment not listed in DROP_PRIORITY.
+  while (joinedVisibleWidth(fitted) > limit) {
+    let dropIndex = -1;
+    for (let i = fitted.length - 1; i >= 0; i--) {
+      if (!PROTECTED_SEGMENTS.has(fitted[i]!.id)) {
+        dropIndex = i;
+        break;
+      }
+    }
+    if (dropIndex === -1) break;
+    fitted.splice(dropIndex, 1);
+  }
+
+  if (joinedVisibleWidth(fitted) <= limit) return fitted;
+
+  const modelPiece = fitted.find((piece) => piece.id === "model");
+  const permPiece = fitted.find((piece) => piece.id === "permission");
+
+  if (modelPiece) {
+    const otherWidth = joinedVisibleWidth(fitted) - visualLen(modelPiece.text);
+    const modelBudget = limit - otherWidth;
+    if (modelBudget >= 1) {
+      modelPiece.text = truncateToWidth(modelPiece.text, modelBudget);
+    } else if (permPiece) {
+      // Extremely narrow terminal where even "…" + " · " + permission exceeds limit:
+      // keep both non-empty when possible and truncate permission to fit.
+      if (limit >= 1 + SEPARATOR_WIDTH + 1) {
+        modelPiece.text = "…";
+        permPiece.text = truncateToWidth(permPiece.text, limit - 1 - SEPARATOR_WIDTH);
+      } else {
+        modelPiece.text = truncateToWidth(modelPiece.text, limit);
+        permPiece.text = "";
+      }
+    } else {
+      modelPiece.text = truncateToWidth(modelPiece.text, limit);
+    }
+  } else if (permPiece) {
+    permPiece.text = truncateToWidth(permPiece.text, limit);
+  }
+
+  return fitted.filter((piece) => piece.text.length > 0);
+}
+
 /**
  * Join the enabled segments in the layout's order with the footer's separator,
  * skipping any segment that has no text for the current session (e.g. no
  * sandbox or no session name). Exported so the customization preview reuses the
  * exact rendering the footer uses.
  */
-export function buildStatusBarText(segments: StatusBarSegments, layout?: StatusBarLayout): string {
-  return statusBarPieces(segments, layout).map((piece) => piece.text).join(" · ");
+export function buildStatusBarText(segments: StatusBarSegments, layout?: StatusBarLayout, maxWidth?: number): string {
+  return statusBarPieces(segments, layout, maxWidth).map((piece) => piece.text).join(SEPARATOR);
 }
 
-function statusBarPieces(segments: StatusBarSegments, layout?: StatusBarLayout): { id: StatusBarItemId; text: string }[] {
+export function statusBarPieces(
+  segments: StatusBarSegments,
+  layout?: StatusBarLayout,
+  maxWidth?: number,
+): { id: StatusBarItemId; text: string }[] {
   const resolved = normalizeStatusBarLayout(layout ?? defaultStatusBarLayout());
   const inline = new Set<StatusBarItemId>(INLINE_STATUS_BAR_ITEMS);
   const pieces: { id: StatusBarItemId; text: string }[] = [];
@@ -115,7 +242,7 @@ function statusBarPieces(segments: StatusBarSegments, layout?: StatusBarLayout):
     const text = segments[id];
     if (text) pieces.push({ id, text });
   }
-  return pieces;
+  return fitStatusBarPieces(pieces, maxWidth);
 }
 
 /** Renders model, token, and hint status information. */
@@ -138,6 +265,7 @@ export default function StatusBar({
   workflowStatus,
   sandboxBackend,
   permissionMode,
+  contextPercent,
   workspace,
   branchName,
   turnStartTime,
@@ -147,6 +275,7 @@ export default function StatusBar({
   isPaused,
   agentLock,
   layout,
+  columns,
 }: Props) {
   const total = inputTokens + outputTokens;
   const parts = [];
@@ -176,12 +305,34 @@ export default function StatusBar({
       setElapsed(frozenElapsedRef.current);
       return;
     }
-    setElapsed(Date.now() - turnStartTime);
-    const timer = setInterval(() => {
-      setElapsed(Date.now() - turnStartTime);
-    }, 100);
-    return () => clearInterval(timer);
-  }, [turnStartTime, isPaused]);
+    // The value is only shown while loading, so an idle session doesn't tick.
+    if (!isLoading) return;
+    // Under a minute, ride the spinners' clock (one update for both) and
+    // re-render only when the shown tenth changes. After that, tick once per
+    // shown unit (second, then minute after an hour) on its boundary.
+    let shown: number | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let unsubscribe: (() => void) | undefined;
+    const update = () => {
+      const elapsedMs = Date.now() - turnStartTime;
+      if (elapsedMs < 60_000) {
+        const next = elapsedMs < 1000 ? elapsedMs : elapsedMs - (elapsedMs % 100);
+        if (next !== shown) setElapsed((shown = next));
+        unsubscribe ??= subscribeToAnimationClock(update);
+        return;
+      }
+      unsubscribe?.();
+      unsubscribe = undefined;
+      setElapsed(elapsedMs);
+      const unit = elapsedMs < 3_600_000 ? 1000 : 60_000;
+      timer = setTimeout(update, unit - (elapsedMs % unit));
+    };
+    update();
+    return () => {
+      unsubscribe?.();
+      clearTimeout(timer);
+    };
+  }, [turnStartTime, isPaused, isLoading]);
 
   // The timer exists only while a loop is active; rendering re-reads the loop line.
   const loopLine = loopStatus?.();
@@ -215,20 +366,30 @@ export default function StatusBar({
     effort: `effort: ${effort}`,
     messages: `${messageCount} msgs`,
     usage: parts.join(" "),
+    context: formatContextSegment(contextPercent),
     duration: durationText,
     speed: formatOutputSpeed(outputSpeed),
     permission: formatPermissionSegment(permissionMode),
     sandbox: sandboxBackend || "",
     session: branchName ? `session: ${branchName}` : "",
-  }, layout);
+  }, layout, columns);
+
+  const hintText = columns !== undefined
+    ? truncateToWidth(`💡 ${displayHint}`, columns)
+    : `💡 ${displayHint}`;
+
+  const contextColor = contextPercent === undefined ? undefined
+    : contextPercent > 90 ? "red" : contextPercent > 75 ? "yellow" : undefined;
+  const segmentColor = (id: StatusBarItemId) =>
+    id === "permission" && permissionMode === "auto-accept" ? "yellow" : id === "context" ? contextColor : undefined;
 
   return (
     <Box flexDirection="column" marginTop={1}>
-      <Text dimColor>
+      <Text dimColor wrap="truncate-end">
         {statusPieces.map(({ id, text }, index) => (
           <React.Fragment key={id}>
             {index > 0 ? " · " : ""}
-            {id === "permission" && permissionMode === "auto-accept" ? <Text color="yellow">{text}</Text> : text}
+            {segmentColor(id) ? <Text color={segmentColor(id)}>{text}</Text> : text}
           </React.Fragment>
         ))}
       </Text>
@@ -257,8 +418,8 @@ export default function StatusBar({
       ) : queuedCommandNotice ? (
         <Text color="yellow" wrap="truncate-end">{queuedCommandNotice}</Text>
       ) : hintEnabled ? (
-        <Text dimColor italic>
-          {"💡 "}{displayHint}
+        <Text dimColor italic wrap="truncate-end">
+          {hintText}
         </Text>
       ) : (
         // Reserve this row even when nothing fills it. The copy notice, ps

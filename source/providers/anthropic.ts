@@ -18,7 +18,7 @@ export class AnthropicProvider implements LLMProvider {
   private readonly contextWindows = new Map<string, { value: number | undefined; expiresAt: number }>();
 
   constructor(apiKey: string) {
-    this.client = new Anthropic({ apiKey });
+    this.client = new Anthropic({ apiKey, maxRetries: 0 });
   }
 
   /** Anthropic's Models API reports the real window as `max_input_tokens`. */
@@ -43,6 +43,10 @@ export class AnthropicProvider implements LLMProvider {
 
   getThinkingPrefix(params: StreamParams): string {
     return claudeThinkingPrefix(this.name, params.model, params);
+  }
+
+  reportsCachedInputSeparately(): boolean {
+    return true;
   }
 
   // Translate Anthropic's streaming event model into the provider-agnostic event stream used by the app.
