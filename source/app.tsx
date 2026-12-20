@@ -1502,7 +1502,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
       return;
     }
     if (match.action === "showKeybindings" && !pendingConfirmation) {
-      setSystemMessages([{ id: `sys-${++sysMessageId}`, role: "system", content: formatKeybindings(keybindings) }]);
+      setSystemMessages([{ id: `sys-${++sysMessageId}`, role: "system", content: formatKeybindings(keybindings), plainText: true }]);
       return;
     }
     if (match.action === "clearScreen" && !pendingConfirmation) {
@@ -1834,6 +1834,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
             provider: activeProvider ?? undefined,
             getModelSelectionVersion: () => modelSelectionVersion.current,
             getEffectivePermissionMode,
+            keybindings,
             detachSession: detachCurrentSession,
             setModel: (model: string) => {
               // Enforce the org policy on interactive model changes (/model,

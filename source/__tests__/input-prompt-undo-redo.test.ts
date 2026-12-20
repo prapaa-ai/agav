@@ -198,8 +198,8 @@ describe("InputPrompt undo and redo", () => {
     expect(PROMPT_ACTIONS).toContain("redo");
 
     const overview = formatKeybindings(DEFAULT_KEYBINDINGS).split("\n");
-    expect(overview).toContain("undo: ⌃_, ⌃⇧-");
-    expect(overview).toContain("redo: ⌃⇧_, ⌃Y");
+    expect(overview.find((line) => /^\s+undo\s/.test(line))).toContain("⌃_, ⌃⇧-");
+    expect(overview.find((line) => /^\s+redo\s/.test(line))).toContain("⌃⇧_, ⌃Y");
   });
 
   it("handles real legacy and Kitty terminal sequences for undo and redo", async () => {

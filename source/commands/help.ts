@@ -13,7 +13,7 @@ const CATEGORIES: Record<string, string[]> = {
   "Safety": ["undo", "permission"],
   "Integrations": ["mcp"],
   "Account": ["login", "logout"],
-  "Debug": ["context", "usage", "debug", "changelog", "exit", "help"],
+  "Debug": ["context", "usage", "debug", "changelog", "exit", "help", "keys"],
 };
 
 const VIRTUAL_COMMANDS: Record<string, { description: string; usage: string }> = {
