@@ -109,6 +109,69 @@ describe("agent cancellation boundaries", () => {
   );
 });
 
+describe("cancelling while shell output streams", () => {
+  it("emits no live output after the abort and keeps every tool call paired with its result", async () => {
+    const controller = new AbortController();
+    const conversation = new ConversationState();
+    conversation.addUserMessage("run the builds");
+    const registry = new ToolRegistry();
+    registry.register({
+      schema: { name: "run_command", description: "run", inputSchema: { type: "object", properties: {} } },
+      execute: async (_input, context) => {
+        // A command keeps writing until it is stopped, including after the abort.
+        for (let line = 1; !context?.signal?.aborted; line++) {
+          context?.onOutput?.(`building ${line}`);
+          await new Promise(resolve => setTimeout(resolve, 1));
+        }
+        for (const late of ["late 1", "late 2", "late 3"]) context?.onOutput?.(late);
+        return { output: "Tool cancelled.", isError: true };
+      },
+    });
+    const provider: LLMProvider = {
+      name: "mock",
+      stream: vi.fn(async function* (): AsyncGenerator<StreamEvent> {
+        for (const id of ["one", "two"]) {
+          yield { type: "tool_call_start", toolCallId: id, toolName: "run_command" };
+          yield { type: "tool_call_delta", toolCallId: id, argsJson: JSON.stringify({ command: `build ${id}` }) };
+        }
+        yield { type: "message_end", stopReason: "tool_calls" };
+      }),
+    };
+    let seen = 0;
+    let abortedAt = -1;
+    const events = await collect(runAgentLoop({
+      provider, conversation, toolRegistry: registry, model: "mock", permissionMode: "auto-accept",
+      liveToolOutput: true, iterationsBudget: { remaining: 2, total: 2 }, signal: controller.signal,
+    }), event => {
+      // Cancel as soon as live output shows up, like pressing Esc mid-build.
+      if (event.type === "tool_output" && abortedAt < 0) {
+        abortedAt = seen;
+        controller.abort();
+      }
+      seen++;
+    });
+
+    expectAborted(events);
+    expect(abortedAt).toBeGreaterThanOrEqual(0);
+    expect(events.slice(abortedAt + 1).filter(event => event.type === "tool_output")).toEqual([]);
+    expect(events.filter(event => event.type === "tool_result")).toHaveLength(2);
+    const blocks = conversation.getMessages().flatMap(message => message.content);
+    expect(blocks.filter(block => block.type === "tool_use").map(block => block.toolCallId)).toEqual(["one", "two"]);
+    expect(blocks.filter(block => block.type === "tool_result").map(block => block.toolCallId)).toEqual(["one", "two"]);
+
+    // The conversation is still valid for the next request.
+    conversation.addUserMessage("thanks");
+    const next = await collect(runAgentLoop({
+      provider: { name: "mock", stream: async function* (): AsyncGenerator<StreamEvent> {
+        yield { type: "text_delta", text: "ok" };
+        yield { type: "message_end", stopReason: "end_turn" };
+      } },
+      conversation, toolRegistry: registry, model: "mock", iterationsBudget: { remaining: 2, total: 2 },
+    }));
+    expect(next.at(-1)).toEqual({ type: "turn_complete" });
+  });
+});
+
 describe("abortable hooks", () => {
   it("preserves trimmed output and null on empty output or command failure", async () => {
     expect(await hooks.runHook("echo $path", { path: "hello" })).toBe("hello");

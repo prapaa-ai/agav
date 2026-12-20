@@ -121,6 +121,53 @@ describe("worker checkpoints", () => {
     expect(events.at(-1)).toMatchObject({ type: "turn_complete", generation: record.generation });
   });
 
+  it("keeps live shell output in the runtime snapshot but out of events.jsonl", async () => {
+    const auto: AgavConfig = { ...config, permissionMode: "auto-accept" };
+    const conversation = new ConversationState();
+    conversation.addUserMessage("Run the build");
+    const record = await createSessionExecution(store, auto, { conversation });
+    const halfway = gate();
+    const registry = new ToolRegistry();
+    registry.register({
+      schema: { name: "run_command", description: "Run", inputSchema: { type: "object", properties: { command: { type: "string" } } } },
+      execute: async (_input, context) => {
+        context?.onOutput?.("compiling 1/2");
+        await halfway.promise;
+        context?.onOutput?.("compiling 2/2");
+        return { output: "built", isError: false };
+      },
+    });
+    let call = 0;
+    const provider: LLMProvider = {
+      name: "fixture",
+      async *stream(): AsyncGenerator<StreamEvent> {
+        if (call++ === 0) {
+          yield { type: "tool_call_start", toolCallId: "sh-1", toolName: "run_command" };
+          yield { type: "tool_call_delta", toolCallId: "sh-1", argsJson: JSON.stringify({ command: "npm run build" }) };
+          yield { type: "message_end", stopReason: "tool_use" };
+        } else {
+          yield { type: "text_delta", text: "Built." };
+          yield { type: "message_end", stopReason: "end_turn" };
+        }
+      },
+    };
+    const handle = startSessionExecution(record.id, { store, config: auto, provider, registry });
+    handles.push(handle);
+
+    // Attached clients read the latest line from the runtime snapshot.
+    await vi.waitFor(async () => {
+      expect((await store.read(record.id))?.toolCalls?.[0]?.latestOutput).toBe("compiling 1/2");
+    }, { timeout: 3000, interval: 20 });
+    halfway.release();
+    const result = await handle.done;
+    expect(result.status, result.error).toBe("completed");
+
+    const events = (await readFile(join(store.directory(record.id), "events.jsonl"), "utf8")).trim().split("\n").map(line => JSON.parse(line));
+    expect(events.filter(event => event.type === "tool_output")).toEqual([]);
+    expect(events.filter(event => event.type === "tool_result")).toHaveLength(1);
+    expect(events.map(event => event.sequence)).toEqual(events.map((_, index) => index + 1));
+  });
+
   it("durably cancels an approval-blocked worker without executing the tool or leaving pending consent", async () => {
     const record = await runtime();
     const { registry, execute } = writeRegistry();

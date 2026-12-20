@@ -73,6 +73,8 @@ function endsRetry(event: AgentEvent): boolean {
     case "tool_call_start":
     case "tool_call_input_delta":
     case "tool_confirmation_request":
+    // Live shell output only arrives while tools run, after the response streamed.
+    case "tool_output":
     case "tool_result":
     case "assistant_message_complete":
     case "turn_complete":
@@ -1679,6 +1681,7 @@ export function useAgent(
 
           const loop = runAgentLoop({
             provider,
+            liveToolOutput: true,
             conversation: turnConversation,
             toolRegistry: toolRegistryRef.current,
             model: config.model,
@@ -1788,6 +1791,14 @@ export function useAgent(
                 );
                 break;
 
+              case "tool_output":
+                setToolCalls((prev) =>
+                  prev.map((tc) =>
+                    tc.toolCallId === event.toolCallId ? { ...tc, latestOutput: event.output } : tc,
+                  ),
+                );
+                break;
+
               case "tool_confirmation_request":
                 // The loop is paused — it's awaiting confirmToolCallback
                 break;
@@ -1818,19 +1829,13 @@ export function useAgent(
                 }
                 const resolvedInput = resultToolCallId ? toolInputsRef.current.get(resultToolCallId) : undefined;
                 turnActivity.recordToolResult(resultToolName, resolvedInput, resultIsError);
+                // The transcript shows the finished call from here on (the message added
+                // below); keeping its row too would show it twice until the next response ends.
                 setToolCalls((prev) => {
-                  let matched = false;
-                  return prev.map((tc) => {
-                    if (matched) return tc;
-                    const isMatch = resultToolCallId
-                      ? tc.toolCallId === resultToolCallId
-                      : tc.toolName === resultToolName && tc.status === "running";
-                    if (isMatch) {
-                      matched = true;
-                      return { ...tc, status: resultIsError ? "error" as const : "done" as const, result: resultOutput };
-                    }
-                    return tc;
-                  });
+                  const index = prev.findIndex((tc) => resultToolCallId
+                    ? tc.toolCallId === resultToolCallId
+                    : tc.toolName === resultToolName && tc.status === "running");
+                  return index === -1 ? prev : [...prev.slice(0, index), ...prev.slice(index + 1)];
                 });
                 setMessages((prev) => [
                   ...prev,
@@ -1873,7 +1878,9 @@ export function useAgent(
                 currentThinking = "";
                 setStreamingText("");
                 setThinkingText("");
-                setToolCalls([]);
+                // Keep running tool calls visible across confirmation and execution;
+                // drop only finished calls from earlier rounds (matches sessions/runner).
+                setToolCalls((prev) => prev.filter((tc) => tc.status === "running"));
                 break;
               }
 
@@ -1901,6 +1908,7 @@ export function useAgent(
                 setIsLoading(false);
                 showTurnSummary(finalizeTurnTimer(false), false);
                 setSubagentStates([]);
+                setToolCalls([]);
                 setTokenUsage((currentUsage) => {
                   if (abortController.signal.aborted || requestEpoch !== requestEpochRef.current) return currentUsage;
                   saveSession(

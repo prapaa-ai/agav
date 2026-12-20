@@ -33,6 +33,8 @@ export interface ToolContext {
   /** `/usage` component spans of `systemPrompt`; only meaningful alongside it. */
   systemPromptSegments?: import("../utils/usage-attribution.js").PromptSegment[];
   permissionMode?: import("../config/config.js").PermissionMode;
+  /** Optional live output callback; receives the latest cleaned non-empty output line while running. */
+  onOutput?: (line: string) => void;
 }
 
 export interface ToolDefinition {

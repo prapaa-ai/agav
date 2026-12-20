@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from "node:util";
 import stringWidth from "string-width";
 import { isInternalUserMessage } from "../agent/internal-prompts.js";
 import type { Message } from "../providers/types.js";
@@ -38,6 +39,19 @@ export function sanitizePreviewText(raw: string): string {
     }
   }
   return text.replace(/\s+/g, " ").trim();
+}
+
+/** Strip ANSI escape sequences and control characters for single-line live display. */
+export function sanitizeLiveOutputLine(raw: string): string {
+  // Strip complete OSC / string-terminated / CSI sequences explicitly so OSC
+  // payloads with spaces are removed consistently across Node versions, then
+  // drop any incomplete trailing ESC sequence split across a chunk boundary.
+  const withoutEscapes = raw
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
+    .replace(/\x1b[P^_X][\s\S]*?\x1b\\/g, "")
+    .replace(/[\x1b\x9b]\[[0-?]*[ -/]*[@-~]/g, "")
+    .replace(/\x1b(?:\[[0-?]*[ -/]*|\][^\x07\x1b]*|[P^_X][\s\S]*|[ -/]*)?$/, "");
+  return sanitizePreviewText(stripVTControlCharacters(withoutEscapes));
 }
 
 function promptText(msg: Message): string {

@@ -1,6 +1,7 @@
 import { StringDecoder } from "node:string_decoder";
 import { resolve } from "node:path";
 import { realpath, stat } from "node:fs/promises";
+import { sanitizeLiveOutputLine } from "../utils/session-preview.js";
 import { tempOutputManager, type TemporaryOutput } from "../utils/temp-output.js";
 import type { ToolDefinition, ToolResult } from "./types.js";
 import {
@@ -19,6 +20,9 @@ const MAX_TIMEOUT = 120_000;
 const MAX_OUTPUT = 40_000;
 const PREVIEW_HALF = 19_000;
 const MAX_LOG_BYTES = 16 * 1024 * 1024;
+const MAX_LIVE_LINE_BUFFER = 4096;
+/** Longest live line sent to the UI: it is drawn on one row, so more only adds state. */
+const MAX_LIVE_LINE_LENGTH = 512;
 
 function utf8Prefix(buffer: Buffer, bytes: number): string {
   // Streaming decode omits an incomplete final codepoint rather than replacing it.
@@ -42,6 +46,36 @@ class ShellOutput {
   private unavailable = false;
   private failure = "could not save";
   private decoders = { stdout: new StringDecoder("utf8"), stderr: new StringDecoder("utf8") };
+  private lineBuffers = { stdout: "", stderr: "" };
+  private lastEmittedLine = "";
+  private liveEnabled = true;
+
+  constructor(private readonly onLine?: (line: string) => void) {}
+
+  stopLive(): void {
+    this.liveEnabled = false;
+  }
+
+  /**
+   * Report the latest non-empty line of output. A line still in progress is kept per
+   * stream and joined with the next chunk; `\r` ends a line too, so a progress bar
+   * shows its latest state. Only the start of an overlong line is kept, and the line
+   * sent is capped, since it is drawn on a single row.
+   */
+  private emitLiveLine(text: string, stream: "stdout" | "stderr"): void {
+    if (!this.onLine || !this.liveEnabled) return;
+    const parts = (this.lineBuffers[stream] + text).split(/[\r\n]/);
+    this.lineBuffers[stream] = parts[parts.length - 1]!.slice(0, MAX_LIVE_LINE_BUFFER);
+    for (let i = parts.length - 1; i >= 0; i--) {
+      const line = sanitizeLiveOutputLine(parts[i]!.slice(0, MAX_LIVE_LINE_BUFFER)).slice(0, MAX_LIVE_LINE_LENGTH);
+      if (!line) continue;
+      if (line !== this.lastEmittedLine) {
+        this.lastEmittedLine = line;
+        this.onLine(line);
+      }
+      return;
+    }
+  }
 
   private discardLog(error?: unknown): void {
     this.unavailable = true;
@@ -70,6 +104,7 @@ class ShellOutput {
 
   private captureDecoded(text: string, stream: "stdout" | "stderr"): void {
     if (!text) return;
+    this.emitLiveLine(text, stream);
     const chunk = Buffer.from(text, "utf8");
     this.total += chunk.length;
     if (this.first.length < PREVIEW_HALF) {
@@ -214,7 +249,7 @@ export const shellTool: ToolDefinition = {
       }
     }
 
-    const capture = new ShellOutput();
+    const capture = new ShellOutput(context?.onOutput);
     let error: Error | null = null;
     try {
       const result = await runInSandbox({
@@ -227,6 +262,7 @@ export const shellTool: ToolDefinition = {
         onOutput: capture.capture,
         signal: context?.signal,
       });
+      capture.stopLive();
       error = result.error;
       if (result.backend !== detectSandboxBackend()) {
         capture.capture(Buffer.from(`\nShell execution backend: ${result.backend === "none" ? "none (unsandboxed)" : result.backend}\n`), "stderr");

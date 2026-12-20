@@ -345,15 +345,19 @@ export function startSessionExecution(id: string, deps: SessionExecutionDeps): S
         permissionMode: config.permissionMode, permissionFloor: config.orgPermissionFloor,
         backgroundPermissionMode: clampPermissionMode(initial.backgroundPermissionMode, config.orgPermissionFloor),
         // This is an interactive session with a durable approval channel, not unattended headless consent.
-        headless: false, confirmTool, allowedTools: config.allowedTools, hooks: config.hooks,
+        headless: false, liveToolOutput: true, confirmTool, allowedTools: config.allowedTools, hooks: config.hooks,
         iterationsBudget, signal: controller.signal, providerIdleTimeout: config.providerIdleTimeout,
         drainSteers: (options?: SteerDrainOptions) => drainSessionSteers(id, initial.generation, undefined, options, deps.store),
         usageAttribution: { onRequest: addUsageAttribution, systemPromptSegments: initial.systemPromptSegments },
       })) {
-        eventLines += JSON.stringify({
-          sequence: ++sequence, generation: initial.generation, at: new Date().toISOString(),
-          ...event, ...(event.type === "error" ? { error: event.error.message } : {}),
-        }) + "\n";
+        // Live shell output is display state, kept in the runtime snapshot's toolCalls;
+        // logging each line too would grow events.jsonl by thousands of entries per build.
+        if (event.type !== "tool_output") {
+          eventLines += JSON.stringify({
+            sequence: ++sequence, generation: initial.generation, at: new Date().toISOString(),
+            ...event, ...(event.type === "error" ? { error: event.error.message } : {}),
+          }) + "\n";
+        }
         {
           if (event.type === "tool_call_start") {
             live.toolCalls = [...(live.toolCalls ?? []), { toolName: event.toolName,
@@ -366,6 +370,10 @@ export function startSessionExecution(id: string, deps: SessionExecutionDeps): S
               try { call.input = JSON.parse(call.argsJson); } catch { /* Partial arguments are not JSON yet. */ }
             }
           }
+          if (event.type === "tool_output") {
+            const call = live.toolCalls?.find(call => call.toolCallId === event.toolCallId);
+            if (call) call.latestOutput = event.output;
+          }
           if (event.type === "tool_confirmation_request") {
             const call = live.toolCalls?.find(call => call.toolCallId === event.toolCallId);
             if (call) { call.input = event.input; call.diffLines = event.diffLines; }
@@ -377,6 +385,7 @@ export function startSessionExecution(id: string, deps: SessionExecutionDeps): S
               call.status = event.isError ? "error" : "done";
               call.result = event.output;
               call.diffLines = event.diffLines;
+              delete call.latestOutput;
             }
           }
           if (event.type === "streaming_text") live.streamingText = (live.streamingText ?? "") + event.text;
