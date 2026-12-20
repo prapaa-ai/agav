@@ -345,7 +345,8 @@ function isEscaped(text: string, index: number): boolean {
  * and link/image destinations. Returns sorted, non-overlapping [start, end)
  * ranges into `text`.
  */
-function protectedRanges(text: string): Array<[number, number]> {
+/** Fenced code ranges in `text`, and whether a fence is still open at its end. */
+function fenceScan(text: string): { ranges: Array<[number, number]>; open: boolean } {
   const ranges: Array<[number, number]> = [];
   // A closer must use the same character and at least the opening run's
   // length. Unclosed fences extend through EOF (including streaming output).
@@ -366,6 +367,20 @@ function protectedRanges(text: string): Array<[number, number]> {
     }
   }
   if (openFence) ranges.push([openFence.start, text.length]);
+  return { ranges, open: openFence !== undefined };
+}
+
+/**
+ * Whether the math pre-pass sees `text` as ending inside an unclosed code fence.
+ * Marked may close that fence earlier (at the end of a list item), so text after
+ * it is still protected from math in a whole render.
+ */
+export function endsInsideCodeFence(text: string): boolean {
+  return fenceScan(text).open;
+}
+
+function protectedRanges(text: string): Array<[number, number]> {
+  const ranges = fenceScan(text).ranges;
   // Inline code spans: runs of backticks balanced by the same count.
   const inline = /(`+)(?:[^`]|(?!\1)`)*?\1/g;
   for (let m = inline.exec(text); m; m = inline.exec(text)) {
@@ -385,6 +400,26 @@ function protectedRanges(text: string): Array<[number, number]> {
     else merged.push([start, end]);
   }
   return merged;
+}
+
+/** Whether `text` contains a display-math opener outside code and link destinations. */
+export function hasUnprotectedDisplayMathDelimiter(text: string): boolean {
+  const ranges = protectedRanges(text);
+  let rangeIndex = 0;
+  for (let i = 0; i < text.length; i++) {
+    while (rangeIndex < ranges.length && ranges[rangeIndex]![1] <= i) rangeIndex++;
+    const range = ranges[rangeIndex];
+    if (range && i >= range[0]) {
+      i = range[1] - 1;
+      continue;
+    }
+    // Inline $…$ and \(…\) never span a newline, so they cannot pair across a
+    // settled block boundary. Only display delimiters require a whole render.
+    if (!isEscaped(text, i) && (text.startsWith("$$", i) || text.startsWith("\\[", i))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 const DELIMS: Array<{ open: string; close: string; display: boolean }> = [

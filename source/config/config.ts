@@ -49,6 +49,7 @@ export interface AgavConfig {
   nvidiaApiKey?: string;
   deepseekApiKey?: string;
   openaiApi?: "chat" | "responses";
+  openaiChatOutputLimitField?: "max_tokens" | "max_completion_tokens";
   // Override the OpenAI provider's base URL to target an OpenAI-compatible
   // endpoint (self-hosted gateway, private deployment, or any vendor that
   // speaks the OpenAI API without a dedicated provider entry).
@@ -77,6 +78,10 @@ export interface AgavConfig {
   agentMarketplace?: string; // URL to agent marketplace repository
   hideAbsolutePath?: boolean;
   showThinking?: boolean;
+  /** Set to false to stop Agav from setting the terminal window/tab title. */
+  terminalTitle?: boolean;
+  /** Set to true to print the one-line session summary on interactive exit. Defaults to false. */
+  exitSummary?: boolean;
   /** Customized footer layout (which segments show and their order). Reconciled
    * against the current catalog on use; see config/status-bar-layout.ts. */
   statusBar?: import("./status-bar-layout.js").StatusBarLayout;
@@ -237,6 +242,16 @@ export const PROJECT_CONFIG_TEMPLATE = {
     type: "boolean",
     eg: false,
   },
+  terminalTitle: {
+    description: "Whether to show the session name or project directory, and whether a turn is running or waiting for approval, in the terminal window/tab title. The previous title is restored on exit. Defaults to true.",
+    type: "boolean",
+    eg: true,
+  },
+  exitSummary: {
+    description: "Whether to print a one-line summary of the session (duration, turns, files edited, token usage) above the resume hint when an interactive session exits. Defaults to false.",
+    type: "boolean",
+    eg: false,
+  },
   backgroundJobsEnabled: {
     description: "Opt in to the background-jobs subsystem, enabling worker-owned interactive turns with /detach, and the run_background_job tool and /job command for launching, polling, tailing logs for, waiting on and stopping long-running commands outside the normal shell timeout and sandbox.",
     type: "boolean",
@@ -303,6 +318,12 @@ export const PROJECT_CONFIG_TEMPLATE = {
     description: "Override the OpenAI base URL to target an OpenAI-compatible endpoint. Prefer the OPENAI_BASE_URL environment variable.",
     type: "string",
     eg: "https://my-gateway.example.com/v1",
+  },
+  openaiChatOutputLimitField: {
+    description: "Use this output limit field for custom OpenAI Chat Completions endpoints instead of auto-detecting it.",
+    type: "string",
+    enum: ["max_tokens", "max_completion_tokens"],
+    eg: "max_tokens",
   },
   openaiHeaders: {
     description: "Extra HTTP headers sent with every OpenAI-provider request. Useful for OpenAI-compatible gateways that need custom auth or routing headers.",
@@ -542,6 +563,9 @@ export function validateProviderIdleTimeout(value: unknown): number | undefined 
 }
 
 function sanitizeConfig(merged: AgavConfig): void {
+  if (merged.openaiChatOutputLimitField !== "max_tokens" && merged.openaiChatOutputLimitField !== "max_completion_tokens") {
+    delete merged.openaiChatOutputLimitField;
+  }
   if (merged.providerIdleTimeout !== undefined) {
     merged.providerIdleTimeout = validateProviderIdleTimeout(merged.providerIdleTimeout);
   }

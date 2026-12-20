@@ -9,6 +9,7 @@ import type { ConversationState } from "./conversation.js";
 import type { ToolRegistry } from "../tools/registry.js";
 import { clampPermissionMode } from "../config/org-config.js";
 import { isMutatingFetchCall } from "../utils/http-method.js";
+import { invalidateProjectFileIndex } from "../utils/project-files.js";
 import { attributeRequest, type PromptSegment, type TextClaim, type UsageComponents } from "../utils/usage-attribution.js";
 import {
   MAX_STEPS_PROMPT,
@@ -31,7 +32,7 @@ export interface SteerDrainOptions {
 const budgetReservations = new WeakMap<object, { count: number; waiters: Set<() => void> }>();
 
 export type AgentEvent =
-  | { type: "retry"; message: string }
+  | Extract<StreamEvent, { type: "retry" }>
   | { type: "planning"; plan: string }
   | { type: "thinking"; text: string }
   | { type: "streaming_text"; text: string }
@@ -192,6 +193,7 @@ export type ConfirmToolFn = (
 import type { PermissionMode } from "../config/config.js";
 import { runHook, getHookForTool } from "./hooks.js";
 import { isDestructiveCommand } from "../utils/sandbox.js";
+import { resolveShellCwd } from "../utils/shell-cwd.js";
 import { boundToolResult } from "../utils/tool-output.js";
 import { checkWrite, formatWorkspaceWarning } from "../utils/workspace-guard.js";
 
@@ -309,6 +311,11 @@ function isAllowed(
   options: { requirePattern?: boolean } = {},
 ): boolean {
   if (!allowedTools || allowedTools.length === 0) return false;
+  // Rules are written for the workspace; a run_command elsewhere, or in a directory that does not exist yet, always needs its own decision.
+  if (toolName === "run_command" && typeof input.cwd === "string") {
+    const start = resolveShellCwd(input.cwd);
+    if (start.outside || !start.exists) return false;
+  }
 
   const primaryInput =
     toolName === "run_command" ? String(input.command ?? "")
@@ -654,6 +661,7 @@ export async function* runAgentLoop(
       { name: string; argsJson: string; providerMetadata?: Record<string, unknown> }
     >();
     let stopReason = "";
+    let requestInputTokens = 0;
 
     const dispatchContext = seededCall ? conversation.getMessages() : undefined;
     if (seededCall) {
@@ -774,6 +782,9 @@ export async function* runAgentLoop(
             }
 
             case "usage":
+              requestInputTokens += event.inputTokens + (provider.reportsCachedInputSeparately?.(model)
+                ? (event.cacheReadTokens ?? 0) + (event.cacheWriteTokens ?? 0) : 0);
+              if (requestInputTokens > 0) conversation.setReportedInputTokens?.(requestInputTokens);
               yield { type: "usage", inputTokens: event.inputTokens, outputTokens: event.outputTokens, cacheReadTokens: event.cacheReadTokens, cacheWriteTokens: event.cacheWriteTokens };
               break;
 
@@ -787,6 +798,8 @@ export async function* runAgentLoop(
                 return match ? parseInt(match[1], 10) * 1000 : 0;
               })();
               watchdog.suspendForBackoff(backoffMs);
+              // The retried attempt reports its input again.
+              requestInputTokens = 0;
               yield event;
               break;
             }
@@ -939,8 +952,15 @@ export async function* runAgentLoop(
       if (params.allowedTools && params.allowedTools.length > 0
         && (!SAFE_TOOLS.has(call.name) || mutatingFetch)
         && !isAllowed(call.name, input, params.allowedTools)) {
-        toolResults.push({ type: "tool_result", toolCallId: id, toolResult: `Tool '${call.name}' is not permitted in this mode.`, isError: true });
-        yield { type: "tool_result", toolName: call.name, output: `Tool '${call.name}' is not permitted in this mode.`, isError: true };
+        const start = call.name === "run_command" && typeof input.cwd === "string" ? resolveShellCwd(input.cwd) : undefined;
+        // Only when the call would be allowed in the workspace; otherwise the cwd is not what blocks it.
+        const cwdBlocks = start !== undefined && (start.outside || !start.exists)
+          && isAllowed(call.name, { ...input, cwd: undefined }, params.allowedTools);
+        const refusal = cwdBlocks
+          ? "run_command with a cwd outside the workspace or one that does not exist is not permitted in this mode."
+          : `Tool '${call.name}' is not permitted in this mode.`;
+        toolResults.push({ type: "tool_result", toolCallId: id, toolResult: refusal, isError: true });
+        yield { type: "tool_result", toolName: call.name, output: refusal, isError: true };
         continue;
       }
 
@@ -1112,6 +1132,9 @@ export async function* runAgentLoop(
       const batchEdited = execResults.some(({ name, result }) =>
         (name === "edit_file" || name === "write_file") && !result.isError,
       );
+      if (execResults.some(({ name, result }) => (WRITE_TOOLS.has(name) && !result.isError) || name === "run_command")) {
+        invalidateProjectFileIndex(process.cwd());
+      }
       if (batchEdited) {
         madeEdits = true;
         ranShellAfterEdit = false;

@@ -6,7 +6,9 @@ import { KeybindingResolver, PROMPT_ACTIONS, formatKeybinding, formatUsableKeybi
 import { loadPromptHistory, savePromptHistory } from "../config/prompt-history.js";
 import { writeClipboard } from "../ink/termio/clipboard.js";
 import { readdir, realpath } from "node:fs/promises";
-import { relative, resolve, sep } from "node:path";
+import { basename, relative, resolve, sep } from "node:path";
+import { getProjectFileIndex, peekProjectFileIndex, rankProjectFiles, type IndexedFile } from "../utils/project-files.js";
+import { FILE_SCAN_SKIP_DIRS } from "../utils/file-scan-directories.js";
 import { ATTACHMENT_TILE_RE, attachmentTileScanner, attachmentTileForId } from "../utils/attachments.js";
 import { submissionCarriesApiKey } from "../account/credential-input.js";
 import { NO_EDITOR_MESSAGE, editInExternalEditor, externalEditorCommand, type ExternalEditResult } from "../utils/external-editor.js";
@@ -31,8 +33,12 @@ interface Props {
   onPaste?: (text: string, insertLabel: (label: string) => void) => void;
   /** Whether App is tracking a compact paste eligible for immediate-repeat expansion. */
   canExpandPaste?: boolean;
+  /** Short pre-send warning shown when an attachment uses most of the remaining context window. */
+  attachmentWarning?: string | null;
   onRemoveAttachment?: (id?: number) => void;
   onClearAttachments?: () => void;
+  /** Resyncs pending attachments from the tile IDs present after undo/redo. */
+  onSyncAttachments?: (ids: number[]) => void;
   /** Replace externally owned text without reporting it as a user edit. */
   onRegisterReplace?: (replace: (text: string, preserveCursor?: boolean) => void) => void;
   /** Keep the composer visible while another controller owns keyboard input. */
@@ -73,8 +79,6 @@ interface Props {
   /** Available agent names for /agent argument completion. */
   agentNames?: Array<{ name: string; description: string }>;
 }
-
-const EXCLUDED_DIRECTORIES = new Set([".git", "node_modules", "build", "dist"]);
 
 /** Default prompt prefix width: `"❯ "` is 2 chars. */
 const DEFAULT_PREFIX_WIDTH = 2;
@@ -309,8 +313,15 @@ function matchingHistoryEntries(history: string[], prefix: string): string[] {
   return prefix === "" ? history : history.filter((entry) => entry.startsWith(prefix));
 }
 
+interface EditSnapshot {
+  value: string;
+  cursor: number;
+}
+
+const MAX_UNDO_HISTORY = 200;
+
 /** Renders the interactive prompt with history, completion, and paste handling. */
-export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPaste, canExpandPaste = false, onRemoveAttachment, onClearAttachments, onRegisterInsert, onRegisterReplace, onRegisterRead, onRegisterExpand, onOpenAttachment, onNotice, disabled, readOnly = false, ownsVoiceControls, suppressHistory = false, commands = [], keybindings, enhancedKeyboard = false, resumeUserMessages, agentLock, agentNames = [] }: Props) {
+export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPaste, canExpandPaste = false, attachmentWarning, onRemoveAttachment, onClearAttachments, onSyncAttachments, onRegisterInsert, onRegisterReplace, onRegisterRead, onRegisterExpand, onOpenAttachment, onNotice, disabled, readOnly = false, ownsVoiceControls, suppressHistory = false, commands = [], keybindings, enhancedKeyboard = false, resumeUserMessages, agentLock, agentNames = [] }: Props) {
   const { isRawModeSupported } = useStdin();
   const { stdout } = useStdout();
   const { suspendTerminal } = useApp();
@@ -336,6 +347,15 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
   const lastEmittedRef = useRef(value);
   const preferredColumnRef = useRef<number | null>(null);
   const viewportStartRef = useRef(0);
+  const undoStackRef = useRef<EditSnapshot[]>([]);
+  const redoStackRef = useRef<EditSnapshot[]>([]);
+  const typingGroupRef = useRef(false);
+
+  const resetEditHistory = () => {
+    undoStackRef.current = [];
+    redoStackRef.current = [];
+    typingGroupRef.current = false;
+  };
 
   // The parent also rewrites the buffer on its own — clearing it after a
   // submit, after a `!` shell command, when a wizard exits. A `value` we did
@@ -348,6 +368,7 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
     preferredColumnRef.current = null;
     liveRef.current = { value, cursor: value.length };
     lastEmittedRef.current = value;
+    resetEditHistory();
   }
 
   const text = liveRef.current.value;
@@ -362,7 +383,20 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
    * history-recall handlers themselves pass `keepHistory` to write the next
    * entry without resetting the state they are mid-walking.
    */
-  const applyEdit = (nextValue: string, nextCursor: number, keepHistory = false) => {
+  const applyEdit = (nextValue: string, nextCursor: number, keepHistory = false, typing = false) => {
+    const prev = liveRef.current;
+    if (nextValue !== prev.value) {
+      if (!typing || !typingGroupRef.current) {
+        undoStackRef.current.push({ value: prev.value, cursor: Math.min(prev.cursor, prev.value.length) });
+        if (undoStackRef.current.length > MAX_UNDO_HISTORY) {
+          undoStackRef.current.shift();
+        }
+      }
+      redoStackRef.current = [];
+      typingGroupRef.current = typing;
+    } else if (!typing) {
+      typingGroupRef.current = false;
+    }
     preferredColumnRef.current = null;
     liveRef.current = { value: nextValue, cursor: nextCursor };
     lastEmittedRef.current = nextValue;
@@ -376,6 +410,7 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
 
   /** Moves the caret without touching the text. */
   const moveCaret = (nextCursor: number) => {
+    typingGroupRef.current = false;
     preferredColumnRef.current = null;
     liveRef.current.cursor = nextCursor;
     bumpCursor((n) => n + 1);
@@ -384,6 +419,8 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
   const historyRef = useRef<string[]>([]);
   const historyLoadedRef = useRef(false);
   const historyIndexRef = useRef(-1);
+  const historySaveSeqRef = useRef(0);
+  const pendingMergedRef = useRef<string[] | null>(null);
   /** Saves the in-progress input when the user first presses Up, so Down can restore it. */
   const draftRef = useRef<string | null>(null);
   const [selectedSuggestion, setSelectedSuggestion] = useState(0);
@@ -436,6 +473,26 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
     applyEdit(val.slice(0, start) + val.slice(end), start);
     clearSelection();
     return true;
+  };
+
+  /** Step backward or forward through draft edit history. */
+  const stepEditHistory = (from: EditSnapshot[], to: EditSnapshot[]) => {
+    const snapshot = from.pop();
+    if (!snapshot) return;
+    const current = liveRef.current;
+    to.push({ value: current.value, cursor: Math.min(current.cursor, current.value.length) });
+    const nextCursor = Math.min(snapshot.cursor, snapshot.value.length);
+    typingGroupRef.current = false;
+    preferredColumnRef.current = null;
+    liveRef.current = { value: snapshot.value, cursor: nextCursor };
+    lastEmittedRef.current = snapshot.value;
+    historyIndexRef.current = -1;
+    draftRef.current = null;
+    clearSelection();
+    setSelectedSuggestion(0);
+    onSyncAttachments?.([...snapshot.value.matchAll(attachmentTileScanner())].map((tile) => Number(tile[1])));
+    emitValue(snapshot.value);
+    bumpCursor((n) => n + 1);
   };
 
   /**
@@ -501,20 +558,35 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
     return [start, end];
   };
 
+  const sessionSubmittedRef = useRef<string[]>([]);
+
+  const normalizePromptHistory = (diskEntries: string[]): string[] => {
+    const isAutoContinue = (s: string) => s.startsWith("Do Step ");
+    const rawSession = [
+      ...(resumeUserMessages ?? []).filter((s) => s && !isAutoContinue(s)),
+      ...sessionSubmittedRef.current.filter((s) => s && !isAutoContinue(s)),
+    ];
+    // Keep only the latest occurrence of each session prompt so re-submitting a
+    // resumed prompt moves it to the very end (most recent).
+    const sessionOrdered: string[] = [];
+    for (let i = 0; i < rawSession.length; i++) {
+      const item = rawSession[i]!;
+      if (rawSession.lastIndexOf(item) === i) sessionOrdered.push(item);
+    }
+    const sessionSet = new Set(sessionOrdered);
+    // Resumed and submitted prompts from *this* session go at the end (most
+    // recent) so Up-arrow recalls this session first, while filtering out
+    // auto-continue "Do Step ..." entries from disk history.
+    const merged = diskEntries.filter((s) => !isAutoContinue(s) && !sessionSet.has(s));
+    merged.push(...sessionOrdered);
+    return merged;
+  };
+
   useEffect(() => {
     if (historyLoadedRef.current) return;
     historyLoadedRef.current = true;
     loadPromptHistory().then((saved) => {
-      const isAutoContinue = (s: string) => s.startsWith("Do Step ");
-      const resumed = (resumeUserMessages ?? []).filter((s) => s && !isAutoContinue(s));
-      // Resumed session messages go at the end (most recent) so the first
-      // Up-arrow recall shows the last message from *this* session, not
-      // whatever was typed last in a different session. Remove duplicates
-      // from their earlier position so they are not shown twice.
-      const resumedSet = new Set(resumed);
-      const merged = saved.filter((s) => !isAutoContinue(s) && !resumedSet.has(s));
-      merged.push(...resumed);
-      historyRef.current = merged;
+      historyRef.current = normalizePromptHistory(saved);
     });
   }, []);
 
@@ -657,6 +729,11 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
     setSelectedSuggestion(0);
   };
 
+  // Build the project file index in the background so the first `@` lookup is not blocked on it.
+  useEffect(() => {
+    void getProjectFileIndex(process.cwd());
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     if (!activeFileToken) {
@@ -667,7 +744,7 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
     const slash = query.lastIndexOf("/");
     const directoryPart = slash >= 0 ? query.slice(0, slash + 1) : "";
     const leaf = slash >= 0 ? query.slice(slash + 1) : query;
-    if (directoryPart.split("/").some((segment) => EXCLUDED_DIRECTORIES.has(segment))) {
+    if (directoryPart.split("/").some((segment) => FILE_SCAN_SKIP_DIRS.has(segment))) {
       setFileSuggestions([]);
       return;
     }
@@ -678,16 +755,41 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
         const [root, realDirectory] = await Promise.all([realpath(process.cwd()), realpath(directory)]);
         if (!isWithinRoot(root, realDirectory)) throw new Error("outside cwd");
         const entries = await readdir(realDirectory, { withFileTypes: true });
-        const suggestions = entries
-          .filter((entry) => !EXCLUDED_DIRECTORIES.has(entry.name))
+        const directoryMatches = entries
+          .filter((entry) => !FILE_SCAN_SKIP_DIRS.has(entry.name))
           .filter((entry) => leaf.startsWith(".") || !entry.name.startsWith("."))
           .filter((entry) => entry.name.toLowerCase().startsWith(leaf.toLowerCase()))
           .map((entry) => ({ name: entry.name, path: `${directoryPart}${entry.name}`, isDirectory: entry.isDirectory() }))
           .sort((a, b) => Number(b.isDirectory) - Number(a.isDirectory) || a.name.localeCompare(b.name))
           .slice(0, 10);
-        if (!cancelled) {
-          setFileSuggestions(suggestions);
-          setSelectedSuggestion(0);
+        if (cancelled) return;
+
+        const mergeSuggestions = (projectFiles: readonly IndexedFile[] = []): FileSuggestion[] => {
+          const seen = new Set(directoryMatches.map((suggestion) => suggestion.path));
+          const projectMatches = rankProjectFiles(projectFiles, query, 10 + directoryMatches.length)
+            .filter((path) => !seen.has(path))
+            .map((path): FileSuggestion => ({ name: basename(path), path, isDirectory: false }));
+          if (directoryMatches.length === 0 || projectMatches.length === 0) {
+            return [...directoryMatches, ...projectMatches].slice(0, 10);
+          }
+          // Keep the strongest local matches and leave room for project-wide results.
+          const local = directoryMatches.slice(0, 5);
+          return [...local, ...projectMatches.slice(0, 10 - local.length), ...directoryMatches.slice(local.length)].slice(0, 10);
+        };
+
+        // Show the fast directory matches and the cached project index (possibly stale) right away,
+        // then merge in the refreshed project index when ready.
+        const peeked = peekProjectFileIndex(process.cwd());
+        setFileSuggestions(mergeSuggestions(peeked));
+        setSelectedSuggestion(0);
+        if (slash < 0) {
+          try {
+            const projectFiles = await getProjectFileIndex(process.cwd());
+            // A fresh index resolves to the array already ranked above; skip the identical second pass.
+            if (!cancelled && projectFiles !== peeked) setFileSuggestions(mergeSuggestions(projectFiles));
+          } catch {
+            // Keep the directory matches if the project index is unavailable.
+          }
         }
       } catch {
         if (!cancelled) setFileSuggestions([]);
@@ -728,6 +830,14 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
         return;
       }
 
+      if (match.action === "undo") {
+        stepEditHistory(undoStackRef.current, redoStackRef.current);
+        return;
+      }
+      if (match.action === "redo") {
+        stepEditHistory(redoStackRef.current, undoStackRef.current);
+        return;
+      }
       if (match.action === "clearInput") {
         clearSelection();
         applyEdit("", 0);
@@ -882,6 +992,7 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
             // second Enter instead of running it right away.
             if (selected.autoSubmit && selected.name.startsWith(partial)) {
               setSelectedSuggestion(0);
+              resetEditHistory();
               onSubmit(`/${selected.name}`);
             } else {
               completeSuggestionText(`/${selected.name} `);
@@ -893,6 +1004,7 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
           const selected = matchingCommands[selectedSuggestion];
           if (selected && selected.autoSubmit && selected.name.startsWith(partial)) {
             setSelectedSuggestion(0);
+            resetEditHistory();
             onSubmit(`/${selected.name}`);
             return;
           }
@@ -946,6 +1058,10 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
       // While already browsing, a recalled multiline entry must still allow Up
       // once its caret is on the top row (the caret branch above handles the rest).
       if (match.action === "historyUp" && (historyIndexRef.current >= 0 || !value.includes("\n")) && !suppressHistory) {
+        if (historyIndexRef.current === -1 && pendingMergedRef.current) {
+          historyRef.current = normalizePromptHistory(pendingMergedRef.current);
+          pendingMergedRef.current = null;
+        }
         const prefix = historyIndexRef.current === -1 ? value : (draftRef.current ?? "");
         const matches = matchingHistoryEntries(historyRef.current, prefix);
         if (matches.length === 0) return;
@@ -986,12 +1102,14 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
       if (match.action === "newline" || match.action === "submit") {
         if (match.action === "newline") {
           // Replace selected text with the newline.
-          deleteSelection();
-          const v = liveRef.current.value;
-          const c = liveRef.current.cursor;
-          const before = v.slice(0, c);
-          const after = v.slice(c);
-          applyEdit(before + "\n" + after, c + 1);
+          const range = getSelectionRange();
+          if (range) {
+            const [start, end] = range;
+            clearSelection();
+            applyEdit(value.slice(0, start) + "\n" + value.slice(end), start + 1);
+          } else {
+            applyEdit(value.slice(0, cursorPos) + "\n" + value.slice(cursorPos), cursorPos + 1);
+          }
         } else {
           if (value.trim()) {
             // Never record input that carries an Agav API key in prompt history:
@@ -999,16 +1117,34 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
             // Covers a /login carrying a key AND a bare key pasted into the text
             // (e.g. repeat-paste expansion). These inputs should not be remembered.
             if (!submissionCarriesApiKey(value)) {
+              sessionSubmittedRef.current = [
+                ...sessionSubmittedRef.current.filter((h) => h !== value),
+                value,
+              ];
               const deduped = historyRef.current.filter((h) => h !== value);
               deduped.push(value);
               historyRef.current = deduped;
               historyIndexRef.current = -1;
               draftRef.current = null;
-              savePromptHistory(deduped);
+              const saveSeq = ++historySaveSeqRef.current;
+              pendingMergedRef.current = null;
+              // Existing test suites mock savePromptHistory to return undefined
+              // (not a Promise or array); Promise.resolve + Array.isArray keep
+              // those mocks working and skip updates on unreadable-file aborts.
+              Promise.resolve(savePromptHistory(value)).then((merged) => {
+                if (historySaveSeqRef.current !== saveSeq || !Array.isArray(merged)) return;
+                if (historyIndexRef.current === -1) {
+                  historyRef.current = normalizePromptHistory(merged);
+                } else {
+                  // Mid-recall: keep it and apply when the next recall starts (historyUp).
+                  pendingMergedRef.current = merged;
+                }
+              });
             } else {
               historyIndexRef.current = -1;
               draftRef.current = null;
             }
+            resetEditHistory();
             // No caret reset here. The parent clears the buffer only once it
             // has accepted the message, and the clamp above follows it down to
             // zero when it does. Resetting optimistically stranded the caret at
@@ -1088,12 +1224,15 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
       // arrives here and must still be inserted verbatim.
       if (input && !key.ctrl && !key.meta && !key.super && !isEscapeResidue(input)) {
         // If text is selected, replace it with the typed character.
-        deleteSelection();
-        const v = liveRef.current.value;
-        const c = liveRef.current.cursor;
-        const before = v.slice(0, c);
-        const after = v.slice(c);
-        applyEdit(before + input + after, c + input.length);
+        const range = getSelectionRange();
+        if (range) {
+          const [start, end] = range;
+          clearSelection();
+          applyEdit(value.slice(0, start) + input + value.slice(end), start + input.length);
+        } else {
+          const isTyping = input.length === 1 || Array.from(segmenter.segment(input)).length === 1;
+          applyEdit(value.slice(0, cursorPos) + input + value.slice(cursorPos), cursorPos + input.length, false, isTyping);
+        }
         setSelectedSuggestion(0);
       }
     },
@@ -1399,6 +1538,9 @@ export default function InputPrompt({ value, onChange: emitValue, onSubmit, onPa
       )}
       {canExpandPaste && (
         <Text dimColor>  paste again to expand</Text>
+      )}
+      {attachmentWarning && (
+        <Text color="yellow">  ⚠ {attachmentWarning}</Text>
       )}
       {isMultiline && (
         <Box marginTop={1}>

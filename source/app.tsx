@@ -1,8 +1,9 @@
 import React, { useState, useRef, useCallback, useMemo, useEffect } from "react";
+import type { SessionExitSummary } from "./utils/turn-summary.js";
 import { Box, Text, ScrollBox, Spinner, useInput, useApp, useStdout, useStdin, measureElement } from "./ink/index.js";
 import type { DOMElement, MouseEventData, ScrollBoxControls, WheelEventData } from "./ink/index.js";
 import MessageList from "./components/message-list.js";
-import type { DisplayMessage } from "./components/message-list.js";
+import type { DisplayMessage, TranscriptHighlight } from "./components/message-list.js";
 import StreamingResponse from "./components/streaming-response.js";
 import InputPrompt from "./components/input-prompt.js";
 import VoiceModelSetup from "./components/voice-model-setup.js";
@@ -14,13 +15,14 @@ import { renderMarkdown } from "./components/markdown-text.js";
 import ToolCallDisplay from "./components/tool-call-display.js";
 import ToolConfirm from "./components/tool-confirm.js";
 import ConfirmControl, { useConfirmSurface } from "./components/confirm-control.js";
-import { pointerSelect } from "./components/hover-text.js";
+import { pointerSelect, useHover, usePointerMotion } from "./components/hover-text.js";
 import WorkflowConsent from "./components/workflow-consent.js";
 import ContextWindowPrompt from "./components/context-window-prompt.js";
 import { DEFAULT_UNKNOWN_CONTEXT_WINDOW } from "./agent/loop.js";
 import { blanketApprovalForbidden } from "./agent/confirmation-queue.js";
 import ToolDetailPanel from "./components/tool-detail-panel.js";
 import PlanDetailPanel from "./components/plan-detail-panel.js";
+import type { Plan } from "./agent/planner.js";
 import SubagentDisplay from "./components/subagent-display.js";
 import { makeAgentProgressTracker } from "./agent/subagent-progress.js";
 import type { SubagentProgress } from "./agent/subagent-types.js";
@@ -44,7 +46,7 @@ import { EffortPicker } from "./components/effort-picker.js";
 import { CustomizeTUI } from "./components/customize-tui.js";
 import { LoginTUI } from "./components/login-tui.js";
 import { openExternal } from "./utils/open-external.js";
-import { formatPermissionSegment, type StatusBarSegments } from "./components/status-bar.js";
+import { formatContextSegment, formatPermissionSegment, type StatusBarSegments } from "./components/status-bar.js";
 import { formatOutputSpeed } from "./utils/output-speed.js";
 
 import { normalizeStatusBarLayout, isDefaultStatusBarLayout, type StatusBarLayout } from "./config/status-bar-layout.js";
@@ -53,26 +55,33 @@ import { createResourceAdapter } from "./resources/adapters.js";
 import type { ResourceKind, ResourceAdapter } from "./resources/types.js";
 import {
   type Attachment,
+  type AttachmentTokenEstimate,
   createTextAttachment,
   createImageAttachmentFromData,
   attachDroppedImages,
+  getLargeAttachmentWarning,
 } from "./utils/attachments.js";
+import { getContextLimits } from "./utils/tokens.js";
+import { computeContextOccupancySync, loadFallbackSystemPrompt } from "./commands/context-usage.js";
 import { getAttachment, clearAttachmentRegistry, compactImageAttachments, unregisterAttachment, wasEvicted } from "./utils/attachment-registry.js";
-import { getRandomHint } from "./utils/hints.js";
+import { canRetryLastTurn, formatRetryErrorHint, getRandomHint } from "./utils/hints.js";
 import { getClipboardImage, type ClipboardImage } from "./utils/clipboard-image.js";
 import { getClipboardText } from "./utils/clipboard-text.js";
 import { useClipboardImageDetector } from "./hooks/use-paste-handler.js";
-import { formatKeys, keyHint, HINT_SEPARATOR } from "./utils/key-labels.js";
+import { formatKeys, joinHints, keyHint, HINT_SEPARATOR } from "./utils/key-labels.js";
+import { getTheme } from "./config/theme.js";
 import { KeybindingResolver, GLOBAL_ACTIONS, formatKeybinding, formatKeybindings, formatKeyStroke, formatUsableKeybinding, normalizeKeyEvent, type Keybindings } from "./config/keybindings.js";
 import { getLoopStatus, stopActiveLoop } from "./commands/loop.js";
+import { getWatchStatusLine } from "./commands/watch.js";
 import { loadScheduledTasks, cronMatches, markTaskRun } from "./config/scheduler.js";
 import { getSharedCoordinator, reconcileWorkflowRunsOnStartup, startScheduleTicker, stopScheduleTicker } from "./background-jobs-integration.js";
 import { getSandboxName, isSandboxRequired, runInSandbox } from "./utils/sandbox.js";
 import { getCurrentBranchLabel } from "./utils/git.js";
 import { resolvedCwd } from "./utils/fs.js";
 import { formatWorkspaceSegment } from "./utils/workspace-label.js";
+import { formatTerminalTitle, type TerminalTitle } from "./utils/terminal-title.js";
 import { basename } from "node:path";
-import { expandFileMentions } from "./utils/file-mentions.js";
+import { expandFileMentions, estimateMentionedFilesForWarning } from "./utils/file-mentions.js";
 import { terminalRelativePaths } from "./utils/display-path.js";
 import { openTarget } from "./utils/open-target.js";
 import { subscribeClipboardCopy, writeClipboard, type ClipboardNotice } from "./ink/termio/clipboard.js";
@@ -105,6 +114,9 @@ interface Props {
   /** Retained after unmount so the terminal host can await foreground settlement. */
   shutdownRef?: { current: (() => Promise<void>) | null };
   detachedSessionRef?: { current: string | null };
+  exitSummaryRef?: { current: (() => SessionExitSummary) | null };
+  /** Window/tab title handle; absent when titles are off or stdout is not a terminal. */
+  terminalTitle?: TerminalTitle;
 }
 
 interface QueuedRequest {
@@ -118,6 +130,13 @@ let sysMessageId = 0;
 /** How long the "Press Ctrl+C again to exit" notice waits for the second press. */
 const EXIT_CONFIRM_MS = 3000;
 const AUTO_ACCEPT_NOTICE = "Auto-accept is on for this session. Turn it off with /permission ask.";
+/** Start of the warning shown when a /customize layout could not be saved. */
+const STATUS_BAR_SAVE_FAILED = "Could not save the status bar layout";
+
+/** Drop earlier status bar save warnings: a later save either fixed the problem or reports it again. */
+function withoutStatusBarSaveWarning(notices: SessionNotice[]): SessionNotice[] {
+  return notices.filter((notice) => !notice.text.startsWith(STATUS_BAR_SAVE_FAILED));
+}
 
 // One ToolConfirm per confirmation request, so no editor or selection state carries over to the next
 // prompt. Keyed on the request object: two queued requests can carry the same tool and input.
@@ -129,8 +148,21 @@ function confirmationKey(confirmation: object): number {
   return key;
 }
 
+/**
+ * Status line for tiles that undo/redo put back in the composer after their
+ * attachment left the registry. Enter would send only the `<<Pasted #N …>>`
+ * label, so the user needs to know the content is gone. Worded like
+ * `handleOpenAttachment` so an evicted and a never-registered id read the same
+ * wherever they surface.
+ */
+function unrestoredTileNotice(ids: number[]): string {
+  const reasons = ids.map((id) => `Attachment #${id} ${wasEvicted(id) ? "is no longer available" : "could not be found"}.`);
+  const tiles = ids.length === 1 ? "Its tile was" : "Their tiles were";
+  return `${reasons.join(" ")} ${tiles} restored as text only; paste the content again to attach it.`;
+}
+
 /** Render the interactive terminal UI and coordinate command, tool, and subagent views. */
-export default function App({ config: initialConfig, keybindings, resumeMessages, resumeSessionId, resumeTokenUsage, resumeUsageAttribution, resumeCompacted, resumeExportContext, resumeSessionName, resumePermissionMode, resumeDraft, resumeRuntime, repoBranch, enhancedKeyboard = false, showChangelogOnLaunch = false, startupWarning, shutdownRef, detachedSessionRef }: Props) {
+export default function App({ config: initialConfig, keybindings, resumeMessages, resumeSessionId, resumeTokenUsage, resumeUsageAttribution, resumeCompacted, resumeExportContext, resumeSessionName, resumePermissionMode, resumeDraft, resumeRuntime, repoBranch, enhancedKeyboard = false, showChangelogOnLaunch = false, startupWarning, shutdownRef, detachedSessionRef, exitSummaryRef, terminalTitle }: Props) {
 
   const [input, setInput] = useState("");
   // Hand a restored draft to the composer after mount: a value the prompt did not
@@ -155,6 +187,17 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     queueRef.current = requests;
     setQueuedRequests(requests);
   }, []);
+  // Swap a queued prompt with its neighbour. Only the order changes: nothing runs or cancels, and
+  // attachments travel with their request object.
+  const moveQueuedRequest = useCallback((id: number, delta: -1 | 1) => {
+    const queue = queueRef.current;
+    const from = queue.findIndex(request => request.id === id);
+    const to = from + delta;
+    if (from < 0 || to < 0 || to >= queue.length) return;
+    const next = [...queue];
+    [next[from], next[to]] = [next[to]!, next[from]!];
+    updateQueue(next);
+  }, [updateQueue]);
   const cancelQueuedRequest = useCallback((id: number) => {
     const remaining = queueRef.current.filter(request => request.id !== id);
     updateQueue(remaining);
@@ -176,21 +219,33 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
   const modelSelectionVersion = useRef(0);
   const activeProvider = useMemo<LLMProvider | null>(() => {
     try { return createProvider(config); } catch { return null; }
-  }, [config.provider, config.anthropicApiKey, config.openaiApiKey, config.openrouterApiKey, config.geminiApiKey, config.vertexAICredentialsPath, config.vertexAILocation, config.ollamaEndpoint, config.ollamaHost, config.ollamaPort, config.ollamaApiKey, config.errorRetries]);
+  }, [config.provider, config.anthropicApiKey, config.openaiApiKey, config.openaiChatOutputLimitField, config.openrouterApiKey, config.geminiApiKey, config.vertexAICredentialsPath, config.vertexAILocation, config.ollamaEndpoint, config.ollamaHost, config.ollamaPort, config.ollamaApiKey, config.errorRetries]);
   const activeSideProvider = useMemo<LLMProvider | null>(() => {
     try { return createProvider(config); } catch { return null; }
-  }, [config.provider, config.anthropicApiKey, config.openaiApiKey, config.openrouterApiKey, config.geminiApiKey, config.vertexAICredentialsPath, config.vertexAILocation, config.ollamaEndpoint, config.ollamaHost, config.ollamaPort, config.ollamaApiKey, config.errorRetries]);
+  }, [config.provider, config.anthropicApiKey, config.openaiApiKey, config.openaiChatOutputLimitField, config.openrouterApiKey, config.geminiApiKey, config.vertexAICredentialsPath, config.vertexAILocation, config.ollamaEndpoint, config.ollamaHost, config.ollamaPort, config.ollamaApiKey, config.errorRetries]);
   const [showToolDetail, setShowToolDetail] = useState(false);
+  // Set when a transcript tool row is clicked; null means "the most recent results".
+  const [focusedToolId, setFocusedToolId] = useState<string | null>(null);
   const [showPlanDetail, setShowPlanDetail] = useState(false);
   const [showThinking, setShowThinking] = useState(initialConfig.showThinking ?? false);
-  const [, setAttachments] = useState<Attachment[]>([]);
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
   const attachmentsRef = useRef<Attachment[]>([]);
+  const [mentionTokenEstimates, setMentionTokenEstimates] = useState<AttachmentTokenEstimate[]>([]);
   const updateAttachments = useCallback((next: Attachment[] | ((prev: Attachment[]) => Attachment[])) => {
     const updated = typeof next === "function" ? next(attachmentsRef.current) : next;
     attachmentsRef.current = updated;
     setAttachments(updated);
   }, []);
   const [preview, setPreview] = useState<PreviewContent | null>(null);
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
+  const [findMatchIndex, setFindMatchIndex] = useState(0);
+  const [findMatchCount, setFindMatchCount] = useState(0);
+  const findMatchCountRef = useRef(0);
+  findMatchCountRef.current = findMatchCount;
+  const savedScrollOffsetRef = useRef(0);
+  const pendingRestoreOffsetRef = useRef<number | null>(null);
+  const activeMatchRowRef = useRef<number | null>(null);
   const [focusedSubagentId, setFocusedSubagentId] = useState<string | null>(null);
   const [selectedSubagentIdx, setSelectedSubagentIdx] = useState(0);
   // Everything above the input prompt is one scrolling document, driven from
@@ -198,9 +253,10 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
   // footer. It stays uncontrolled: holding the offset in React state would mean
   // this component deciding where the end of the content is, which only the
   // box can measure — and would cost a re-render of the whole app per tick.
+  const { stdout } = useStdout();
   const docControls = useRef<ScrollBoxControls | null>(null);
-  const [termRows, setTermRows] = useState(process.stdout.rows || 24);
-  const [termCols, setTermCols] = useState(process.stdout.columns || 80);
+  const [termRows, setTermRows] = useState(stdout.rows || 24);
+  const [termCols, setTermCols] = useState(stdout.columns || 80);
   useEffect(() => {
     // macOS terminals (Cursor's xterm.js, iTerm2, Terminal.app) fire bursts of
     // resize events — often with identical or no-op dimensions — on focus, wake
@@ -211,14 +267,14 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     // Two guards defuse it: drop resizes that don't actually change the reported
     // size, and coalesce any remaining burst into a single trailing update on
     // the next tick so N events cost one render, not N.
-    let lastRows = process.stdout.rows || 24;
-    let lastCols = process.stdout.columns || 80;
+    let lastRows = stdout.rows || 24;
+    let lastCols = stdout.columns || 80;
     let scheduled: ReturnType<typeof setTimeout> | undefined;
 
     const apply = () => {
       scheduled = undefined;
-      const rows = process.stdout.rows || 24;
-      const cols = process.stdout.columns || 80;
+      const rows = stdout.rows || 24;
+      const cols = stdout.columns || 80;
       if (rows === lastRows && cols === lastCols) return;
       lastRows = rows;
       lastCols = cols;
@@ -227,8 +283,8 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     };
 
     const onResize = () => {
-      const rows = process.stdout.rows || 24;
-      const cols = process.stdout.columns || 80;
+      const rows = stdout.rows || 24;
+      const cols = stdout.columns || 80;
       // No-op resize (same dimensions): ignore entirely.
       if (rows === lastRows && cols === lastCols) return;
       // Coalesce a burst: the last event in the tick wins.
@@ -236,12 +292,12 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
       scheduled = setTimeout(apply, 16);
     };
 
-    process.stdout.on("resize", onResize);
+    stdout.on("resize", onResize);
     return () => {
       if (scheduled) clearTimeout(scheduled);
-      process.stdout.off("resize", onResize);
+      stdout.off("resize", onResize);
     };
-  }, []);
+  }, [stdout]);
   const [showCompactionSummary, setShowCompactionSummary] = useState(false);
   const [runningShellCommand, setRunningShellCommand] = useState<string | null>(null);
   const workflowAbortRef = useRef<AbortController | null>(null);
@@ -326,9 +382,11 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     isLoading,
     toolCalls,
     error,
+    errorRetryable,
     mcpAuthWarning,
     mcpStartupWarnings,
     pendingConfirmation,
+    confirmationPosition,
     pendingContextWindowRequest,
     resolveContextWindowRequest,
     requestConfirmation,
@@ -376,9 +434,12 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     renameSession,
     sessionId,
     sessionName,
+    getExitSummary,
     turnStartTime,
     lastTurnDurationMs,
     outputTokensPerSecond,
+    retryStatus,
+    contextPercent,
     isGenerationPaused,
     togglePause,
     interveneWhilePaused,
@@ -396,21 +457,62 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
   }, [isLoading]);
   const workspaceLabel = formatWorkspaceSegment(basename(process.cwd()), branchLabel);
 
+  const titleActivity = pendingConfirmation || pendingContextWindowRequest ? "confirm" : isLoading ? "running" : "idle";
+  useEffect(() => {
+    terminalTitle?.set(formatTerminalTitle(sessionName, banner.projectDir ?? resolvedCwd(), titleActivity));
+  }, [terminalTitle, sessionName, titleActivity, banner.projectDir]);
+
   const [systemMessages, setSystemMessages] = useState<DisplayMessage[]>([]);
   const [feedback, setFeedback] = useState<SessionNotice[]>([]);
   const reportNotice = useCallback((text: string, severity: SessionNotice["severity"]) => {
     setFeedback(previous => [{ text, severity }, ...previous.filter(notice =>
       notice.text !== text || notice.severity !== severity)].slice(0, 10));
   }, []);
+  const hasLastUserPrompt = useMemo(() => {
+    const lastUser = [...messages].reverse().find((message) => message.role === "user");
+    return Boolean(lastUser?.sourceText ?? lastUser?.content);
+  }, [messages]);
+  // Reads the same busy refs as the Ctrl+R handler; starting a request, workflow, or shell
+  // command also flips React state (isLoading, queue, or composer), keeping this hint in sync.
+  const retryActionHint =
+    errorRetryable &&
+    canRetryLastTurn({
+      isLoading,
+      hasPendingConfirmation: Boolean(pendingConfirmation),
+      hasPendingRequest: requestPendingRef.current,
+      hasActiveWorkflow: Boolean(workflowAbortRef.current),
+      hasActiveShell: Boolean(shellAbortRef.current),
+      queueLength: queuedRequests.length,
+      promptLength: (readPromptRef.current?.() ?? input).length,
+      hasLastUserPrompt,
+    })
+      ? formatRetryErrorHint(keybindings)
+      : "";
   const notices = useMemo((): SessionNotice[] => [
     ...feedback,
-    ...(error ? [{ severity: "error" as const, text: error }] : []),
+    ...(error ? [{ severity: "error" as const, text: error, ...(retryActionHint ? { actionHint: retryActionHint } : {}) }] : []),
     ...(mcpAuthWarning ? [{ severity: "warning" as const, text: mcpAuthWarning }] : []),
     ...(mcpStartupWarnings ?? []).map(text => ({ severity: "warning" as const, text })),
     ...(startupWarning ? [{ severity: "warning" as const, text: startupWarning }] : []),
-  ], [feedback, error, mcpAuthWarning, mcpStartupWarnings, startupWarning]);
+  ], [feedback, error, retryActionHint, mcpAuthWarning, mcpStartupWarnings, startupWarning]);
   const [copyNotice, setCopyNotice] = useState<ClipboardNotice | null>(null);
   const [queuedCommandNotice, setQueuedCommandNotice] = useState<string | null>(null);
+  const [scrolledAway, setScrolledAway] = useState(false);
+  const [hasNewOutput, setHasNewOutput] = useState(false);
+  const markerPressedRef = useRef(false);
+  usePointerMotion(scrolledAway);
+  const { hovered: markerHovered, ...markerHoverHandlers } = useHover(scrolledAway);
+  const handleNewContentWhileScrolledUp = useCallback(() => setHasNewOutput(true), []);
+  const handleScrollStateSync = useCallback((away: boolean) => {
+    setScrolledAway(away);
+    if (!away) setHasNewOutput(false);
+  }, []);
+  const handleScrollAwayFromBottom = useCallback(() => setScrolledAway(true), []);
+  const handleScrollToBottom = useCallback(() => {
+    markerPressedRef.current = false;
+    setScrolledAway(false);
+    setHasNewOutput(false);
+  }, []);
   const queuedCommandNoticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const showQueuedCommandNotice = useCallback((text: string) => {
     setQueuedCommandNotice(text);
@@ -420,7 +522,6 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
   useEffect(() => () => {
     if (queuedCommandNoticeTimer.current) clearTimeout(queuedCommandNoticeTimer.current);
   }, []);
-  const { stdout } = useStdout();
   const { stdin, setMouseMotionTracking } = useStdin();
 
   useEffect(() => {
@@ -591,8 +692,9 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
       await saveDraft(draftToSave);
       if (!detachedSessionRef?.current) await cancel();
       await settleWorkflow();
+      if (exitSummaryRef) exitSummaryRef.current = getExitSummary;
     };
-  }, [shutdownRef, detachedSessionRef, cancel, settleWorkflow, saveDraft]);
+  }, [shutdownRef, detachedSessionRef, exitSummaryRef, getExitSummary, cancel, settleWorkflow, saveDraft]);
 
   const detachCurrentSession = useCallback(async () => {
     const id = await detachSession();
@@ -819,6 +921,71 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
   // "attach a second copy of the same thing" — similar to Claude Code's
   // double-paste-to-expand.
   const lastPasteRef = useRef<{ text: string; attachmentId: number } | null>(null);
+  const [fallbackSystemPrompt, setFallbackSystemPrompt] = useState("");
+  useEffect(() => {
+    if (conversation?.getSystemPrompt?.() !== undefined || config.systemPrompt !== undefined) return;
+    let cancelled = false;
+    void loadFallbackSystemPrompt().then((prompt) => {
+      if (!cancelled) setFallbackSystemPrompt(prompt);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [conversation, config.systemPrompt]);
+
+  const remainingContextTokens = useMemo(() => {
+    const explicitWindow = conversation?.getContextWindow?.();
+    const { maxTokens } = getContextLimits(config.model, explicitWindow);
+    const { usedTokens } = computeContextOccupancySync(
+      { config, conversation, toolRegistry },
+      fallbackSystemPrompt,
+    );
+    return Math.max(0, maxTokens - usedTokens);
+  }, [
+    config,
+    conversation,
+    toolRegistry,
+    fallbackSystemPrompt,
+    messages.length,
+    tokenUsage.inputTokens,
+    tokenUsage.outputTokens,
+    mcpServers.length,
+    skillCommands.length,
+  ]);
+
+  useEffect(() => {
+    if (!input.includes("@")) {
+      setMentionTokenEstimates((prev) => (prev.length === 0 ? prev : []));
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      void estimateMentionedFilesForWarning(input, {
+        cwd: process.cwd(),
+        remainingTokens: remainingContextTokens,
+      }).then((estimates) => {
+        if (!cancelled) setMentionTokenEstimates(estimates);
+      }).catch(() => {
+        if (!cancelled) setMentionTokenEstimates([]);
+      });
+    }, 150);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [input, remainingContextTokens]);
+
+  const attachmentWarning = useMemo(() => {
+    const candidates: AttachmentTokenEstimate[] = [
+      ...attachments.map((a) => ({
+        name: a.kind === "paste" ? `Pasted #${a.id}` : a.summary,
+        kind: a.kind,
+        estimatedTokens: a.estimatedTokens,
+      })),
+      ...mentionTokenEstimates,
+    ];
+    return getLargeAttachmentWarning(candidates, remainingContextTokens);
+  }, [attachments, mentionTokenEstimates, remainingContextTokens]);
   const [psResponse, setPsResponse] = useState<string | undefined>();
   const [psLoading, setPsLoading] = useState(false);
 
@@ -877,7 +1044,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
 
   // Disable paste capture while any picker (wizard, model selector, etc.) is active
   // so paste events don't silently land in the hidden InputPrompt buffer
-  useClipboardImageDetector(handleClipboardImage, !voice.phase && !pickerActive && !queueActive && !pendingConfirmation && !pendingContextWindowRequest, handleLargePaste, handleShortPaste, handleImagePaths);
+  useClipboardImageDetector(handleClipboardImage, !voice.phase && !pickerActive && !queueActive && !pendingConfirmation && !pendingContextWindowRequest && !findOpen, handleLargePaste, handleShortPaste, handleImagePaths);
 
   /** Run a side query independently so it never delays the active agent turn. */
   const runPsQuery = useCallback(async (query: { text: string; blocks: ContentBlock[] }) => {
@@ -1196,6 +1363,57 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
       }
     }
     const match = keyResolverRef.current.feed(char, key);
+    if (match.action === "findInTranscript" && !pendingConfirmation && !agentsTUIActive && !skillsTUIActive && !jobsTUIActive && !resourceAdapter) {
+      if (!findOpen) {
+        savedScrollOffsetRef.current = docControls.current?.getOffset() ?? 0;
+        pendingRestoreOffsetRef.current = null;
+        setFindOpen(true);
+        setFindQuery("");
+        setFindMatchIndex(0);
+        setFindMatchCount(0);
+      }
+      return;
+    }
+    if (findOpen && !pendingConfirmation && !(rawKey.ctrl && rawChar === "c")) {
+      if (key.eventType === "release") return;
+      if (key.escape) {
+        const saved = savedScrollOffsetRef.current;
+        pendingRestoreOffsetRef.current = saved;
+        setFindOpen(false);
+        setFindQuery("");
+        setFindMatchIndex(0);
+        setFindMatchCount(0);
+        activeMatchRowRef.current = null;
+        docControls.current?.setOffset(saved);
+        return;
+      }
+      if ((key.return && key.shift) || key.upArrow) {
+        const count = findMatchCountRef.current;
+        if (count > 0) setFindMatchIndex(i => (i - 1 + count) % count);
+        return;
+      }
+      if ((key.return && !key.shift && !key.ctrl && !key.meta && !key.super && !key.hyper) || key.downArrow) {
+        const count = findMatchCountRef.current;
+        if (count > 0) setFindMatchIndex(i => (i + 1) % count);
+        return;
+      }
+      if (key.backspace || key.delete) {
+        setFindQuery(q => q.slice(0, -1));
+        setFindMatchIndex(0);
+        return;
+      }
+      if (key.ctrl && char === "u") {
+        setFindQuery("");
+        setFindMatchIndex(0);
+        return;
+      }
+      if (!key.ctrl && !key.meta && !key.super && !key.hyper && char && !/[\x00-\x1f\x7f]/.test(char)) {
+        setFindQuery(q => q + char);
+        setFindMatchIndex(0);
+        return;
+      }
+      return;
+    }
     if (shellAbortRef.current && (match.action === "interrupt" || match.action === "cancel" || match.actions.includes("exit"))) {
       shellAbortRef.current.abort();
       return;
@@ -1245,6 +1463,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     }
     if (match.action === "toggleToolDetail" && !pendingConfirmation) {
       if (messages.some((message) => message.role === "tool")) {
+        setFocusedToolId(null);
         setShowToolDetail((prev) => !prev);
         return;
       }
@@ -1265,18 +1484,65 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
       return;
     }
     // Retry bypasses handleSubmit serialization, so refuse it while any foreground owner or queue exists.
-    if (match.action === "retryLastTurn" && !isLoading && !pendingConfirmation && !requestPendingRef.current && !workflowAbortRef.current && !shellAbortRef.current && queueRef.current.length === 0 && (readPromptRef.current?.() ?? input).length === 0) {
+    if (
+      match.action === "retryLastTurn" &&
+      canRetryLastTurn({
+        isLoading,
+        hasPendingConfirmation: Boolean(pendingConfirmation),
+        hasPendingRequest: requestPendingRef.current,
+        hasActiveWorkflow: Boolean(workflowAbortRef.current),
+        hasActiveShell: Boolean(shellAbortRef.current),
+        queueLength: queueRef.current.length,
+        promptLength: (readPromptRef.current?.() ?? input).length,
+      })
+    ) {
       const lastMessage = [...messages].reverse().find((message) => message.role === "user");
       const lastPrompt = lastMessage?.sourceText ?? lastMessage?.content;
       if (lastPrompt) submit(lastPrompt);
       return;
     }
     if (match.action === "showKeybindings" && !pendingConfirmation) {
-      setSystemMessages([{ id: `sys-${++sysMessageId}`, role: "system", content: formatKeybindings(keybindings) }]);
+      setSystemMessages([{ id: `sys-${++sysMessageId}`, role: "system", content: formatKeybindings(keybindings), plainText: true }]);
       return;
     }
     if (match.action === "clearScreen" && !pendingConfirmation) {
       resetDisplay();
+      return;
+    }
+    // On macOS a forwarded Cmd counts as Ctrl for bindings; Cmd+Z is undo, not suspend.
+    if (match.action === "suspend" && !key.super) {
+      if (process.platform === "win32") {
+        showStatusLine("Suspending to the shell isn't supported on Windows.");
+      } else if (isLoading || requestPendingRef.current || pendingConfirmation || workflowAbortRef.current || shellAbortRef.current) {
+        showStatusLine("Can't suspend while a turn or confirmation is active.");
+      } else {
+        // Hand the terminal back to the shell as for a full-screen child, stop
+        // with SIGTSTP, and take it back (with a full redraw) on `fg`. Stop the
+        // whole process group, as vim does, so a wrapper such as npx stops too
+        // and the shell sees the job as stopped.
+        const resumeTerminal = suspendTerminalSync({ childProcess: true });
+        let resumed = false;
+        const onCont = () => { resumed = true; resumeTerminal(); };
+        process.once("SIGCONT", onCont);
+        try {
+          const started = Date.now();
+          process.kill(0, "SIGTSTP");
+          // A stop sent to our own process group takes effect before kill()
+          // returns, so a real stop returns only after `fg`. The kernel discards
+          // SIGTSTP for an orphaned process group (exec agav, tmux new-window
+          // agav, ssh host agav), and then kill() returns at once with no
+          // SIGCONT to follow.
+          if (!resumed && Date.now() - started < 100) {
+            process.off("SIGCONT", onCont);
+            resumeTerminal();
+            showStatusLine("Agav isn't running as a shell job here, so Ctrl+Z can't suspend it.");
+          }
+        } catch (error) {
+          process.off("SIGCONT", onCont);
+          resumeTerminal();
+          showStatusLine(error instanceof Error ? error.message : String(error), true);
+        }
+      }
       return;
     }
     if (match.action === "scrollUp") { docControls.current?.scrollBy(5); return; }
@@ -1568,6 +1834,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
             provider: activeProvider ?? undefined,
             getModelSelectionVersion: () => modelSelectionVersion.current,
             getEffectivePermissionMode,
+            keybindings,
             detachSession: detachCurrentSession,
             setModel: (model: string) => {
               // Enforce the org policy on interactive model changes (/model,
@@ -1602,6 +1869,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
             showStatus: (text: string) => {
               setSystemMessages([{ id: `sys-${++sysMessageId}`, role: "system", content: text }]);
             },
+            addDisplayMessage,
             clearMessages: () => {
               updateQueue([]);
               setQueueBlocked(false);
@@ -1899,12 +2167,66 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     return [banner, ...messages];
   }, [banner, messages]);
 
+  const handleCopyCode = useCallback((text: string) => {
+    if (stdout) writeClipboard(stdout, text);
+  }, [stdout]);
+
+  const planDetailKey = formatKeybinding(keybindings, "togglePlanDetail");
+  const renderPlan = useCallback((plan: Plan) => (
+    <Box flexDirection="column" marginBottom={1} marginLeft={2}>
+      <Text bold dimColor>Plan: {terminalRelativePaths(plan.goal)}</Text>
+      {plan.steps.map((step) => {
+        const icon = step.status === "done" ? "\x1b[32m✓\x1b[0m"
+          : step.status === "in_progress" ? "\x1b[36m◉\x1b[0m"
+            : step.status === "failed" ? "\x1b[31m✗\x1b[0m"
+              : "○";
+        const textColor = step.status === "done" ? "green"
+          : step.status === "in_progress" ? "cyan"
+            : step.status === "failed" ? "red"
+              : undefined;
+        return (
+          <Text key={step.id} dimColor={step.status === "done"} color={textColor as any}>
+            {`  ${icon} Step ${step.id}: ${terminalRelativePaths(step.title)}`}
+          </Text>
+        );
+      })}
+      {(() => {
+        const done = plan.steps.filter((s) => s.status === "done").length;
+        const total = plan.steps.length;
+        const progress = done === total
+          ? <Text color="green">{`  ✓ All ${total} steps complete`}</Text>
+          : <Text dimColor>{`  ${done}/${total} complete`}</Text>;
+        if (showPlanDetail || !planDetailKey) return progress;
+        return (
+          <>
+            {progress}
+            <Text dimColor italic>{`  ${planDetailKey} full plan`}</Text>
+          </>
+        );
+      })()}
+    </Box>
+  ), [planDetailKey, showPlanDetail]);
+
   // Explicit new user turns follow the tail; asynchronous replies and notices
   // should not pull the reader away from older messages.
   const userMessageCount = useMemo(() => messages.filter(message => message.role === "user").length, [messages]);
   useEffect(() => { docControls.current?.scrollToBottom(); }, [userMessageCount]);
 
   const toolMessages = useMemo(() => messages.filter((m) => m.role === "tool"), [messages]);
+  const handleOpenToolDetail = useCallback((id: string) => {
+    setFocusedToolId(id);
+    setShowToolDetail(true);
+  }, []);
+
+  useEffect(() => {
+    if (showToolDetail) docControls.current?.scrollToBottom();
+  }, [focusedToolId, showToolDetail]);
+
+  useEffect(() => {
+    if (focusedToolId && !toolMessages.some(message => message.id === focusedToolId)) {
+      setFocusedToolId(null);
+    }
+  }, [focusedToolId, toolMessages]);
 
   // The home footer — the prompt or its confirmation dialog and the
   // status bar — is measured rather than guessed. It used to be a flat
@@ -1922,12 +2244,34 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
   useEffect(() => {
     const measured = measureElement(footerRef.current).height;
     // Zero means we're being measured before the first layout.
-    if (measured > 0 && measured !== footerHeight) setFooterHeight(measured);
+    if (measured > 0 && measured !== footerHeight) {
+      setFooterHeight(measured);
+    } else if (!findOpen && pendingRestoreOffsetRef.current !== null) {
+      docControls.current?.setOffset(pendingRestoreOffsetRef.current);
+      pendingRestoreOffsetRef.current = null;
+    }
     const measuredStatus = measureElement(statusRef.current).height;
     if (measuredStatus > 0 && measuredStatus !== statusHeight) setStatusHeight(measuredStatus);
   });
 
   const documentHeight = Math.max(3, termRows - 1 - footerHeight);
+  const clampedFindIndex = findMatchCount > 0 ? Math.min(findMatchIndex, findMatchCount - 1) : 0;
+  const highlight = useMemo<TranscriptHighlight | undefined>(
+    () => (findOpen && findQuery ? { query: findQuery, occurrence: clampedFindIndex } : undefined),
+    [findOpen, findQuery, clampedFindIndex],
+  );
+  const handleMatchLayout = useCallback(({ count, activeRow }: { count: number; activeRow: number | null }) => {
+    setFindMatchCount(count);
+    activeMatchRowRef.current = activeRow;
+    if (activeRow !== null) {
+      docControls.current?.scrollToRow(activeRow);
+    }
+  }, []);
+  useEffect(() => {
+    if (findOpen && activeMatchRowRef.current !== null) {
+      docControls.current?.scrollToRow(activeMatchRowRef.current);
+    }
+  }, [findOpen, documentHeight]);
 
   // Scroll the document wherever the pointer happens to be. ScrollBox has its
   // own onWheel, but it only ever sees events that hit-test into it — with the
@@ -2015,42 +2359,61 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
         scrolls up the offset moves with the incoming lines so their place stays
         put instead of drifting.
       */}
-      <ScrollBox height={documentHeight} stickToBottom={false} controls={docControls}>
-        <MessageList messages={allMessages} toolDetailKey={formatKeybinding(keybindings, "toggleToolDetail")} columns={termCols} onOpenRef={handleOpenRef} onCopyCode={(text) => { if (stdout) writeClipboard(stdout, text); }} renderPlan={(plan) => (
-          <Box flexDirection="column" marginBottom={1} marginLeft={2}>
-            <Text bold dimColor>Plan: {terminalRelativePaths(plan.goal)}</Text>
-            {plan.steps.map((step) => {
-              const icon = step.status === "done" ? "\x1b[32m✓\x1b[0m"
-                : step.status === "in_progress" ? "\x1b[36m◉\x1b[0m"
-                  : step.status === "failed" ? "\x1b[31m✗\x1b[0m"
-                    : "○";
-              const textColor = step.status === "done" ? "green"
-                : step.status === "in_progress" ? "cyan"
-                  : step.status === "failed" ? "red"
-                    : undefined;
-              return (
-                <Text key={step.id} dimColor={step.status === "done"} color={textColor as any}>
-                  {`  ${icon} Step ${step.id}: ${terminalRelativePaths(step.title)}`}
+      <ScrollBox
+        height={documentHeight}
+        stickToBottom={false}
+        controls={docControls}
+        onScrollStateSync={handleScrollStateSync}
+        onNewContentWhileScrolledUp={handleNewContentWhileScrolledUp}
+        onScrollAwayFromBottom={handleScrollAwayFromBottom}
+        onScrollToBottom={handleScrollToBottom}
+        marker={
+          scrolledAway ? (() => {
+            const theme = getTheme();
+            const bg = theme.userBg ?? "#2d2d2d";
+            const label = joinHints([
+              hasNewOutput ? "↓ New output" : "↓ Jump to bottom",
+              formatKeybinding(keybindings, "scrollBottom"),
+            ]);
+            return (
+              <Box
+                flexGrow={1}
+                justifyContent="center"
+                backgroundColor={bg}
+                onMouseDown={(event) => {
+                  if (event.button === 0) {
+                    markerPressedRef.current = true;
+                    event.stopPropagation?.();
+                  }
+                }}
+                onMouseUp={(event) => {
+                  if (event.button === 0 && markerPressedRef.current) {
+                    markerPressedRef.current = false;
+                    event.stopPropagation?.();
+                    docControls.current?.scrollToBottom();
+                  }
+                }}
+                onClick={(event) => {
+                  event.stopPropagation?.();
+                  docControls.current?.scrollToBottom();
+                }}
+              >
+                <Text
+                  {...markerHoverHandlers}
+                  bold={markerHovered}
+                  color={markerHovered ? "whiteBright" : theme.linkColor}
+                  backgroundColor={markerHovered ? "blue" : bg}
+                  wrap="truncate"
+                  copyExclude
+                >
+                  {` ${label} `}
                 </Text>
-              );
-            })}
-            {(() => {
-              const done = plan.steps.filter((s) => s.status === "done").length;
-              const total = plan.steps.length;
-              const progress = done === total
-                ? <Text color="green">{`  ✓ All ${total} steps complete`}</Text>
-                : <Text dimColor>{`  ${done}/${total} complete`}</Text>;
-              const planDetailKey = formatKeybinding(keybindings, "togglePlanDetail");
-              if (showPlanDetail || !planDetailKey) return progress;
-              return (
-                <>
-                  {progress}
-                  <Text dimColor italic>{`  ${planDetailKey} full plan`}</Text>
-                </>
-              );
-            })()}
-          </Box>
-        )} />
+              </Box>
+            );
+          })() : undefined
+        }
+      >
+        <MessageList messages={allMessages} toolDetailKey={formatKeybinding(keybindings, "toggleToolDetail")} columns={termCols} onOpenRef={handleOpenRef} onCopyCode={handleCopyCode} renderPlan={renderPlan} onOpenToolDetail={handleOpenToolDetail} highlight={highlight} onMatchLayout={findOpen ? handleMatchLayout : undefined} />
 
         {systemMessages.length > 0 && (
           <Box marginBottom={1} flexDirection="column">
@@ -2163,6 +2526,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
                 showThinking={showThinking}
                 isPaused={isGenerationPaused}
                 thinkingShortcut={formatUsableKeybinding(keybindings, "toggleThinking", enhancedKeyboard)}
+                retry={retryStatus}
               />
               {hasSubagents && (
                 <Box marginTop={1} paddingLeft={2} flexWrap="wrap" key={subagentSurface.revision}>
@@ -2182,6 +2546,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
         {showToolDetail && toolMessages.length > 0 && (
           <ToolDetailPanel
             tools={toolMessages}
+            focusedId={focusedToolId}
             closeKey={formatKeybinding(keybindings, "toggleToolDetail")}
           />
         )}
@@ -2214,6 +2579,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
           requests={queuedRequests.map(request => ({ id: request.id, text: request.text, attachmentCount: request.attachments.length }))}
           onCancel={cancelQueuedRequest}
           onEdit={editQueuedRequest}
+          onMove={moveQueuedRequest}
           active={queueActive && !pickerActive && !workflowConsent && !pendingConfirmation && !pendingContextWindowRequest}
           onClose={() => setQueueActive(false)} onActivate={() => setQueueActive(true)} columns={termCols}
         />
@@ -2227,6 +2593,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
             diffLines={pendingConfirmation.diffLines}
             mcpServerName={pendingConfirmation.mcpServerName}
             warning={pendingConfirmation.warning}
+            queuePosition={confirmationPosition}
             onConfirm={(choice) => {
               const answer = confirmTool(choice, keyStartConfirmationRef.current ?? pendingConfirmation ?? undefined);
               // A worker session applies these two limits itself, after the answer is sent.
@@ -2294,6 +2661,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
               effort: `effort: ${config.effort}`,
               messages: `${messages.filter((m) => m.role === "user").length} msgs`,
               usage: tokenUsage.inputTokens + tokenUsage.outputTokens > 0 ? "… tokens" : "0 tokens",
+              context: formatContextSegment(contextPercent),
               duration: lastTurnDurationMs != null ? "⏱ …" : "",
               speed: formatOutputSpeed(outputTokensPerSecond),
               permission: formatPermissionSegment(effectivePermissionMode),
@@ -2323,8 +2691,12 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
                 try {
                   const { saveStatusBarLayout } = await import("./config/config.js");
                   await saveStatusBarLayout(toStore);
-                } catch {
-                  // Never let a persistence failure break the session.
+                  setFeedback(withoutStatusBarSaveWarning);
+                } catch (error) {
+                  // ConfigLockTimeoutError has no `code`, so name the reason only when there is one.
+                  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+                  setFeedback(withoutStatusBarSaveWarning);
+                  reportNotice(`${STATUS_BAR_SAVE_FAILED}${typeof code === "string" ? ` (${code})` : ""}. It applies to this session only.`, "warning");
                 }
               })();
               const resolve = customizeTUIResolveRef.current;
@@ -2365,6 +2737,23 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
           {voiceFeedback === "error" && <Text dimColor>{voiceError}</Text>}
           {voiceFeedback === "error" && <Text dimColor>Check microphone access and local setup: /help voice</Text>}
         </Box>}
+        {findOpen && !workflowConsent && !pendingConfirmation && !pendingContextWindowRequest && (
+          <Box marginTop={1} justifyContent="space-between" paddingX={1}>
+            <Text>
+              <Text bold color="cyan">Find: </Text>
+              <Text>{findQuery}</Text>
+              <Text inverse> </Text>
+            </Text>
+            <Text dimColor>
+              {findQuery
+                ? findMatchCount > 0
+                  ? `${clampedFindIndex + 1} of ${findMatchCount}`
+                  : "No matches"
+                : "Type to search"}
+              {" · Enter/↓ next · Shift+Enter/↑ prev · Esc close"}
+            </Text>
+          </Box>
+        )}
         {!workflowConsent && !pendingConfirmation && !pendingContextWindowRequest && (
           <Box marginTop={1}><InputPrompt
             value={input}
@@ -2381,6 +2770,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
             onSubmit={handleSubmit}
             onPaste={handlePaste}
             canExpandPaste={lastPasteRef.current !== null}
+            attachmentWarning={attachmentWarning}
             onRemoveAttachment={(id?: number) => {
               composerEditVersionRef.current++;
               updateAttachments((prev) => (id !== undefined ? prev.filter((a) => a.id !== id) : prev.slice(0, -1)));
@@ -2391,13 +2781,30 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
               updateAttachments([]);
               lastPasteRef.current = null;
             }}
+            onSyncAttachments={(ids) => {
+              composerEditVersionRef.current++;
+              const seen = new Set<number>();
+              const unrestored: number[] = [];
+              updateAttachments(ids.flatMap((id) => {
+                if (seen.has(id)) return [];
+                seen.add(id);
+                const attachment = getAttachment(id);
+                if (!attachment) {
+                  unrestored.push(id);
+                  return [];
+                }
+                return [attachment];
+              }));
+              lastPasteRef.current = null;
+              if (unrestored.length > 0) showStatusLine(unrestoredTileNotice(unrestored), true);
+            }}
             onRegisterReplace={(replace) => { replaceVoicePromptRef.current = replace; }}
             onRegisterRead={(read) => { readPromptRef.current = read; }}
             onRegisterInsert={(fn) => { insertLabelRef.current = fn; }}
             onRegisterExpand={(fn) => { expandTileRef.current = fn; }}
             onOpenAttachment={handleOpenAttachment}
             onNotice={(text) => reportNotice(text, "warning")}
-            disabled={pickerActive || queueActive}
+            disabled={pickerActive || queueActive || findOpen}
             readOnly={voice.phase === "preparing" || voice.phase === "model-consent" || voice.phase === "downloading" || voice.phase === "cancelling"}
             ownsVoiceControls={voice.isActive}
             suppressHistory={isLoading}
@@ -2428,6 +2835,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
         <Box flexDirection="column" ref={statusRef}>
           <SessionNoticeLine notices={notices} columns={termCols} />
           <StatusBar
+            columns={termCols}
             copyNotice={copyNotice}
             queuedCommandNotice={queuedCommandNotice}
             isPaused={isGenerationPaused || !!pendingConfirmation}
@@ -2450,9 +2858,11 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
               const shown = oneLine.length > 60 ? `${oneLine.slice(0, 59)}…` : oneLine;
               return `⟳ Loop: "${shown}" every ${ls.interval} (tick #${ls.tickCount}) · next in ${ls.nextIn}`;
             }}
+            watchStatus={() => getWatchStatusLine(Date.now(), termCols)}
             workflowStatus={workflowBadge}
             sandboxBackend={`sandbox: ${getSandboxName()}`}
             permissionMode={effectivePermissionMode}
+            contextPercent={contextPercent}
             workspace={workspaceLabel}
             branchName={sessionName ?? sessionId?.slice(0, 8)}
             turnStartTime={turnStartTime}

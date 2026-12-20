@@ -7,7 +7,7 @@ import type { QueuedConfirmation } from "../agent/confirmation-queue.js";
 import type { PermissionMode } from "../config/config.js";
 import { createExclusive } from "../background-jobs/storage/atomic-file.js";
 import { inputHash } from "../workflows/decisions.js";
-import { assertSessionRuntimeId, type SessionRuntimeStore } from "./store.js";
+import { assertSessionRuntimeId, type SessionRuntimeRecord, type SessionRuntimeStore } from "./store.js";
 
 export type SessionApprovalRequest = Omit<QueuedConfirmation, "resolve"> & { warning?: string };
 export interface PendingSessionApproval extends SessionApprovalRequest {
@@ -81,33 +81,43 @@ function normalize(result: ConfirmResult, pending: SessionApprovalRequest, floor
   return result;
 }
 
+/** Returns current-generation, outstanding requests for an already-loaded runtime record without re-reading runtime.json. */
+export async function listPendingApprovalsForRecord(
+  store: SessionRuntimeStore,
+  record: SessionRuntimeRecord | undefined,
+): Promise<PendingSessionApproval[]> {
+  if (!record || !["starting", "running", "needs-approval"].includes(record.status)) return [];
+  const directory = join(store.directory(record.id), "approvals");
+  let names: string[];
+  try { names = await fs.readdir(directory); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") await warnSessionDiscovery(directory, error);
+    return [];
+  }
+  const pending: PendingSessionApproval[] = [];
+  for (const name of names) {
+    if (!name.endsWith(".json") || name.endsWith(".decided.json") || name.startsWith(".")) continue;
+    const approvalId = name.slice(0, -5);
+    let file = join(store.directory(record.id), "approvals", name);
+    try {
+      const item = await readPending(store, record.id, approvalId);
+      if (!item || item.generation !== record.generation) continue;
+      file = path(store, record.id, approvalId, true);
+      if (!await readDecision(store, item)) pending.push(item);
+    } catch (error) {
+      // Discovery is presentation-only; never answer or remove a corrupt request.
+      await warnSessionDiscovery(file, error);
+    }
+  }
+  return pending.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.approvalId.localeCompare(b.approvalId));
+}
+
 /** Returns current-generation, outstanding requests, including those created before the first transcript save. */
 export async function listPendingApprovals(store: SessionRuntimeStore, sessionId?: string): Promise<PendingSessionApproval[]> {
   const records = sessionId === undefined ? await store.list() : [await store.read(sessionId)];
   const pending: PendingSessionApproval[] = [];
   for (const record of records) {
-    if (!record || !["starting", "running", "needs-approval"].includes(record.status)) continue;
-    const directory = join(store.directory(record.id), "approvals");
-    let names: string[];
-    try { names = await fs.readdir(directory); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") await warnSessionDiscovery(directory, error);
-      continue;
-    }
-    for (const name of names) {
-      if (!name.endsWith(".json") || name.endsWith(".decided.json") || name.startsWith(".")) continue;
-      const approvalId = name.slice(0, -5);
-      let file = join(store.directory(record.id), "approvals", name);
-      try {
-        const item = await readPending(store, record.id, approvalId);
-        if (!item || item.generation !== record.generation) continue;
-        file = path(store, record.id, approvalId, true);
-        if (!await readDecision(store, item)) pending.push(item);
-      } catch (error) {
-        // Discovery is presentation-only; never answer or remove a corrupt request.
-        await warnSessionDiscovery(file, error);
-      }
-    }
+    pending.push(...await listPendingApprovalsForRecord(store, record));
   }
   return pending.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.approvalId.localeCompare(b.approvalId));
 }
@@ -116,7 +126,7 @@ export async function listPendingApprovals(store: SessionRuntimeStore, sessionId
 async function reconcileStatus(store: SessionRuntimeStore, sessionId: string, generation: string): Promise<void> {
   const runtime = await store.read(sessionId);
   if (!runtime || runtime.generation !== generation || !["starting", "running", "needs-approval"].includes(runtime.status)) return;
-  const status = (await listPendingApprovals(store, sessionId)).length ? "needs-approval" : "running";
+  const status = (await listPendingApprovalsForRecord(store, runtime)).length ? "needs-approval" : "running";
   if (runtime.status !== status) {
     runtime.status = status;
     await store.save(runtime);

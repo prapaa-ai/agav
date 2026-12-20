@@ -1,12 +1,13 @@
 import { useState, useCallback, useRef, useEffect } from "react";
-import { useApp } from "../ink/index.js";
+import { useApp, subscribeToAnimationClock } from "../ink/index.js";
 import type { DisplayMessage } from "../components/message-list.js";
 import { formatKeyStroke } from "../config/keybindings.js";
-import type { ToolCallInfo } from "../components/tool-call-display.js";
-import type { LLMProvider, ContentBlock, InvocationReason, Message } from "../providers/types.js";
+import { ELAPSED_SHOW_AFTER_MS, type ToolCallInfo } from "../components/tool-call-display.js";
+import type { RetryStatus } from "../components/streaming-response.js";
+import type { LLMProvider, ContentBlock, InvocationReason, Message, ToolSchema } from "../providers/types.js";
 import type { AgavConfig } from "../config/config.js";
 import { ConversationState, type SessionExportContext } from "../agent/conversation.js";
-import { runAgentLoop } from "../agent/loop.js";
+import { runAgentLoop, type AgentEvent } from "../agent/loop.js";
 import { clampPermissionMode } from "../config/org-config.js";
 import { isAuthFailure, rejectedKeyHint } from "../config/startup.js";
 import { isInternalUserMessage } from "../agent/internal-prompts.js";
@@ -38,19 +39,51 @@ import { createPromptCommand } from "../mcp/prompt-command.js";
 import type { SlashCommand } from "../commands/types.js";
 import { loadPlugins } from "../plugins/loader.js";
 import { createSubagentTool } from "../tools/subagent.js";
-import { ConfirmationQueue } from "../agent/confirmation-queue.js";
+import { ConfirmationQueue, type QueuePosition } from "../agent/confirmation-queue.js";
 import type { SubagentProgress } from "../agent/subagent-types.js";
 import { expandFileMentions } from "../utils/file-mentions.js";
 import { outputTokensPerSecond } from "../utils/output-speed.js";
-import { TurnActivity, formatTurnSummary } from "../utils/turn-summary.js";
+import { TurnActivity, formatTurnSummary, type SessionExitSummary } from "../utils/turn-summary.js";
 import { loadSkills, getCachedSkills } from "../skills/loader.js";
 import { createSkillTool } from "../skills/tool.js";
 import { makeAgentProgressTracker } from "../agent/subagent-progress.js";
 import { createSkillSlashCommand } from "../skills/commands.js";
 import { maybeRunBackgroundImprovement } from "../skills/improvement.js";
 import { drainSteers, queueSteer, queueSubagentSteer } from "../commands/steer.js";
+import { computeContextOccupancy, contextFillPercent } from "../commands/context-usage.js";
 import { useSessionAttachment } from "./use-session-attachment.js";
 import type { PendingSessionApproval } from "../sessions/approvals.js";
+
+/**
+ * Whether an event is output from the request being retried, which ends the retry line.
+ * A failed attempt can report usage or an empty text delta before its retry event, so those
+ * don't count. The switch is exhaustive: a new event type must be classified here.
+ */
+function endsRetry(event: AgentEvent): boolean {
+  switch (event.type) {
+    case "streaming_text":
+    case "thinking":
+      return event.text.length > 0;
+    case "retry":
+    case "usage":
+    case "error":
+      return false;
+    case "planning":
+    case "compacted":
+    case "tool_call_start":
+    case "tool_call_input_delta":
+    case "tool_confirmation_request":
+    case "tool_result":
+    case "assistant_message_complete":
+    case "turn_complete":
+    case "steer_applied":
+      return true;
+    default: {
+      const unhandled: never = event;
+      return unhandled;
+    }
+  }
+}
 
 function stepLimitNotice(limit: number): string {
   return `Stopped at the ${limit}-step limit. Reply "continue" to keep going, or raise maxIterations.`;
@@ -60,6 +93,57 @@ let messageId = 0;
 /** Generate incremental display ids so transient UI rows have stable React keys. */
 function nextId(): string {
   return String(++messageId);
+}
+
+/** Plain-JSON deep equality (compares arrays tail-first, zero string allocations). */
+function jsonEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = a.length - 1; i >= 0; i--) {
+      if (!jsonEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  if (Array.isArray(b)) return false;
+  const keysA = Object.keys(a as Record<string, unknown>);
+  const keysB = Object.keys(b as Record<string, unknown>);
+  if (keysA.length !== keysB.length) return false;
+  for (let i = 0; i < keysA.length; i++) {
+    const key = keysA[i]!;
+    if (!Object.prototype.hasOwnProperty.call(b, key) ||
+        !jsonEqual((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+interface AttachedTranscriptSnapshot {
+  generation: string;
+  messages: Message[];
+  transcriptHead?: string;
+  transcriptTailStart?: number;
+  transcriptComplete?: boolean;
+  compacted?: boolean;
+  systemPrompt?: string;
+  tools?: ToolSchema[];
+  stepLimit?: number;
+}
+
+function sameAttachedTranscript(prev: AttachedTranscriptSnapshot | null, next: AttachedTranscriptSnapshot): boolean {
+  if (!prev) return false;
+  if (prev.generation !== next.generation ||
+      prev.transcriptHead !== next.transcriptHead ||
+      prev.transcriptTailStart !== next.transcriptTailStart ||
+      prev.transcriptComplete !== next.transcriptComplete ||
+      prev.compacted !== next.compacted ||
+      prev.stepLimit !== next.stepLimit ||
+      prev.systemPrompt !== next.systemPrompt) {
+    return false;
+  }
+  return jsonEqual(prev.messages, next.messages) && jsonEqual(prev.tools, next.tools);
 }
 
 /**
@@ -99,6 +183,41 @@ export function messagesToDisplay(msgs: Message[]): DisplayMessage[] {
     }
   }
   return displayMsgs;
+}
+
+/** A transcript entry with no conversation message behind it, such as `/watch` or `!cmd` output. */
+export interface DisplayOnlyEntry {
+  message: DisplayMessage;
+  /** The conversation's messages when the entry was added. */
+  after: Message[];
+}
+
+/**
+ * Rebuild the transcript from `messages` with each display-only entry back in place: after
+ * the latest message that preceded it and is still in the conversation, either the same
+ * object or a copy that compaction kept, matched by what the transcript shows for it. So
+ * entries stay put when nothing changed, follow the turns that compaction kept, and stay
+ * at the end when later turns were removed. An entry whose earlier messages were all
+ * compacted away goes first.
+ */
+export function messagesWithDisplayOnly(messages: Message[], entries: DisplayOnlyEntry[]): DisplayMessage[] {
+  const shown = messages.map((message) => messagesToDisplay([message]));
+  const signature = (display: DisplayMessage[]) => display.map((entry) => `${entry.role}\n${entry.content}`).join("\n\n");
+  const indexOf = new Map(messages.map((message, index) => [message, index]));
+  // Later duplicates overwrite earlier ones, so a repeated text matches its latest copy.
+  const indexOfShown = new Map<string, number>();
+  shown.forEach((display, index) => { if (display.length > 0) indexOfShown.set(signature(display), index); });
+  const placed = new Map<number, DisplayMessage[]>();
+  for (const entry of entries) {
+    let at = -1;
+    for (let i = entry.after.length - 1; i >= 0 && at < 0; i--) {
+      const earlier = entry.after[i]!;
+      const display = indexOf.has(earlier) ? undefined : messagesToDisplay([earlier]);
+      at = indexOf.get(earlier) ?? (display && display.length > 0 ? indexOfShown.get(signature(display)) ?? -1 : -1);
+    }
+    placed.set(at, [...(placed.get(at) ?? []), entry.message]);
+  }
+  return [...(placed.get(-1) ?? []), ...shown.flatMap((display, index) => [...display, ...(placed.get(index) ?? [])])];
 }
 
 /**
@@ -142,9 +261,12 @@ interface UseAgentReturn {
   isLoading: boolean;
   toolCalls: ToolCallInfo[];
   error: string | null;
+  errorRetryable: boolean;
   mcpAuthWarning: string | null;
   mcpStartupWarnings: string[];
   pendingConfirmation: PendingConfirmation | null;
+  /** The shown prompt's place among the queued ones; null for a worker session's prompt. */
+  confirmationPosition: QueuePosition | null;
   pendingContextWindowRequest: PendingContextWindowRequest | null;
   resolveContextWindowRequest: (tokens: number | undefined) => void;
   tokenUsage: TokenUsage;
@@ -209,11 +331,39 @@ interface UseAgentReturn {
   interveneWhilePaused: (input: string, extraBlocks?: ContentBlock[], displayText?: string, followUpMessages?: DisplayMessage[], invocationReason?: InvocationReason) => Promise<boolean>;
   sessionId: string | undefined;
   sessionName: string | undefined;
+  getExitSummary: () => SessionExitSummary;
   transcriptRevision: number;
   turnStartTime: number | null;
   lastTurnDurationMs: number | null;
   outputTokensPerSecond: number | null;
+  /** The provider retry being waited on, shown as one live line instead of a transcript entry per attempt. */
+  retryStatus: RetryStatus | null;
+  /** Context window fill as a whole percentage; undefined when the window or the usage is unknown. */
+  contextPercent: number | undefined;
   iterationsBudget?: { remaining: number; total: number };
+}
+
+/**
+ * Wrap a setter so `queue` delivers only the latest value, once per shared
+ * animation-clock tick. Calling the setter itself applies at once and drops a queued value.
+ */
+function clockPaced<T>(apply: (value: T) => void) {
+  let queued: { value: T } | undefined;
+  let unsubscribe: (() => void) | undefined;
+  const cancel = () => {
+    unsubscribe?.();
+    unsubscribe = undefined;
+    queued = undefined;
+  };
+  const set = (value: T) => {
+    cancel();
+    apply(value);
+  };
+  const queue = (value: T) => {
+    queued = { value };
+    unsubscribe ??= subscribeToAnimationClock(() => set(queued!.value));
+  };
+  return Object.assign(set, { queue, cancel });
 }
 
 /** Own the agent lifecycle, conversation state, tool events, persistence, and confirmations. */
@@ -232,13 +382,16 @@ export function useAgent(
 ): UseAgentReturn {
   const { resetDisplay } = useApp();
   const [messages, setMessages] = useState<DisplayMessage[]>([]);
-  const [streamingText, setStreamingText] = useState("");
+  const [streamingText, applyStreamingText] = useState("");
+  const [setStreamingText] = useState(() => clockPaced(applyStreamingText));
+  useEffect(() => setStreamingText.cancel, [setStreamingText]);
   const [thinkingText, setThinkingText] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [turnStartTime, setTurnStartTime] = useState<number | null>(null);
   const turnStartTimeRef = useRef<number | null>(null);
   const [lastTurnDurationMs, setLastTurnDurationMs] = useState<number | null>(null);
   const [outputSpeed, setOutputSpeed] = useState<number | null>(null);
+  const [retryStatus, setRetryStatus] = useState<RetryStatus | null>(null);
   /** Set turn start time in both state (for UI) and ref (for synchronous reads). */
   const updateTurnStart = useCallback((ts: number | null) => {
     turnStartTimeRef.current = ts;
@@ -256,8 +409,22 @@ export function useAgent(
     return duration;
   }, []);
   const [toolCalls, setToolCalls] = useState<ToolCallInfo[]>([]);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setErrorState] = useState<string | null>(null);
+  const [errorRetryable, setErrorRetryable] = useState(false);
+  const setError = useCallback((message: string | null, retryable = false) => {
+    setErrorState(message);
+    setErrorRetryable(Boolean(message) && retryable);
+  }, []);
   const [pendingConfirmation, setPendingConfirmation] = useState<PendingConfirmation | null>(null);
+  const pendingConfirmationRef = useRef<PendingConfirmation | null>(null);
+  const activeToolCallsRef = useRef<Array<{
+    toolName: string;
+    toolCallId?: string;
+    startedAt: number;
+    pausedTotal: number;
+    pausedAt?: number;
+  }>>([]);
+  const [confirmationPosition, setConfirmationPosition] = useState<QueuePosition | null>(null);
   const [pendingContextWindowRequest, setPendingContextWindowRequest] = useState<PendingContextWindowRequest | null>(null);
   const pendingContextWindowRequestRef = useRef<PendingContextWindowRequest | null>(null);
   const [tokenUsage, setTokenUsageState] = useState<TokenUsage>(resumeTokenUsage ?? { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
@@ -305,6 +472,13 @@ export function useAgent(
   const subagentDisplayNamesRef = useRef(new Map<string, string>());
   const toolInputsRef = useRef(new Map<string, Record<string, unknown>>());
   const turnCountRef = useRef(0);
+  const sessionTurnCountRef = useRef(0);
+  const sessionRunStartedAtRef = useRef(Date.now());
+  const baseTokenUsageRef = useRef({
+    inputTokens: resumeTokenUsage?.inputTokens ?? 0,
+    outputTokens: resumeTokenUsage?.outputTokens ?? 0,
+  });
+  const sessionEditedFilesRef = useRef(new Set<string>());
   const [planContinueMsg, setPlanContinueMsg] = useState<{ text: string; epoch: number } | null>(null);
   const requestEpochRef = useRef(0);
   const sessionRevisionRef = useRef(0);
@@ -344,7 +518,7 @@ export function useAgent(
   const conversationRef = useRef(new ConversationState(true));
   conversationRef.current.setModel(config.model);
   const previousExecutionRef = useRef<string | undefined>(resumeRuntime?.generation);
-  const attachedTranscriptRef = useRef("");
+  const attachedTranscriptRef = useRef<AttachedTranscriptSnapshot | null>(null);
   const attachment = useSessionAttachment({
     initialId: resumeSessionId, initialRuntime: resumeRuntime,
     onSnapshot: ({ record, transcriptPrefix }) => {
@@ -353,15 +527,26 @@ export function useAgent(
       if (!localPermissionOverrideRef.current) {
         sessionPermissionModeRef.current = clampPermissionMode(record.permissionMode, config.orgPermissionFloor);
       }
-      setToolCalls(record.toolCalls ?? []);
-      setSubagentStates(record.subagentStates ?? []);
+      const nextToolCalls = record.toolCalls ?? [];
+      setToolCalls(prev => (jsonEqual(prev, nextToolCalls) ? prev : nextToolCalls));
+      const nextSubagentStates = record.subagentStates ?? [];
+      setSubagentStates(prev => (jsonEqual(prev, nextSubagentStates) ? prev : nextSubagentStates));
       setStreamingText(record.streamingText ?? "");
       setThinkingText(record.thinkingText ?? "");
       currentIterationsBudgetRef.current = record.iterationsBudget ?? null;
-      const transcript = JSON.stringify([record.generation, record.messages, record.transcriptHead, record.transcriptTailStart,
-        record.transcriptComplete, record.compacted, record.systemPrompt, record.tools, record.stepLimit]);
-      if (attachedTranscriptRef.current !== transcript) {
-        attachedTranscriptRef.current = transcript;
+      const nextTranscript: AttachedTranscriptSnapshot = {
+        generation: record.generation,
+        messages: record.messages,
+        transcriptHead: record.transcriptHead,
+        transcriptTailStart: record.transcriptTailStart,
+        transcriptComplete: record.transcriptComplete,
+        compacted: record.compacted,
+        systemPrompt: record.systemPrompt,
+        tools: record.tools,
+        stepLimit: record.stepLimit,
+      };
+      if (!sameAttachedTranscript(attachedTranscriptRef.current, nextTranscript)) {
+        attachedTranscriptRef.current = nextTranscript;
         conversationRef.current.setMessages(record.messages, record.compacted, { ...record, transcriptPrefix });
         const display = messagesToDisplay(record.messages);
         if (record.stepLimit !== undefined) {
@@ -371,8 +556,9 @@ export function useAgent(
         setTranscriptRevision(revision => revision + 1);
       }
       if (record.tokenUsage) {
-        setTokenUsage(record.tokenUsage);
-        usageAttributionRef.current = restoreUsageAttribution(record.usageAttribution, record.tokenUsage);
+        const nextUsage = record.tokenUsage;
+        setTokenUsage(prev => (jsonEqual(prev, nextUsage) ? prev : nextUsage));
+        usageAttributionRef.current = restoreUsageAttribution(record.usageAttribution, nextUsage);
       }
       if (record.error) setError(record.error);
     },
@@ -390,7 +576,8 @@ export function useAgent(
   } else attachedConfirmationRef.current = null;
 
 
-  const displayOnlyMessagesRef = useRef<DisplayMessage[]>([]);
+  /** Entries added with addDisplayMessage, kept across transcript rebuilds for this conversation. */
+  const displayOnlyMessagesRef = useRef<DisplayOnlyEntry[]>([]);
 
   const refreshDisplay = useCallback(() => {
     // Erase the screen through Ink rather than writing RIS ourselves.
@@ -399,8 +586,7 @@ export function useAgent(
     // to the terminal's native scrollback and lost its own wheel scrolling the
     // first time anything called refreshDisplay().
     resetDisplay();
-    const displayMsgs = messagesToDisplay(conversationRef.current.getMessages());
-    setMessages([...displayMsgs, ...displayOnlyMessagesRef.current]);
+    setMessages(messagesWithDisplayOnly(conversationRef.current.getMessages(), displayOnlyMessagesRef.current));
     setTranscriptRevision((revision) => revision + 1);
   }, [resetDisplay]);
 
@@ -430,6 +616,25 @@ export function useAgent(
   const pausePromiseRef = useRef<{ promise: Promise<void>; resolve: () => void } | null>(null);
   const [isGenerationPaused, setIsGenerationPaused] = useState(false);
 
+  const syncToolPause = useCallback(() => {
+    const paused = isPausedRef.current || pendingConfirmationRef.current !== null;
+    const now = Date.now();
+    for (const entry of activeToolCallsRef.current) {
+      if (paused) {
+        if (entry.pausedAt === undefined) entry.pausedAt = now;
+      } else if (entry.pausedAt !== undefined) {
+        entry.pausedTotal += now - entry.pausedAt;
+        entry.pausedAt = undefined;
+      }
+    }
+  }, []);
+
+  const updatePendingConfirmation = useCallback((next: PendingConfirmation | null) => {
+    pendingConfirmationRef.current = next;
+    setPendingConfirmation(next);
+    syncToolPause();
+  }, [syncToolPause]);
+
   const togglePause = useCallback(() => {
     if (attachmentRef.current.live) return;
     if (isPausedRef.current) {
@@ -437,6 +642,7 @@ export function useAgent(
       setIsGenerationPaused(false);
       pausePromiseRef.current?.resolve();
       pausePromiseRef.current = null;
+      syncToolPause();
     } else {
       isPausedRef.current = true;
       pausedDuringResponseRef.current = true;
@@ -444,8 +650,9 @@ export function useAgent(
       let r!: () => void;
       const p = new Promise<void>((resolve) => { r = resolve; });
       pausePromiseRef.current = { promise: p, resolve: r };
+      syncToolPause();
     }
-  }, []);
+  }, [syncToolPause]);
 
 
   const submitPendingRef = useRef(false);
@@ -454,7 +661,7 @@ export function useAgent(
 
   // Wire confirmation state to the UI and inject the subagent tool only when a provider exists.
   useEffect(() => {
-    confirmationQueueRef.current.bind(setPendingConfirmation);
+    confirmationQueueRef.current.bind(updatePendingConfirmation, setConfirmationPosition);
 
     if (provider) {
       const subagentTool = createSubagentTool({
@@ -629,9 +836,25 @@ export function useAgent(
       const record = attachmentRef.current.target;
       if (!stopWorker || !record) return;
       abortRef.current?.abort();
-      return import("../sessions/client.js").then(({ requestSessionCancellation }) =>
-        requestSessionCancellation(record.id, record.generation),
-      ).catch(error => { setError(error instanceof Error ? error.message : String(error)); });
+      const launchingHere = submitPendingRef.current;
+      return import("../sessions/client.js").then(async ({ requestSessionCancellation }) => {
+        await requestSessionCancellation(record.id, record.generation);
+        // If no local launch is in flight and the session is wedged in "starting" without a worker,
+        // reconcile it immediately instead of leaving the attached UI stuck forever.
+        const current = attachmentRef.current.snapshot?.record;
+        if (!launchingHere && current?.id === record.id && current.generation === record.generation &&
+            current.status === "starting" && !current.jobId && !current.ownerPid) {
+          const [{ SessionRuntimeStore }, { reconcileSession }] = await Promise.all([
+            import("../sessions/store.js"),
+            import("../sessions/history.js"),
+          ]);
+          const store = new SessionRuntimeStore();
+          const latest = await store.read(record.id);
+          if (latest && latest.generation === record.generation) {
+            await reconcileSession(store, latest);
+          }
+        }
+      }).catch(error => { setError(error instanceof Error ? error.message : String(error)); });
     }
     mcpManagerRef.current.cancelAuthentication();
     invalidateContinuation();
@@ -646,7 +869,9 @@ export function useAgent(
     }
     isPausedRef.current = false;
     setIsGenerationPaused(false);
-  }, [invalidateContinuation]);
+    setRetryStatus(null);
+    syncToolPause();
+  }, [invalidateContinuation, syncToolPause]);
 
   useEffect(() => () => {
     requestEpochRef.current++;
@@ -682,7 +907,7 @@ export function useAgent(
   }, []);
 
   const addDisplayMessage = useCallback((msg: DisplayMessage) => {
-    displayOnlyMessagesRef.current.push(msg);
+    displayOnlyMessagesRef.current.push({ message: msg, after: conversationRef.current.getMessages() });
     setMessages((prev) => [...prev, msg]);
   }, []);
 
@@ -706,6 +931,10 @@ export function useAgent(
     sessionPermissionModeRef.current = undefined;
     localPermissionOverrideRef.current = false;
     setTokenUsage({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
+    sessionTurnCountRef.current = 0;
+    sessionRunStartedAtRef.current = Date.now();
+    baseTokenUsageRef.current = { inputTokens: 0, outputTokens: 0 };
+    sessionEditedFilesRef.current.clear();
     usageAttributionRef.current = undefined;
     resetPlanContinue();
     // Back to the draft slot, and drop whatever the last unsaved session left
@@ -944,6 +1173,13 @@ export function useAgent(
       ? clampPermissionMode(session.permissionMode, configRef.current.orgPermissionFloor)
       : undefined;
     setTokenUsage(session.tokenUsage ?? { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
+    sessionTurnCountRef.current = 0;
+    sessionRunStartedAtRef.current = Date.now();
+    baseTokenUsageRef.current = {
+      inputTokens: session.tokenUsage?.inputTokens ?? 0,
+      outputTokens: session.tokenUsage?.outputTokens ?? 0,
+    };
+    sessionEditedFilesRef.current.clear();
     usageAttributionRef.current = restoreUsageAttribution(session.usageAttribution, session.tokenUsage);
     setError(null);
     // Show the plan belonging to the session being loaded — not whichever plan
@@ -956,7 +1192,7 @@ export function useAgent(
       .then((plan) => { if (epoch === requestEpochRef.current) setActivePlan(isPlanActive(plan) ? plan : null); })
       .catch(() => { });
     refreshDisplay();
-    attachedTranscriptRef.current = "";
+    attachedTranscriptRef.current = null;
     localPermissionOverrideRef.current = session.permissionMode !== undefined;
     if (session.runtime) attachment.attach(session.id, session.runtime.generation);
   }, [refreshDisplay, cancel, attachment.attach]);
@@ -1098,7 +1334,9 @@ export function useAgent(
       setLastTurnDurationMs(null);
       setOutputSpeed(null);
       setStreamingText("");
+      activeToolCallsRef.current = [];
       setToolCalls([]);
+      setRetryStatus(null);
 
       const confirmToolCallback = (
         toolName: string,
@@ -1128,12 +1366,19 @@ export function useAgent(
           pausedDuringResponseRef.current = false;
         };
         resetSpeedWindow();
+        // The attempt number of the last provider retry, until a later attempt produces output.
+        let lastRetryAttempt = 0;
+        const failedAttemptsSuffix = () => lastRetryAttempt > 0 ? ` (failed after ${lastRetryAttempt + 1} attempts)` : "";
         let workerLaunch = false;
         // What this turn did, for the dim summary line shown below the reply
         // when it finishes. Display only: never sent to the model or exported.
         const turnActivity = new TurnActivity();
         const showTurnSummary = (durationMs: number | null, stopped: boolean) => {
           if (durationMs === null || sessionRevision !== sessionRevisionRef.current) return;
+          sessionTurnCountRef.current++;
+          for (const file of turnActivity.files) {
+            sessionEditedFilesRef.current.add(file);
+          }
           const summary = formatTurnSummary(turnActivity, durationMs, stopped);
           if (summary) setMessages((prev) => [...prev, { id: nextId(), role: "system", content: summary }]);
         };
@@ -1145,6 +1390,7 @@ export function useAgent(
           resetSpeedWindow();
           setStreamingText("");
           setThinkingText("");
+          activeToolCallsRef.current = [];
           setToolCalls([]);
           if (partialText && sessionRevision === sessionRevisionRef.current) {
             setMessages((prev) => [
@@ -1451,6 +1697,10 @@ export function useAgent(
             if (abortController.signal.aborted && event.type === "tool_result") continue;
             abortController.signal.throwIfAborted();
             if (requestEpoch !== requestEpochRef.current) throw new Error("Stale request");
+            if (lastRetryAttempt > 0 && endsRetry(event)) {
+              lastRetryAttempt = 0;
+              setRetryStatus(null);
+            }
             switch (event.type) {
               case "thinking":
                 responseFirstTokenAt ??= Date.now();
@@ -1461,7 +1711,7 @@ export function useAgent(
               case "streaming_text":
                 responseFirstTokenAt ??= Date.now();
                 currentText += event.text;
-                setStreamingText(currentText);
+                setStreamingText.queue(currentText);
                 break;
 
               case "compacted":
@@ -1475,8 +1725,17 @@ export function useAgent(
                 ]);
                 break;
 
-              case "tool_call_start":
+              case "tool_call_start": {
                 responseFirstTokenAt ??= Date.now();
+                const startedAt = Date.now();
+                const paused = isPausedRef.current || pendingConfirmationRef.current !== null;
+                activeToolCallsRef.current.push({
+                  toolName: event.toolName,
+                  toolCallId: event.toolCallId,
+                  startedAt,
+                  pausedTotal: 0,
+                  pausedAt: paused ? startedAt : undefined,
+                });
                 setToolCalls((prev) => [
                   ...prev,
                   {
@@ -1485,10 +1744,11 @@ export function useAgent(
                     input: {},
                     argsJson: "",
                     status: "running",
-                    startedAt: Date.now(),
+                    startedAt,
                   },
                 ]);
                 break;
+              }
 
               case "tool_call_input_delta":
                 setToolCalls((prev) =>
@@ -1525,6 +1785,19 @@ export function useAgent(
                 const resultIsError = event.isError;
                 const resultOutput = event.output;
                 const resultDiffLines = event.diffLines;
+                const finishedAt = Date.now();
+                const matchIdx = activeToolCallsRef.current.findIndex((tc) =>
+                  resultToolCallId ? tc.toolCallId === resultToolCallId : tc.toolName === resultToolName,
+                );
+                let toolDurationMs: number | undefined;
+                if (matchIdx !== -1) {
+                  const [timing] = activeToolCallsRef.current.splice(matchIdx, 1);
+                  const activePaused = timing!.pausedAt !== undefined ? finishedAt - timing!.pausedAt : 0;
+                  const elapsedMs = Math.max(0, finishedAt - timing!.startedAt - timing!.pausedTotal - activePaused);
+                  if (elapsedMs >= ELAPSED_SHOW_AFTER_MS) {
+                    toolDurationMs = elapsedMs;
+                  }
+                }
                 const resolvedInput = resultToolCallId ? toolInputsRef.current.get(resultToolCallId) : undefined;
                 turnActivity.recordToolResult(resultToolName, resolvedInput, resultIsError);
                 setToolCalls((prev) => {
@@ -1552,6 +1825,7 @@ export function useAgent(
                       ? subagentDisplayNamesRef.current.get(resultToolCallId ?? "") ?? undefined
                       : undefined,
                     toolInput: resolvedInput,
+                    ...(toolDurationMs !== undefined ? { toolDurationMs } : {}),
                     isError: resultIsError,
                     diffLines: resultDiffLines,
                   },
@@ -1715,27 +1989,36 @@ export function useAgent(
                 break;
               }
 
-              case "retry":
+              case "retry": {
                 resetSpeedWindow();
-                setMessages((prev) => [...prev, {
-                  id: nextId(), role: "system", content: event.message,
-                }]);
+                const { reason, attempt, maxRetries } = event;
+                if (reason === undefined || attempt === undefined || maxRetries === undefined) {
+                  setMessages((prev) => [...prev, {
+                    id: nextId(), role: "system", content: event.message,
+                  }]);
+                  break;
+                }
+                lastRetryAttempt = attempt;
+                setRetryStatus({ reason, attempt: attempt + 1, maxAttempts: maxRetries + 1, retryAt: Date.now() + (event.delayMs ?? 0) });
                 break;
+              }
 
               case "error": {
                 // Cancellation (including retry backoff) is not a hard UI error.
                 if (abortController.signal.aborted) throw event.error;
                 flushPartialText();
                 const errorMsg = event.error.message || "Unknown error";
-                setError(errorMsg);
+                const authFailure = isAuthFailure(event.error);
+                setError(`${errorMsg}${failedAttemptsSuffix()}`, !skillInvocation && !authFailure && event.reason !== "iterations_exhausted");
+                setRetryStatus(null);
                 // A rejected key: point at the setting to fix, never at the key itself.
-                const authHint = isAuthFailure(event.error) ? `\n${rejectedKeyHint(configRef.current)}` : "";
+                const authHint = authFailure ? `\n${rejectedKeyHint(configRef.current)}` : "";
                 setMessages((prev) => [
                   ...prev,
                   {
                     id: nextId(),
                     role: "system",
-                    content: `Error: ${errorMsg}${authHint}`
+                    content: `Error: ${errorMsg}${failedAttemptsSuffix()}${authHint}`
                       + (event.reason === "iterations_exhausted" ? `\n${stepLimitNotice(iterationsBudget.total)}` : ""),
                     isError: true,
                   },
@@ -1763,13 +2046,13 @@ export function useAgent(
           } else {
             flushPartialText();
             const errMsg = err instanceof Error ? err.message : String(err);
-            setError(errMsg || "Unknown error");
+            setError(`${errMsg || "Unknown error"}${failedAttemptsSuffix()}`, !skillInvocation);
             setMessages((prev) => [
               ...prev,
               {
                 id: nextId(),
                 role: "system",
-                content: `Error: ${errMsg || "Unknown error"}`,
+                content: `Error: ${errMsg || "Unknown error"}${failedAttemptsSuffix()}`,
                 isError: true,
               },
             ]);
@@ -1781,8 +2064,10 @@ export function useAgent(
         // A cancelled explicit skill still spent tokens and produced a tool result.
         if (skillInvocation && abortController.signal.aborted && sessionRevision === sessionRevisionRef.current) saveNow();
         setStreamingText("");
+        setRetryStatus(null);
+        activeToolCallsRef.current = [];
         setToolCalls([]);
-        setPendingConfirmation(null);
+        updatePendingConfirmation(null);
         abortRef.current = null;
         submitPendingRef.current = false;
         if (pausePromiseRef.current) {
@@ -1791,6 +2076,7 @@ export function useAgent(
         }
         isPausedRef.current = false;
         setIsGenerationPaused(false);
+        syncToolPause();
       })();
       return true;
     },
@@ -1854,6 +2140,7 @@ export function useAgent(
       updateTurnStart(Date.now());
       setLastTurnDurationMs(null);
       setStreamingText("");
+      activeToolCallsRef.current = [];
       setToolCalls([]);
 
       const confirmToolCallback = fullAccess
@@ -1932,8 +2219,9 @@ export function useAgent(
           finalizeTurnTimer();
           setSubagentStates([]);
           setStreamingText("");
+          activeToolCallsRef.current = [];
           setToolCalls([]);
-          setPendingConfirmation(null);
+          updatePendingConfirmation(null);
           abortRef.current = null;
           submitPendingRef.current = false;
           if (pausePromiseRef.current) {
@@ -1942,6 +2230,7 @@ export function useAgent(
           }
           isPausedRef.current = false;
           setIsGenerationPaused(false);
+          syncToolPause();
         }
       })();
 
@@ -2004,6 +2293,25 @@ export function useAgent(
     [cancel, submit]
   );
 
+  // Footer context fill: the provider's latest count plus locally estimated
+  // growth since that request, else the /context estimate.
+  const conversation = conversationRef.current;
+  const reportedContextTokens = conversation.getReportedContextTokens();
+  const estimateKey = reportedContextTokens === undefined ? conversation.tokenCount : undefined;
+  const [estimatedContextTokens, setEstimatedContextTokens] = useState<number>();
+  useEffect(() => {
+    if (estimateKey === undefined) {
+      setEstimatedContextTokens(undefined);
+      return;
+    }
+    let current = true;
+    computeContextOccupancy({ conversation, config, toolRegistry: toolRegistryRef.current }).then(
+      (occupancy) => { if (current) setEstimatedContextTokens(occupancy.usedTokens); },
+      () => { if (current) setEstimatedContextTokens(undefined); },
+    );
+    return () => { current = false; };
+  }, [estimateKey, conversation, config.systemPrompt, mcpServers, loadedPlugins, skillCommands]);
+
   return {
     messages,
     streamingText,
@@ -2011,9 +2319,11 @@ export function useAgent(
     isLoading: isLoading || attachment.live,
     toolCalls,
     error,
+    errorRetryable,
     mcpAuthWarning,
     mcpStartupWarnings,
     pendingConfirmation: attachedConfirmationRef.current ?? pendingConfirmation,
+    confirmationPosition: attachedConfirmationRef.current ? null : confirmationPosition,
     pendingContextWindowRequest,
     resolveContextWindowRequest,
     requestConfirmation,
@@ -2112,10 +2422,20 @@ export function useAgent(
     renameSession,
     sessionId,
     sessionName,
+    getExitSummary: () => ({
+      sessionName: sessionNameRef.current,
+      durationMs: Date.now() - sessionRunStartedAtRef.current,
+      turns: sessionTurnCountRef.current,
+      filesEdited: sessionEditedFilesRef.current.size,
+      inputTokens: Math.max(0, tokenUsageRef.current.inputTokens - baseTokenUsageRef.current.inputTokens),
+      outputTokens: Math.max(0, tokenUsageRef.current.outputTokens - baseTokenUsageRef.current.outputTokens),
+    }),
     transcriptRevision,
     turnStartTime,
     lastTurnDurationMs,
     outputTokensPerSecond: outputSpeed,
+    retryStatus,
+    contextPercent: contextFillPercent(reportedContextTokens ?? estimatedContextTokens, config.model, conversation),
     iterationsBudget: currentIterationsBudgetRef.current ?? undefined,
   };
 }

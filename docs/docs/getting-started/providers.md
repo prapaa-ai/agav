@@ -1,6 +1,6 @@
 ---
 title: Connect a Provider
-description: Connect Agav to OpenAI, OpenRouter, NVIDIA NIM, DeepSeek, Anthropic, Gemini, Vertex AI, or Ollama
+description: Connect Agav to OpenAI, OpenRouter, NVIDIA NIM, Anthropic, Gemini, Vertex AI, or Ollama
 order: 3
 ---
 
@@ -13,7 +13,7 @@ Agav needs one model provider. The easiest path is:
 3. launch Agav with that provider and model
 4. ask one read-only question to confirm it works
 
-Anthropic is the default provider, with `claude-sonnet-5-5` on a fresh configuration. If that provider is not configured, plain `agav` can select another configured cloud provider. Use `--provider ollama` for a local Ollama server; it is not discovered as a fallback. If you are not sure which provider to pick, use OpenAI, Anthropic, or Gemini if you already have an API key. Use OpenRouter if you want access to multiple providers behind a single key. Use NVIDIA NIM for NVIDIA-hosted models. Use DeepSeek for DeepSeek's own models. Use Ollama if you already have it installed, or [run a local model through an OpenAI-compatible server](/getting-started/local-models) with llama.cpp or LM Studio. Use Vertex AI if you already run on Google Cloud and want Gemini or Claude billed through that project.
+The default provider is **Anthropic** — if you run `agav` with no flags and no config file, it will try to use Anthropic. If you are not sure which provider to pick, use OpenAI, Anthropic, or Gemini if you already have an API key. Use OpenRouter if you want access to multiple providers behind a single key. Use NVIDIA NIM for NVIDIA-hosted models. Use DeepSeek for DeepSeek's own models. Use Ollama if you already have it installed, or [run a local model through an OpenAI-compatible server](/getting-started/local-models) with llama.cpp or LM Studio. Use Vertex AI if you already run on Google Cloud and want Gemini or Claude billed through that project.
 
 ## Fastest path
 
@@ -24,14 +24,7 @@ export OPENAI_API_KEY="your-key"
 agav --provider openai --model gpt-5.4-mini --deny-writes
 ```
 
-In Windows PowerShell:
-
-```powershell
-$env:OPENAI_API_KEY = 'your-key'
-agav --provider openai --model gpt-5.4-mini --deny-writes
-```
-
-Use the same `$env:NAME = 'value'` pattern for other providers (`set "NAME=value"` in Command Prompt). These assignments affect the current shell and processes launched from it.
+> **Windows:** Use `set OPENAI_API_KEY=your-key` in Command Prompt or `$env:OPENAI_API_KEY="your-key"` in PowerShell. All `export` commands on this page follow the same pattern.
 
 Then ask:
 
@@ -72,11 +65,13 @@ Or set it in `~/.agav/config.json`:
 }
 ```
 
-The base URL applies only to the `openai` provider. An explicit `openaiBaseURL` takes precedence over the SDK's `OPENAI_BASE_URL` fallback. If neither is set and no managed gateway applies, requests go to OpenAI. Most OpenAI-compatible endpoints implement Chat Completions rather than the Responses API, so pair a custom base URL with `--openai-api chat` if requests fail.
+The base URL applies only to the `openai` provider. When unset, Agav uses OpenAI's default endpoint. Most OpenAI-compatible endpoints implement Chat Completions rather than the Responses API, so pair a custom base URL with `--openai-api chat` if requests fail.
+
+For Chat Completions on a custom base URL, Agav sends `max_tokens` by default, except on recognized Azure OpenAI endpoints where it starts with `max_completion_tokens`. If the gateway explicitly rejects the selected field, Agav tries the other field once and remembers the working field for that model for the life of the provider. To select a field without retrying, set `"openaiChatOutputLimitField": "max_tokens"` or `"openaiChatOutputLimitField": "max_completion_tokens"` in Agav's config. This does not change the public OpenAI endpoint or the Responses API.
 
 For step-by-step examples with GGUF models in llama.cpp and GGUF or MLX models in LM Studio, see [Run Local Models](/getting-started/local-models).
 
-If your gateway needs extra HTTP headers — a custom auth header, a tenant selector, or routing metadata — set `openaiHeaders` in `~/.agav/config.json`. They are sent with OpenAI-provider requests. Custom headers are not the encrypted API-key fields, so protect the user config if you put a token there:
+If your gateway needs extra HTTP headers — a custom auth header, a tenant selector, or routing metadata — set `openaiHeaders` in `~/.agav/config.json`. They are sent with every OpenAI-provider request:
 
 ```json
 {
@@ -185,7 +180,7 @@ Or set it in `~/.agav/config.json`:
 }
 ```
 
-Context window sizes are detected automatically from the DeepSeek API. The API base URL is `https://api.deepseek.com`. Reasoning that DeepSeek streams as `reasoning_content` is shown as thinking while the response streams.
+Context window sizes are detected automatically from the DeepSeek API. The API base URL is `https://api.deepseek.com`.
 
 ## Anthropic
 
@@ -201,8 +196,6 @@ export GEMINI_API_KEY="your-key"
 agav --provider gemini --model gemini-3.5-flash-lite
 ```
 
-Gemini 3 and later models use Google's Interactions API, on both this provider and Vertex AI. Requests are stateless: Agav sends the conversation with each request and asks Google not to store it, so compaction, branching, resume, and model switching work as with other providers. Thought summaries are requested and shown as thinking. Gemini 2.x models keep using `streamGenerateContent`. If the Interactions API returns 404 for a model, Agav falls back to the older endpoint for that model. To force the older endpoints for Gemini and Vertex AI, set `AGAV_GEMINI_API=generate-content`.
-
 ## Vertex AI
 
 Vertex AI authenticates with a Google Cloud service-account JSON file rather than an API key. Point Agav at the file, then select the provider:
@@ -211,8 +204,6 @@ Vertex AI authenticates with a Google Cloud service-account JSON file rather tha
 export VERTEX_AI_CREDENTIALS_PATH=/path/to/service-account.json
 agav --provider vertex-ai --model vertex/gemini-3.5-flash
 ```
-
-On Windows PowerShell, use an absolute path and quote it, for example `$env:VERTEX_AI_CREDENTIALS_PATH = 'C:\Users\you\keys\service-account.json'`.
 
 Setting the credentials path is what enables the provider; there is no separate on/off flag to keep in sync with it. Agav uses the multi-region `global` endpoint by default — set `VERTEX_AI_LOCATION` (for example `us-east5`) to pin a region instead, which some Claude partner models require.
 
@@ -226,8 +217,6 @@ Vertex AI `/deep` selects `vertex/claude-opus-5-5`, which requires `vertexAILoca
 
 The service account's `project_id`, `client_email`, `private_key`, and optional `token_uri` are read from the JSON file. Agav exchanges the signed credentials for a short-lived OAuth token and refreshes it automatically. Vertex AI's implicit Gemini caching and Claude's ephemeral prompt caching are used automatically when supported.
 
-Gemini 3 and later models use the [Interactions API](#google-gemini) only with location `global`, `us`, or `eu`. Other locations, and Gemini 2.x models, use Vertex AI's OpenAI-compatible Chat Completions endpoint.
-
 **Protect the key file.** The service-account JSON holds an unencrypted private key that can act as that service account against your entire Google Cloud project. Unlike the API keys Agav encrypts into `config.json`, this file is yours to secure: keep it outside the repository, `chmod 600` it (on Windows, use file properties to restrict access to your user account), and grant the service account only the `roles/aiplatform.user` role it actually needs.
 
 ## Ollama
@@ -239,17 +228,15 @@ ollama list
 agav --provider ollama
 ```
 
-If no model is configured, Agav queries the default `http://localhost:11434` endpoint, starts with the first model returned, and names the other installed models. You can select one directly:
+Agav lists the models available at the default `http://localhost:11434` endpoint. You can also select one directly:
 
 ```bash
 agav --provider ollama --model llama3.2
 ```
 
-For a remote Ollama server, set `OLLAMA_ENDPOINT` and, when required, `OLLAMA_API_KEY`. Use the server root URL, not an `/api` or `/v1` path. `OLLAMA_HOST` and `OLLAMA_PORT` are alternatives when no full endpoint is configured. For hosted endpoints that require authentication for model discovery, pass `--model` explicitly: startup discovery queries `/api/tags` without an API key, even though the Ollama provider sends the key on its own requests.
+For a remote Ollama server, set `OLLAMA_ENDPOINT` and, when required, `OLLAMA_API_KEY`. If you prefer host and port separately, Agav also supports `OLLAMA_HOST` and `OLLAMA_PORT`.
 
-Agav uses the model's reported context length up to a default cap of 32,768 tokens. Set `AGAV_OLLAMA_NUM_CTX` to change that cap; lowering it can help on memory-constrained machines. Only a positive whole number replaces the cap; an empty, zero, negative, or fractional value is ignored.
-
-`--ollama-port` and `-c ollamaPort=` must be digits only, from 1 to 65535; anything else exits with an error before startup.
+Agav sizes the context window per model. Set `AGAV_OLLAMA_NUM_CTX` to override that cap when you know your hardware can take more.
 
 ## `/fast` and `/deep` models
 
@@ -271,7 +258,7 @@ Every provider has a preset for `/fast` (lightweight, quick answers) and `/deep`
 If you do not want to pass `--provider` and `--model` every time, save defaults in your user config file:
 
 - macOS or Linux: `~/.agav/config.json`
-- Windows: `%USERPROFILE%\.agav\config.json` (`$HOME\.agav\config.json` in PowerShell)
+- Windows: `%USERPROFILE%\\.agav\\config.json`
 
 Example:
 
@@ -282,18 +269,18 @@ Example:
 }
 ```
 
-Agav encrypts provider API-key fields with AES-256-GCM when it saves the user config. A manually entered plaintext key remains plaintext until Agav saves the file. Legacy `keychain:` references from older builds are not read; supply a fresh key through the environment or replace the reference in user config.
+Agav can also store provider API keys directly in `config.json` — they are **encrypted at rest** with AES-256-GCM, so the file never contains plaintext secrets. Even so, environment variables are the safer choice on shared machines and less likely to end up in version control.
 
 Two rules apply to keys stored in `config.json`:
 
 - **Global only.** Keys must live in `~/.agav/config.json`, not a project's `./.agav/config.json`. Agav strips API keys (and endpoint overrides) from project config before using it, so a key placed in a repository is silently ignored. This protects you from a cloned repo redirecting your credentials.
-- **Environment variables win.** If both the environment variable (e.g. `OPENAI_API_KEY`) and the `config.json` field are set, the environment variable is used. An empty overridden key can leave the provider unconfigured; when switching back to a saved key, remove the override rather than setting it to an empty string.
+- **Environment variables win.** If both the environment variable (e.g. `OPENAI_API_KEY`) and the `config.json` field are set, the environment variable is used. So `export OPENAI_API_KEY=...` in your shell always overrides whatever is saved in the file.
 
 See [Provider credentials](/reference/configuration) in the configuration reference for the full field-to-variable mapping.
 
 ## Verify the connection
 
-Start a session with tool writes restricted:
+Start a read-only session in any repository:
 
 ```bash
 agav --provider openai --model gpt-5.4-mini --deny-writes
@@ -307,8 +294,6 @@ What files are in this repository? Do not change anything.
 
 If Agav reports a missing key, confirm that the matching environment variable is set in the same terminal where you launched Agav. An explicitly selected provider will not silently use a different provider.
 
-If the provider rejects the key (HTTP 401 or 403, or Google's invalid-key error), the error is followed by a hint naming the active provider's environment variable and config field, for example `Check ANTHROPIC_API_KEY or anthropicApiKey in config, or run /model to switch provider`. When an organization gateway supplies the credential, the hint suggests re-enrolling with `/login --auth-code` (or `/login --device` on a headless machine) instead.
-
 If the key is set but Agav still cannot connect:
 
 - open a fresh terminal and set the variable again
@@ -319,6 +304,6 @@ If the key is set but Agav still cannot connect:
 - for remote Ollama, confirm `OLLAMA_ENDPOINT`, or `OLLAMA_HOST` plus `OLLAMA_PORT`
 - for Vertex AI, confirm `VERTEX_AI_CREDENTIALS_PATH` points at a readable service-account JSON file, and check `VERTEX_AI_LOCATION` if a Claude model requires a specific region
 
-You can switch providers or models later with `/model`. For Anthropic and Gemini, the picker includes every page of the provider's model list. To save defaults, see [configuration](/reference/configuration). Keep cloud API keys out of project configuration and version control.
+You can switch providers or models later with `/model`. To save defaults, see [configuration](/reference/configuration). Keep cloud API keys out of project configuration and version control.
 
 Next: [complete your first repository task](/getting-started/quick-start).

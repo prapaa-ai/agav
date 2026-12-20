@@ -165,12 +165,15 @@ function StatusBarEditor({
     apply(layout.map((item, i) => (i === index ? { ...item, enabled: !item.enabled } : item)), index);
   };
 
+  // Tips renders on its own line, so it is a fixed row: it never moves, and
+  // inline segments swap with the nearest inline neighbour, skipping over it.
   const move = (index: number, delta: number) => {
-    const target = index + delta;
+    if (layout[index]!.id === "hint") return;
+    let target = index + delta;
+    while (target >= 0 && target < layout.length && layout[target]!.id === "hint") target += delta;
     if (target < 0 || target >= layout.length) return;
     const next = [...layout];
-    const [item] = next.splice(index, 1);
-    next.splice(target, 0, item!);
+    [next[index], next[target]] = [next[target]!, next[index]!];
     apply(next, target);
   };
 

@@ -63,7 +63,7 @@ Because the key fields are removed from project config, a value like `openaiApiK
 | Field | Values or behavior |
 | --- | --- |
 | `provider` | `anthropic`, `openai`, `openrouter`, `nvidia`, `deepseek`, `gemini`, `vertex-ai`, or `ollama` |
-| `model` | Provider-specific model identifier. Fresh Anthropic configurations default to `claude-sonnet-5-5`. |
+| `model` | Provider-specific model identifier |
 | `anthropicApiKey` | Anthropic API key. Global config only — encrypted at rest. Prefer `ANTHROPIC_API_KEY`. |
 | `openaiApiKey` | OpenAI API key. Global config only — encrypted at rest. Prefer `OPENAI_API_KEY`. |
 | `openrouterApiKey` | OpenRouter API key. Global config only — encrypted at rest. Prefer `OPENROUTER_API_KEY`. |
@@ -81,10 +81,12 @@ Because the key fields are removed from project config, a value like `openaiApiK
 | `ollamaApiKey` | Optional bearer token for a secured or hosted Ollama endpoint. Global config only — encrypted at rest. Prefer `OLLAMA_API_KEY`. |
 | `hideAbsolutePath` | When `true`, hide absolute paths in terminal output, showing relative paths instead |
 | `showThinking` | When `true`, stream the model's reasoning text (toggle at runtime with Ctrl+T by default; Cmd+T also works on macOS in terminals that report Cmd) |
+| `terminalTitle` | Default `true`: set the terminal window/tab title to `Agav · <session name or project directory>`, prefixed with `…` while a turn runs and `!` while a confirmation waits. The previous title is saved on the terminal's title stack and restored on exit. Never set when stdout is not a TTY or `TERM=dumb`. Set to `false` to leave the title alone |
+| `exitSummary` | Default `false`: print a one-line summary of the session (duration, turns, files edited, token usage) above the resume hint when an interactive session exits |
 | `effort` | `minimal`, `low`, `medium`, `high`, or `max`; invalid values fall back to `medium` |
 | `maxTokens` | Maximum output tokens per model response |
-| `maxIterations` | Maximum agent/tool iterations per prompt; must be a positive integer; can be overridden at startup with `--max-turns` or `-c maxIterations` for the current session. A turn that stops at the limit shows `Stopped at the <n>-step limit. Reply "continue" to keep going, or raise maxIterations.` |
-| `errorRetries` | Transient provider retries; must be zero or greater |
+| `maxIterations` | Maximum agent/tool iterations per prompt; must be a positive integer; can be overridden at startup with `--max-turns` or `-c maxIterations` for the current session |
+| `errorRetries` | Maximum retries after a transient provider failure (default `5`, `0` disables retries). Agav retries HTTP 408, 409, 429 and 5xx unless `x-should-retry` overrides the status. It honors delays up to two minutes and returns the error immediately for longer waits. It never replays partial output or tool calls. |
 | `providerIdleTimeout` | Idle timeout in milliseconds waiting for provider stream activity (positive safe integer 1–2147483647). When unset, `null`, or `"disabled"`, Agav adds no timer and retains provider SDK defaults. Can be overridden at startup with `--provider-idle-timeout`. |
 | `permissionMode` | `ask`, `auto-accept`, or `deny-writes` |
 | `sandboxRequired` | Refuse `run_command` and `run_tests` executions without an OS-level sandbox; does not prevent startup. Default `true` on Windows, `false` elsewhere. Global config only. See [Requiring a sandbox](/reference/security#requiring-a-sandbox). |
@@ -94,14 +96,21 @@ Because the key fields are removed from project config, a value like `openaiApiK
 | `search` | When `true`, enable the `web_search` tool (off by default). Also settable per session with `--search`. See [Built-in tools](/features/built-in-tools). |
 | `systemPrompt` | Additional project instructions |
 | `backgroundJobsEnabled` | Opt in (default `false`) to `run_background_job`, `/job`, and worker-owned ordinary interactive turns with `/detach`. Set `true` before starting the task; no separate flag is needed for detached sessions. Shell jobs run outside the shell sandbox; session tools retain their permission and sandbox policy. See [Background jobs](/features/background-jobs) and [Detached sessions](/features/detached-sessions). |
-| `workflowsEnabled` | Opt in to JSON/YAML workflows (default `false`). Requires `backgroundJobsEnabled: true`. Set it in global config, not project config. See the [Workflow reference](/reference/workflows). |
-| `maxConcurrentWorkflowRuns` | Maximum simultaneous workflow runs (default `2`); additional runs wait in the queue. |
 | `backgroundAutomation` | `on` (default) or `paused`. `paused` makes `agav job tick` and `agav job daemon` do nothing. Global config only. |
 | `hooks` | Optional commands for `afterEdit`, `afterShell`, and `preCommit` |
-| `theme` | Partial terminal color overrides |
-| `statusBar` | Footer (status bar) layout: which segments appear and in what order, saved as an array of `{ "id": …, "enabled": … }` entries. Segment IDs: `model`, `effort`, `messages`, `usage`, `duration`, `speed` (output tokens per second for the last response, e.g. `42 tok/s`; off by default), `permission` (shown only when the effective mode is not `ask`), `sandbox`, `session`, `workspace` (project directory and git branch, or short commit when detached, e.g. `agav (main)`), and `hint` (the tip line below the status). Managed interactively with [`/customize`](/reference/slash-commands); a saved layout is reconciled against the current segment catalog on each start, so newer or older builds never corrupt the footer. |
+| `theme` | Partial terminal color overrides. Set `userBg` and `userFg` to customize the user prompt band. |
+| `statusBar` | Footer (status bar) layout: which segments appear and in what order. Managed interactively with [`/customize`](/reference/slash-commands); a saved layout is reconciled against the current segment catalog on each start, so newer or older builds never corrupt the footer. |
 | `mcpServers` | Named MCP server definitions (stdio and remote) |
 | `agentMarketplace` | URL of the agent marketplace (supports `https://` and `file://`). Defaults to the official marketplace. Set `AGAV_MARKETPLACE_URL` to override without editing the config file. |
+
+For prompt colors you leave unset, Agav uses light defaults when `COLORFGBG`
+reports a white background (ANSI index 7 or 15), and dark defaults otherwise.
+`NO_COLOR` disables prompt colors even when you set those overrides.
+Set `userBg` and `userFg` together: an override of one keeps the default of the
+other, so a light `userBg` alone can leave white text on a light band when the
+terminal doesn't report its background. The prompt marker and the `AUTOMATION`
+heading stay green and yellow on a dark band and use darker shades on a light
+one; links in a prompt use `linkColor`.
 
 ### MCP server fields
 
@@ -143,24 +152,6 @@ When a key is saved to global config (for example through the setup flow), Agav 
 
 Vertex AI is the exception: it authenticates with a service-account JSON file referenced by `vertexAICredentialsPath` (or `VERTEX_AI_CREDENTIALS_PATH`), not an API key, and that file is **never** encrypted into `config.json`. Protect it yourself — see [Connect a Provider](/getting-started/providers).
 
-Set shell environment variables before launching Agav. For example, to point the OpenAI provider at a local compatible server:
-
-**POSIX shell**
-
-```bash
-export OPENAI_BASE_URL="http://localhost:1234/v1"
-```
-
-**Windows PowerShell**
-
-```powershell
-$env:OPENAI_BASE_URL = 'http://localhost:1234/v1'
-```
-
-These examples configure the shell that launches Agav, not the shell Agav uses for tools. See [Files and Context](/workflows/files-and-context#run-a-shell-command) for the distinction.
-
-Personal Agav account sign-in stores an encrypted record in `~/.agav/account/account.json`, separate from provider credentials and enterprise policy. Sign-in does not replace provider configuration. See [Consumer account sign-in](/reference/cli#consumer-account-sign-in).
-
 Prefer environment variables on shared machines. Values in `config.json` are convenient but tied to a single account and easier to leak into backups or version control.
 
 ### Project config restrictions
@@ -171,10 +162,9 @@ To prevent a malicious repository from redirecting API requests or escalating pe
 - **API keys:** `anthropicApiKey`, `openaiApiKey`, `openrouterApiKey`, `nvidiaApiKey`, `deepseekApiKey`, `geminiApiKey`, `ollamaApiKey`
 - **Permission escalation:** `permissionMode`
 - **Sandbox policy:** `sandboxRequired`, `sandboxNetwork`, `windowsSandbox`
-- **Automation opt-in and unattended scheduling:** `workflowsEnabled`, `backgroundAutomation`
-- **Enterprise routing:** `controlPlane`, `auditSink` (use the organization policy or their documented CLI/environment options, not user config)
+- **Unattended automation:** `backgroundAutomation`
 
-These fields are stripped from `./.agav/config.json` before it is merged, so a value placed there is **silently ignored** rather than applied — Agav does not warn about it. This ensures that cloning an untrusted repository cannot silently redirect your credentials to a third-party server or bypass tool confirmations. Use the supported global, environment, or CLI setting for each field.
+These fields are stripped from `./.agav/config.json` before it is merged, so a value placed there is **silently ignored** rather than applied — Agav does not warn about it. This ensures that cloning an untrusted repository cannot silently redirect your credentials to a third-party server or bypass tool confirmations. Set these fields in global config, via environment variables, or with `-c` instead.
 
 > **This is not the same as gitignore.** Ignoring `.agav/` in a repository only stops *you* from accidentally committing *your own* project config. It does not protect you when you clone *someone else's* repo: a malicious author can commit a poisoned `./.agav/config.json` anyway (for example with `git add -f`, which overrides `.gitignore`), and it arrives on your disk as a tracked file the moment you clone. Your local `.gitignore` never applies to it. The deny-list above is the actual defense against that clone-and-run threat, because it strips the dangerous fields at load time regardless of how the file got there. Do not rely on gitignore for credential safety.
 
@@ -184,7 +174,7 @@ Organizations can enforce a policy that takes precedence over every other config
 
 ### Where the policy comes from
 
-Agav looks for an administrator-provided policy file in this order:
+Agav reads the organization policy from the first source available, in order:
 
 1. the path named by the `AGAV_ORG_CONFIG` environment variable
 2. a known system path:
@@ -192,9 +182,9 @@ Agav looks for an administrator-provided policy file in this order:
    - **Linux:** `/etc/agav/org-config.json`
    - **Windows:** `%ProgramData%\Agav\org-config.json`
 
-Deliver the file through your device-management (MDM) tooling or your fleet provisioning. If there is no file or cached policy, no organization policy is enforced.
+Deliver the file through your device-management (MDM) tooling or your fleet provisioning. If no policy file is present, Agav behaves exactly as before — this feature is inert for non-enterprise use.
 
-If no policy file exists, Agav falls back to policy cached by [enterprise enrollment](/reference/cli#enterprise-login-subcommands). A present but unreadable or invalid file is a policy error, not a reason to fall back.
+A missing, unreadable, or malformed policy file never breaks startup; Agav simply proceeds without an org policy.
 
 ### What a policy can enforce
 
@@ -217,10 +207,10 @@ If no policy file exists, Agav falls back to policy cached by [enterprise enroll
 | `provider`, `model` | **Hard pin** — the org value is used regardless of user config. |
 | `openaiBaseURL`, `openaiHeaders` | **Hard pin** — route all OpenAI-compatible traffic through the organization's gateway. |
 | `permissionMode` | **Floor** — the user may choose a *stricter* mode but never a looser one (strictness order: `deny-writes` > `ask` > `auto-accept`). |
-| `allowedProviders` | **Allowlist** — selecting a provider outside the list is rejected at startup. Omit the list for no restriction; an explicit empty list is rejected. |
-| `allowedModels` | **Allowlist** — selecting a model outside the list is rejected at startup. Omit the list for no restriction; an explicit empty list is rejected. |
+| `allowedProviders` | **Allowlist** — selecting a provider outside the list is rejected at startup. An empty or omitted list means no restriction. |
+| `allowedModels` | **Allowlist** — selecting a model outside the list is rejected at startup. An empty or omitted list means no restriction. |
 | `allowedTools` | **Additive** — the org's required tools are merged with the user's allowlist. |
-| `controlPlane` | Address of a self-hosted control plane used by enterprise enrollment. Optional — omit it to use Agav's hosted control plane. |
+| `controlPlane` | Address of a self-hosted control plane that `agav login` signs in to. Optional — omit it to use Agav's hosted control plane. |
 | `auditSink` | HTTPS endpoint that receives secret-free `agav login`/`logout` audit events for your SIEM. Optional. See [Audit events](./cli#audit-events-siem). |
 
 ### How enforcement behaves
@@ -229,4 +219,4 @@ If no policy file exists, Agav falls back to policy cached by [enterprise enroll
 - Choosing a provider or model outside an allowlist produces a clear policy error at startup (reported before any missing-credential message), rather than silently falling back.
 - `permissionMode` is treated as a minimum: a developer can tighten it locally but cannot drop below the org floor.
 
-> The organization policy is a *delivery mechanism* for enforcement. The same policy shape can be delivered by authenticated enterprise enrollment instead of a file; the enforcement behavior is identical regardless of source.
+> The organization policy is a *delivery mechanism* for enforcement. The same policy shape can later be delivered by an authenticated enrollment flow instead of a file; the enforcement behavior is identical regardless of source.

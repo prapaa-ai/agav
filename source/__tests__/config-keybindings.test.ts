@@ -107,9 +107,9 @@ describe("keybindings", () => {
 
     expect(mod.formatKeybinding(bindings, "scrollTop")).toBe("");
     expect(mod.formatUsableKeybinding(bindings, "scrollTop", false)).toBe("");
-    const listing = mod.formatKeybindings(bindings).split("\n");
-    expect(listing).toContain("scrollTop: unbound");
-    expect(listing).toContain("clearScreen: Ctrl+L");
+    const listing = mod.formatKeybindings(bindings);
+    expect(listing).toMatch(/^ +scrollTop +unbound +Jump to the transcript top \(customized\)$/m);
+    expect(listing).toMatch(/^ +clearScreen +Ctrl\+L +Clear the screen$/m);
   });
 
   it("loads and routes a configurable detach shortcut without taking Ctrl+X or Ctrl+Q", async () => {
@@ -141,7 +141,7 @@ describe("keybindings", () => {
 
     expect(mod.formatKeybinding(bindings, "submit")).toContain(process.platform === "darwin" ? "Return" : "Enter");
     expect(mod.formatKeybinding(bindings, "openCommandPalette")).toContain("Ctrl+K Ctrl+P");
-    expect(mod.formatKeybindings(bindings)).toContain(process.platform === "darwin" ? "submit: Return" : "submit: Enter");
+    expect(mod.formatKeybindings(bindings)).toMatch(process.platform === "darwin" ? /^ +submit +Return +/m : /^ +submit +Enter +/m);
   });
 
   it("resolves single and multi-stroke sequences", async () => {
@@ -210,6 +210,30 @@ describe("keybindings", () => {
     }
   });
 
+  // /keys is built from this table, so a new action without an entry would be missing from it.
+  it("describes and groups every action for /keys", async () => {
+    const mod = await import("../config/keybindings.js");
+    const listing = mod.formatKeybindings(mod.DEFAULT_KEYBINDINGS);
+
+    for (const action of Object.keys(mod.DEFAULT_KEYBINDINGS)) {
+      const info = mod.KEYBINDING_INFO[action as keyof typeof mod.KEYBINDING_INFO];
+      expect(info, `"${action}" has no entry in KEYBINDING_INFO`).toBeDefined();
+      expect(info.description.trim(), `"${action}" has no description`).not.toBe("");
+      expect(mod.KEYBINDING_GROUPS, `"${action}" has no known group`).toContain(info.group);
+      expect(listing).toMatch(new RegExp(`^ +${action} `, "m"));
+    }
+    expect(Object.keys(mod.KEYBINDING_INFO).sort()).toEqual(Object.keys(mod.DEFAULT_KEYBINDINGS).sort());
+  });
+
+  it("lets /keys read the keybinding files when the session supplies no bindings", async () => {
+    readFile.mockResolvedValueOnce(JSON.stringify({ exit: "ctrl+x" }));
+    const { keysCommand } = await import("../commands/keys.js");
+
+    const result = await keysCommand.execute("exit", {} as never);
+    if (result.type !== "message") throw new Error("expected message result");
+    expect(result.text).toMatch(/^ +exit +Ctrl\+X +.* \(customized\)$/m);
+  });
+
   // Every stroke belongs to at most one action, or a keypress would fire two.
   it("keeps the default bindings free of duplicate strokes", async () => {
     const mod = await import("../config/keybindings.js");
@@ -222,6 +246,15 @@ describe("keybindings", () => {
         seen.set(binding, action);
       }
     }
+  });
+
+  it("resolves default scrollTop and scrollBottom shortcuts", async () => {
+    const mod = await import("../config/keybindings.js");
+    const bindings = await mod.loadKeybindings();
+    const resolver = new mod.KeybindingResolver(bindings, mod.GLOBAL_ACTIONS);
+
+    expect(resolver.feed("", { ...NO_KEY, upArrow: true, meta: true, shift: true })).toMatchObject({ action: "scrollTop" });
+    expect(resolver.feed("", { ...NO_KEY, downArrow: true, meta: true, shift: true })).toMatchObject({ action: "scrollBottom" });
   });
 });
 
@@ -324,5 +357,33 @@ describe("newline keybinding", () => {
     const formatted = mod.formatKeybinding(mod.DEFAULT_KEYBINDINGS, "togglePause");
     expect(formatted).toContain("Ctrl+B");
     expect(formatted).toContain(process.platform === "darwin" ? "Option+P" : "Alt+P");
+  });
+
+  it("resolves undo/redo terminal sequences and omits Cmd hints for '-' and '_' on macOS", async () => {
+    const originalPlatform = process.platform;
+    Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
+    vi.resetModules();
+    try {
+      const mod = await import("../config/keybindings.js");
+      mod.setKeyHintCapabilities({ enhancedKeyboard: true });
+
+      expect(mod.DEFAULT_KEYBINDINGS.undo).toEqual(["ctrl+_", "ctrl+shift+-"]);
+      expect(mod.DEFAULT_KEYBINDINGS.redo).toEqual(["ctrl+shift+_", "ctrl+y"]);
+
+      const resolver = new mod.KeybindingResolver(mod.DEFAULT_KEYBINDINGS, mod.PROMPT_ACTIONS);
+      const legacyUndo = mod.normalizeKeyEvent("\x1f", NO_KEY);
+      expect(resolver.feed(legacyUndo.input, legacyUndo.key)).toMatchObject({ action: "undo" });
+      expect(resolver.feed("-", { ...NO_KEY, ctrl: true, shift: true })).toMatchObject({ action: "undo" });
+      expect(resolver.feed("-", { ...NO_KEY, ctrl: true })).toMatchObject({ action: null });
+      expect(resolver.feed("y", { ...NO_KEY, ctrl: true })).toMatchObject({ action: "redo" });
+      expect(resolver.feed("_", { ...NO_KEY, ctrl: true, shift: true })).toMatchObject({ action: "redo" });
+
+      expect(mod.formatKeybinding(mod.DEFAULT_KEYBINDINGS, "undo")).toBe("Ctrl+_ / Ctrl+Shift+-");
+      expect(mod.formatKeybinding(mod.DEFAULT_KEYBINDINGS, "redo")).toBe("Ctrl+Shift+_ / Ctrl+Y / Cmd+Y");
+      expect(mod.formatKeyStroke("ctrl+-")).toBe("Ctrl+-");
+      expect(mod.formatKeyStroke("ctrl+_")).toBe("Ctrl+_");
+    } finally {
+      Object.defineProperty(process, "platform", { value: originalPlatform, configurable: true });
+    }
   });
 });

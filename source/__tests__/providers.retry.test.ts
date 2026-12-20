@@ -97,9 +97,56 @@ describe("RetryProvider stream and error retries", () => {
     }
 
     expect(attempts).toBe(2);
-    expect(events.some((e) => e.type === "retry")).toBe(true);
+    expect(events.filter((e) => e.type === "retry")).toEqual([{
+      type: "retry",
+      message: "Request failed (Rate limited). Retrying in 1s... (attempt 1/2)",
+      delayMs: 1000,
+      reason: "Rate limited",
+      attempt: 1,
+      maxRetries: 2,
+    }]);
     expect(events.some((e) => e.type === "error")).toBe(false);
     expect(events.some((e) => e.type === "text_delta" && e.text === "recovered")).toBe(true);
+  });
+
+  it.each([
+    [{ "retry-after": "Thu, 01 Jan 2026 00:00:07 GMT" }, 7000],
+    [{ "retry-after": "120" }, 120_000],
+    [{ "retry-after-ms": "250", "retry-after": "5" }, 250],
+    [{ "retry-after-ms": "-1", "retry-after": "2.5" }, 2500],
+    [{ "retry-after": "3 seconds" }, 1000],
+    [{ "retry-after": "-1" }, 1000],
+  ] as const)("chooses the retry delay from %j", async (headers, delayMs) => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.UTC(2026, 0, 1));
+    try {
+      const inner = createMockProvider({
+        async *stream() {
+          throw Object.assign(new Error("Rate limited"), { status: 429, headers });
+        },
+      });
+      const stream = new RetryProvider(inner).stream(dummyParams)[Symbol.asyncIterator]();
+      expect((await stream.next()).value).toMatchObject({ type: "retry", delayMs });
+      await stream.return?.();
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it.each([
+    { "retry-after": "9999999999" },
+    { "retry-after-ms": "120001" },
+    { "retry-after": "Thu, 01 Jan 2026 00:02:01 GMT" },
+  ])("propagates the original error without a countdown for %j", async (headers) => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.UTC(2026, 0, 1));
+    try {
+      const error = Object.assign(new Error("Rate limited"), { status: 429, headers });
+      const inner = createMockProvider({ stream: vi.fn(async function* () { throw error; }) });
+      const stream = new RetryProvider(inner).stream(dummyParams)[Symbol.asyncIterator]();
+      await expect(stream.next()).rejects.toBe(error);
+      expect(inner.stream).toHaveBeenCalledTimes(1);
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it("cancels retry backoff without starting another request", async () => {

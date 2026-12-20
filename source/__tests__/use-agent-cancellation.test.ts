@@ -36,12 +36,14 @@ describe("useAgent cancellation", () => {
     try {
       await instance.waitUntilRenderFlush();
       await agent!.submit("hello");
-      await vi.waitFor(() => expect(agent!.messages.some(message => message.content.includes("Retrying"))).toBe(true));
+      await vi.waitFor(() => expect(agent!.retryStatus).toMatchObject({ reason: "Rate limited", attempt: 2, maxAttempts: 6 }));
       expect(attempts).toBe(1);
       expect(agent!.isLoading).toBe(true);
       expect(agent!.messages.filter(message => message.isError)).toEqual([]);
       agent!.cancel();
       await vi.waitFor(() => expect(agent!.isLoading).toBe(false));
+      expect(agent!.retryStatus).toBeNull();
+      expect(agent!.messages.some(message => message.content.includes("Retrying"))).toBe(false);
       expect(attempts).toBe(1);
       expect(agent!.messages.filter(message => message.isError)).toEqual([]);
     } finally {
@@ -138,6 +140,40 @@ describe("useAgent cancellation", () => {
       }
     },
   );
+
+  it("keeps a display-only entry in its place among conversation messages across refreshDisplay()", async () => {
+    const provider: LLMProvider = {
+      name: "mock",
+      async *stream(): AsyncGenerator<StreamEvent> {
+        yield { type: "message_end", stopReason: "end_turn" };
+      },
+    };
+    const stdout = new EventEmitter() as NodeJS.WriteStream;
+    Object.assign(stdout, { isTTY: true, columns: 80, rows: 24, write: () => true });
+    const stdin = new EventEmitter() as NodeJS.ReadStream;
+    Object.assign(stdin, { isTTY: true, setRawMode: () => stdin, resume: () => stdin, pause: () => stdin, read: () => null });
+    let agent: ReturnType<typeof useAgent>;
+    function App() {
+      agent = useAgent(provider, { provider: "anthropic", model: "mock", effort: "low", maxTokens: 1000, maxIterations: 2, errorRetries: 0, permissionMode: "auto-accept" });
+      return null;
+    }
+    const instance = render(createElement(App), { stdout, stdin, patchConsole: false, exitOnCtrlC: false });
+
+    try {
+      await instance.waitUntilRenderFlush();
+      agent!.conversation.addUserMessage("one");
+      agent!.conversation.addAssistantMessage([{ type: "text", text: "reply one" }]);
+      agent!.addDisplayMessage({ id: "shell-1", role: "tool", toolName: "shell", toolDisplayName: "!ls", content: "ls output" });
+      agent!.conversation.addUserMessage("two");
+      agent!.conversation.addAssistantMessage([{ type: "text", text: "reply two" }]);
+
+      agent!.refreshDisplay(); // what /model does
+      await instance.waitUntilRenderFlush();
+      expect(agent!.messages.map(m => m.content)).toEqual(["one", "reply one", "ls output", "two", "reply two"]);
+    } finally {
+      instance.unmount();
+    }
+  });
 
   it("preserves display-only entries across refreshDisplay() and clears them on clearMessages() / loadSession()", async () => {
     const provider: LLMProvider = {

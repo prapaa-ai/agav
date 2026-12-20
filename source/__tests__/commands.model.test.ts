@@ -5,11 +5,13 @@ vi.mock("../providers/vertex-ai.js", () => ({
   fetchVertexAIModels: vi.fn(),
 }));
 vi.mock("../ink/termio/clipboard.js", () => ({ writeClipboard: vi.fn() }));
+// Keep these tests away from the home directory; commands.model-recent.test.ts covers the list.
+vi.mock("../config/recent-models.js", () => ({ loadRecentModels: async () => [], recordRecentModel: async () => {} }));
 
 const { fetchVertexAIModels } = await import("../providers/vertex-ai.js");
 const { writeClipboard } = await import("../ink/termio/clipboard.js");
 const fetchVertexAIModelsMock = vi.mocked(fetchVertexAIModels);
-const { fetchAvailableModels, findMatchingModels, modelCommand } = await import("../commands/model.js");
+const { clearModelCatalogCache, fetchAvailableModels, findMatchingModels, modelCommand } = await import("../commands/model.js");
 
 import type { CommandContext } from "../commands/types.js";
 import type { AgavConfig } from "../config/config.js";
@@ -104,6 +106,7 @@ beforeEach(() => {
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
+  clearModelCatalogCache();
   vi.useRealTimers();
   vi.restoreAllMocks();
 });

@@ -74,6 +74,7 @@ export function createAuthorizationService(root: string): AuthorizationService {
       const specHash = hashLaunchSpecForConsent(spec);
 
       const existing = await grantStore.findActiveBySpecHash(action, specHash);
+      if (session.signal?.aborted) return { allowed: false, reason: "Background action cancelled." };
       if (existing !== undefined) {
         return { allowed: true, reason: "Existing grant covers this exact spec.", grant: existing };
       }

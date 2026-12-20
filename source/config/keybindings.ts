@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { formatKeys } from "../utils/key-labels.js";
+import { agavHomePath } from "../utils/shell-hints.js";
 
 export type KeybindingAction =
   | "detachSession"
@@ -17,16 +18,20 @@ export type KeybindingAction =
   | "interrupt"
   | "clearInput"
   | "deleteWordBackward"
+  | "undo"
+  | "redo"
   | "editLastPrompt"
   | "editExternal"
   | "retryLastTurn"
   | "openCommandPalette"
   | "showKeybindings"
   | "clearScreen"
+  | "suspend"
   | "scrollUp"
   | "scrollDown"
   | "scrollTop"
   | "scrollBottom"
+  | "findInTranscript"
   | "exit";
 
 export type Keybindings = Record<KeybindingAction, string[]>;
@@ -45,16 +50,20 @@ const ACTIONS: KeybindingAction[] = [
   "interrupt",
   "clearInput",
   "deleteWordBackward",
+  "undo",
+  "redo",
   "editLastPrompt",
   "editExternal",
   "retryLastTurn",
   "openCommandPalette",
   "showKeybindings",
   "clearScreen",
+  "suspend",
   "scrollUp",
   "scrollDown",
   "scrollTop",
   "scrollBottom",
+  "findInTranscript",
   "exit",
 ];
 
@@ -67,12 +76,12 @@ export const GLOBAL_ACTIONS: KeybindingAction[] = [
   "detachSession",
   "cancel", "interrupt", "toggleToolDetail", "togglePlanDetail",
   "toggleThinking", "togglePause", "retryLastTurn", "showKeybindings", "clearScreen",
-  "scrollUp", "scrollDown", "scrollTop", "scrollBottom", "exit",
+  "suspend", "scrollUp", "scrollDown", "scrollTop", "scrollBottom", "findInTranscript", "exit",
 ];
 
 export const PROMPT_ACTIONS: KeybindingAction[] = [
   "cancel", "newline", "submit", "historyUp", "historyDown", "clearInput",
-  "deleteWordBackward", "editLastPrompt", "editExternal", "openCommandPalette",
+  "deleteWordBackward", "undo", "redo", "editLastPrompt", "editExternal", "openCommandPalette",
 ];
 
 /**
@@ -101,6 +110,8 @@ export const DEFAULT_KEYBINDINGS: Keybindings = {
   interrupt: ["ctrl+c"],
   clearInput: ["ctrl+u"],
   deleteWordBackward: ["ctrl+w"],
+  undo: ["ctrl+_", "ctrl+shift+-"],
+  redo: ["ctrl+shift+_", "ctrl+y"],
   editLastPrompt:  ["ctrl+p"],
   // Readline's edit-and-execute chord, minus the execute: the draft comes back
   // to the composer for review instead of being sent.
@@ -109,11 +120,49 @@ export const DEFAULT_KEYBINDINGS: Keybindings = {
   openCommandPalette: ["ctrl+k ctrl+p"],
   showKeybindings: ["ctrl+k ctrl+s"],
   clearScreen: ["ctrl+l"],
+  suspend: ["ctrl+z"],
   scrollUp: ["ctrl+up", "shift+up"],
   scrollDown: ["ctrl+down", "shift+down"],
-  scrollTop: ["shift+meta+up"],
-  scrollBottom: ["shift+meta+down"],
+  scrollTop: ["meta+shift+up"],
+  scrollBottom: ["meta+shift+down"],
+  findInTranscript: ["ctrl+f"],
   exit: ["ctrl+q"],
+};
+
+export const KEYBINDING_GROUPS = ["Composer", "Transcript and scrolling", "Turn control", "Panels"] as const;
+
+export type KeybindingGroup = (typeof KEYBINDING_GROUPS)[number];
+
+/** What `/keys` shows for each action. A test keeps it exhaustive over `ACTIONS`. */
+export const KEYBINDING_INFO: Record<KeybindingAction, { group: KeybindingGroup; description: string }> = {
+  submit: { group: "Composer", description: "Send the prompt" },
+  newline: { group: "Composer", description: "Insert a line break" },
+  historyUp: { group: "Composer", description: "Recall the previous prompt" },
+  historyDown: { group: "Composer", description: "Recall the next prompt" },
+  clearInput: { group: "Composer", description: "Clear the prompt" },
+  deleteWordBackward: { group: "Composer", description: "Delete the previous word" },
+  undo: { group: "Composer", description: "Undo the last edit" },
+  redo: { group: "Composer", description: "Redo the last undone edit" },
+  editLastPrompt: { group: "Composer", description: "Edit the last prompt" },
+  editExternal: { group: "Composer", description: "Edit in $VISUAL or $EDITOR" },
+  openCommandPalette: { group: "Composer", description: "Open the command palette" },
+  scrollUp: { group: "Transcript and scrolling", description: "Scroll the transcript up" },
+  scrollDown: { group: "Transcript and scrolling", description: "Scroll the transcript down" },
+  scrollTop: { group: "Transcript and scrolling", description: "Jump to the transcript top" },
+  scrollBottom: { group: "Transcript and scrolling", description: "Jump to the transcript bottom" },
+  findInTranscript: { group: "Transcript and scrolling", description: "Find in the transcript" },
+  clearScreen: { group: "Transcript and scrolling", description: "Clear the screen" },
+  cancel: { group: "Turn control", description: "Cancel or dismiss the active UI" },
+  interrupt: { group: "Turn control", description: "Exit, or copy the selection" },
+  togglePause: { group: "Turn control", description: "Pause or resume generation" },
+  retryLastTurn: { group: "Turn control", description: "Retry the last turn" },
+  detachSession: { group: "Turn control", description: "Detach a worker-owned session" },
+  suspend: { group: "Turn control", description: "Suspend Agav to the shell" },
+  exit: { group: "Turn control", description: "Open queue, or exit while idle" },
+  toggleToolDetail: { group: "Panels", description: "Expand tool output details" },
+  togglePlanDetail: { group: "Panels", description: "Show the full plan" },
+  toggleThinking: { group: "Panels", description: "Show or hide thinking text" },
+  showKeybindings: { group: "Panels", description: "Show this list" },
 };
 
 const KEYBINDINGS_PATH = join(homedir(), ".agav", "keybindings.json");
@@ -161,7 +210,7 @@ async function loadKeybindingFile(path: string): Promise<Partial<Keybindings>> {
 
 export async function loadKeybindings(): Promise<Keybindings> {
   const defaults: Keybindings = Object.fromEntries(
-    ACTIONS.map((action) => [action, [...DEFAULT_KEYBINDINGS[action]]]),
+    ACTIONS.map((action) => [action, DEFAULT_KEYBINDINGS[action].map(normalizeBinding)]),
   ) as Keybindings;
   const globalBindings = await loadKeybindingFile(KEYBINDINGS_PATH);
   const projectBindings = await loadKeybindingFile(join(process.cwd(), ".agav", "keybindings.json"));
@@ -241,6 +290,8 @@ function patchKey<K extends InkKey>(key: K, patch: Partial<InkKey>): K {
  */
 export function normalizeKeyEvent<K extends InkKey>(input: string, key: K): { input: string; key: K } {
   if (input === "\n") return { input: "j", key: patchKey(key, { ctrl: true }) };
+  // Legacy terminals encode Ctrl+_ (and Ctrl+/) as ASCII 0x1f with no modifiers.
+  if (input === "\x1f") return { input: "_", key: patchKey(key, { ctrl: true }) };
 
   const withoutMouse = stripMouseReports(input);
   if (withoutMouse !== input) return { input: withoutMouse, key };
@@ -355,7 +406,7 @@ export function setKeyHintCapabilities({ enhancedKeyboard }: { enhancedKeyboard:
  * Pressing Cmd+Q for Agav's Ctrl+Q would quit the terminal, so these are never
  * offered as Cmd.
  */
-const MAC_RESERVED_CMD_KEYS = new Set(["q", "w", "c", "v", "x", "z", "a", "h", "m", "tab", "space"]);
+const MAC_RESERVED_CMD_KEYS = new Set(["q", "w", "c", "v", "x", "z", "a", "h", "m", "tab", "space", "-", "_"]);
 
 /**
  * Format one configured stroke. A bare letter binding is still a key name here
@@ -411,11 +462,49 @@ export function formatUsableKeybinding(
   return formatKeybinding({ ...bindings, [action]: usable }, action);
 }
 
-export function formatKeybindings(bindings: Keybindings): string {
-  return ACTIONS
-    .map((action) => `${action}: ${bindings[action].map((binding) => {
-      const single = { ...bindings, [action]: [binding] };
-      return formatKeybinding(single, action);
-    }).join(", ") || "unbound"}`)
-    .join("\n");
+/**
+ * The `/keys` view: every action by group, with its keys and what it does.
+ * `filter` keeps the actions whose name, description or keys contain it.
+ */
+export function formatKeybindings(bindings: Keybindings, filter = ""): string {
+  const needle = filter.trim().toLowerCase();
+  const rows = (Object.keys(KEYBINDING_INFO) as KeybindingAction[]).map((action) => {
+    const keys = bindings[action].map((binding) => formatBinding(binding).join(" / ")).join(", ") || "unbound";
+    return {
+      action,
+      keys,
+      ...KEYBINDING_INFO[action],
+      overridden: bindings[action].join("\n") !== DEFAULT_KEYBINDINGS[action].join("\n"),
+      // The config spelling too, so "ctrl" still matches where keys are drawn as symbols.
+      haystack: [action, KEYBINDING_INFO[action].group, KEYBINDING_INFO[action].description, keys, ...bindings[action]]
+        .join("\n").toLowerCase(),
+    };
+  }).filter((row) => row.haystack.includes(needle));
+  if (rows.length === 0) return `No keyboard shortcuts match "${filter.trim()}".`;
+
+  const actionWidth = Math.max(...rows.map((row) => row.action.length));
+  const text = (row: (typeof rows)[number]) => `${row.description}${row.overridden ? " (customized)" : ""}`;
+  // Keep the view within 80 columns. One long key list (newline's "Shift+Enter, Alt+Enter,
+  // Ctrl+J" where keys are spelled out) would otherwise push every description right, so the
+  // keys column is only as wide as the descriptions leave room for; a longer list wraps its
+  // description onto the next line instead.
+  const room = 80 - (4 + actionWidth + 2) - 2 - Math.max(...rows.map((row) => text(row).length));
+  const keysWidth = Math.max(1, Math.min(room, Math.max(...rows.map((row) => row.keys.length))));
+  const sections = KEYBINDING_GROUPS.flatMap((group) => {
+    const lines = rows
+      .filter((row) => row.group === group)
+      .map((row) => {
+        const lead = `    ${row.action.padEnd(actionWidth)}  `;
+        return row.keys.length > keysWidth
+          ? `${lead}${row.keys}\n${" ".repeat(lead.length + keysWidth + 2)}${text(row)}`
+          : `${lead}${row.keys.padEnd(keysWidth)}  ${text(row)}`;
+      });
+    return lines.length > 0 ? [`  ${group}\n${lines.join("\n")}`] : [];
+  });
+  return [
+    needle ? `Keyboard shortcuts matching "${filter.trim()}"` : "Keyboard shortcuts",
+    ...sections,
+    `  Change them in ${agavHomePath("keybindings.json")}, or\n` +
+      "    ./.agav/keybindings.json for one project.",
+  ].join("\n\n");
 }

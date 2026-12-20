@@ -1,7 +1,7 @@
 import { type AgavConfig, type PermissionMode } from "./config.js";
 import type { SessionRecord } from "./history.js";
 import { agavHomePath, examplePath, setEnvHint } from "../utils/shell-hints.js";
-import { listSessions } from "./history.js";
+import { findLatestSession } from "./history.js";
 import { clampPermissionMode, managedPinError } from "./org-config.js";
 import {
   PROVIDERS,
@@ -84,8 +84,7 @@ export async function resolveStartupSelection(
     // (provider-only or model-only) must not be paired with the other field from
     // an incompatible session, which would produce a provider/model mismatch that
     // still passes credential validation but fails at generation time.
-    const recentSessions = (await listSessions()) || [];
-    const lastSession = recentSessions.length ? recentSessions[0] : undefined;
+    const lastSession = (await findLatestSession()) ?? undefined;
     if (lastSession && isProviderName(lastSession.provider)) {
       const conflictsWithProviderPin = result.orgManagedProvider !== undefined
         && lastSession.provider !== result.orgManagedProvider;
@@ -255,7 +254,6 @@ export function isAuthFailure(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
   const { status, statusCode } = error as { status?: unknown; statusCode?: unknown };
   if (status === 401 || status === 403 || statusCode === 401 || statusCode === 403) return true;
-  // Fetch-based providers (Gemini, Vertex AI) put the status in the message only.
   const message = error instanceof Error ? error.message : "";
   if (message.includes("API_KEY_INVALID") || message.includes("authentication failed (")) return true;
   return /\bAPI error\s*(?:401|403)\b/.test(message);

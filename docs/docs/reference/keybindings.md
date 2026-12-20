@@ -21,21 +21,26 @@ Agav loads defaults, then `~/.agav/keybindings.json`, then `./.agav/keybindings.
 | Select subagent | `↑` / `↓` |
 | Inspect subagent | `Enter` |
 | Back to overview | `Tab` |
-| Insert newline | `Ctrl+J`, or `Shift+Enter` / `Alt+Enter` when the terminal sends them |
+| Insert newline | `Shift+Enter`, or `Option+Return` on macOS terminals that support it |
 | Submit | `Enter` |
 | Prompt history | `Up` / `Down` |
 | Exit, or copy an active Agav selection | `Ctrl+C` |
 | Clear input | `Ctrl+U` |
 | Delete previous word | `Ctrl+W` |
+| Undo | `Ctrl+_`, or `Ctrl+Shift+-` |
+| Redo | `Ctrl+Shift+_`, or `Ctrl+Y` |
 | Edit last prompt | `Ctrl+P` |
 | Edit prompt in `$VISUAL` / `$EDITOR` (`editExternal`) | `Ctrl+X Ctrl+E` |
 | Retry last turn | `Ctrl+R` |
 | Command palette | `Ctrl+K Ctrl+P` |
 | Show keybindings | `Ctrl+K Ctrl+S` |
 | Clear screen | `Ctrl+L` |
+| Suspend Agav to the shell (`suspend`; macOS and Linux, while idle) | `Ctrl+Z` |
 | Detach a worker-owned session, including at approval prompts (`detachSession`) | `Ctrl+D` |
 | Cut the selected text in an approval prompt's feedback field | `Ctrl+X` |
 | Open the request queue when requests are queued; otherwise exit while idle with an empty prompt | `Ctrl+Q` |
+
+Run `/keys`, or press `Ctrl+K Ctrl+S`, to list the configurable actions with the keys currently in effect, grouped by area, with the ones you changed marked. `/keys <text>` filters the list by action name, description, or key.
 
 ## Ctrl, Cmd, and Option on macOS
 
@@ -75,15 +80,12 @@ Interactive Agav sessions support terminal mouse input when the terminal forward
 - **Left-click** selectable rows, tabs, links, prompt suggestions, footer actions, and confirmation controls where the current screen exposes them. Clicking a row in `/resume` opens that session. Destructive actions still require their own visible control or keyboard shortcut.
 - **Hover** over supported list rows to move the same highlight used by the arrow keys, without opening or applying anything.
 - **Mouse-wheel** navigation moves the active selection in pickers and lists, including login options, permission modes, effort levels, customization, agents, marketplace results, workflow environment checklists, and resource managers. Screens with their own scrollable details handle the wheel locally.
-- **Drag** over Agav output selects text and copies it when the drag ends. Double-click selects and copies a word, and triple-click a line; both follow terminal display columns, so wide characters such as CJK text and emoji line up. Dragging across an input prompt positions or selects text according to the prompt editor. A drag or wheel movement over a confirmation control does not count as a click.
-- **Click `copy`** on the first line of a complete fenced code block in an assistant reply to copy the block's raw text.
-- **In the model picker**, Ctrl+Y copies the highlighted model ID without switching models. Click a model or press Enter to switch.
-- **In a shell-tool approval**, click the command preview to expand or collapse it without making an approval decision. In resource-manager forms, use **Tab** and **Shift+Tab** to move forward and backward. In resource-manager lists, **Home** and **End** jump to the first and last entry that matches the current filter.
+- **Drag** over Agav output selects text and copies it when the drag ends. Dragging across an input prompt positions or selects text according to the prompt editor. A drag or wheel movement over a confirmation control does not count as a click.
 - **Right- and middle-click** are left to the terminal's normal behavior; Agav does not use them for in-app actions. A terminal context menu may temporarily interrupt mouse reporting, and Agav re-establishes tracking for later left-clicks.
 
 Mouse controls are intentionally conservative around confirmations: the press and release must remain on the same visible left-click control, and a newly displayed prompt cannot be answered by the tail of an earlier double-click. If mouse input is unavailable, use the displayed keyboard labels.
 
-For worker-owned turns, **Ctrl+D** closes the UI without cancelling or answering pending consent. Enable `backgroundJobsEnabled: true` in global config before starting the task. The shortcut works as soon as the worker is ready. With `backgroundJobsEnabled` enabled, randomized status-bar tips can show a detach hint using your configured chord; the shortcut does not depend on the hint being visible. Return with `agav --resume <session-id>` or `/resume`. Ctrl+X cuts selected feedback text at an approval prompt and starts the Ctrl+X Ctrl+E editor chord in the composer; Ctrl+Q manages the queue/idle exit. Neither is detach. See [Detached sessions](/features/detached-sessions) for requirements and cancellation semantics.
+For worker-owned turns, **Ctrl+D** closes the UI without cancelling or answering pending consent. Enable `backgroundJobsEnabled: true` in global config before starting the task. The shortcut works as soon as the worker is ready. With `backgroundJobsEnabled` enabled, randomized status-bar tips can show a detach hint using your configured chord; the shortcut does not depend on the hint being visible. Return with `agav --resume <session-id>` or `/resume`. Ctrl+X cuts prompt text; Ctrl+Q manages the queue/idle exit. Neither is detach. See [Detached sessions](/features/detached-sessions) for requirements and cancellation semantics.
 
 ## Cancel versus exit
 
@@ -156,21 +158,13 @@ Terminal protocols determine which key combinations Agav can distinguish. Many t
 
 Press **Shift+Enter** to insert a newline instead of sending the message. This requires the [Kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/) — without it your terminal transmits the exact same byte for Shift+Enter and Enter, so the modifier is lost before Agav sees it. Kitty, Ghostty, WezTerm, foot, Alacritty, and recent iTerm2 support it; terminals that don't are left untouched.
 
-**Ctrl+J** is the default fallback on macOS, Linux, and Windows when Shift+Enter does nothing. Terminal shortcuts can still intercept keys before Agav receives them.
+**Ctrl+J** inserts a newline on **every terminal and every platform**, with no configuration. It is the fallback to reach for when Shift+Enter does nothing.
 
 **Alt+Enter** (`Option+Enter` on macOS) also works where the terminal sends Option as Meta.
 
-The prompt footer accounts for whether enhanced keyboard encoding is active. Set `AGAV_KITTY_KEYBOARD=0` to force legacy encoding if a terminal answers the protocol query but handles it badly, or `AGAV_KITTY_KEYBOARD=1` to force the protocol on.
+The prompt footer only advertises the bindings your terminal can actually send, so whatever it shows will work. Set `AGAV_KITTY_KEYBOARD=0` to force legacy encoding if a terminal answers the protocol query but handles it badly, or `AGAV_KITTY_KEYBOARD=1` to force the protocol on.
 
 > **macOS Terminal.app** implements neither the Kitty protocol nor CSI-u. Use `Ctrl+J`, or enable **Option+Enter** via Settings → Profiles → Keyboard → check "Use Option as Meta key".
-
-## Prompt history
-
-Press **Up** in the composer to recall earlier prompts, newest first, and **Down** to step back toward the text you were typing. When the composer holds single-line text, Up recalls only prompts that start with that text, and pressing Down past the newest match restores what you typed. With an empty composer, Up walks the full history. In a recalled multiline prompt, the arrows first move the caret between its rows; Up on the top row or Down on the bottom row continues through history. Prompt history is not available while a turn is running.
-
-## Request queue
-
-Prompts submitted while Agav is busy wait in a queue shown at the bottom of the screen. Press **Ctrl+Q** to manage it: **↑/↓** selects a request, **Delete** or **Backspace** cancels it, and **Esc** or **Ctrl+Q** closes the manager. **Enter** moves the selected prompt, with its attachments, back into the composer for editing and removes it from the queue. If the composer already holds a draft, the prompt stays queued and a notice asks you to send or clear the draft first. Automated prompts from `/loop`, `/schedule`, or `/watch` can be cancelled but not edited.
 
 ## Editing the prompt in your editor
 
@@ -180,12 +174,16 @@ The value runs through your shell, so it can carry arguments. GUI editors need t
 
 If neither variable is set, or the editor exits with a non-zero status (for example `:cq` in Vim), the draft stays as it was and Agav shows a short notice. Rebind or unbind the chord with the `editExternal` action.
 
+## Suspending to the shell
+
+On macOS and Linux, press **Ctrl+Z** while Agav is idle to drop back to your shell. Agav restores the terminal and stops itself with `SIGTSTP`, like any other job. Run `fg` to resume the same session: the composer keeps your draft and the screen is redrawn. While a turn or tool confirmation is active, and on Windows, Ctrl+Z shows a short notice instead. Rebind or unbind the shortcut with the `suspend` action.
+
+Suspending needs a job-control shell: start Agav as a job of an interactive shell. When it isn't one (for example `exec agav`, `tmux new-window agav`, or `ssh host agav`), Ctrl+Z shows a notice and Agav keeps running.
+
 ## Copying output
 
 Drag across Agav output to select text; releasing the drag copies it. While an Agav selection remains active, **Ctrl+C** copies it without exiting, even during a running turn. **Cmd+C** on macOS and **Ctrl+Shift+C** also copy an active selection when the terminal sends those keys to Agav.
 
 Your terminal may instead manage its own selection and intercept copy shortcuts. Use **Cmd+C** on macOS or **Ctrl+Shift+C** on Linux and Windows Terminal for terminal-native copy, as supported by your terminal. In legacy encodings Ctrl+Shift+C may arrive as Ctrl+C; without an Agav selection, that exits.
-
-`/copy` copies the latest assistant response, `/copy prompt` your latest prompt, and `/copy code` the first complete fenced code block in the latest response. `/copy N` and `/copy prompt N` count back to an earlier response or prompt, and `/copy code N` picks the Nth block. See [Slash commands](/reference/slash-commands).
 
 To save the retained conversation to a file, use `/export` for Markdown or `/export json` for structured data. Add `sanitize` for best-effort credential and home-path redaction; review the file before sharing. Earlier trimmed or compacted content cannot be recovered. See [Sessions and Memory](/workflows/sessions-and-memory#export-a-conversation).

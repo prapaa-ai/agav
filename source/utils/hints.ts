@@ -27,6 +27,7 @@ const HINTS = [
   "Press [A]lways during confirmation to auto-accept all",
   "/model shows or changes the current model",
   "/status shows session, model, permissions, directory, and usage at a glance",
+  "/keys lists keyboard shortcuts — /keys <text> filters them",
   "/permission switches between ask, auto-accept, and deny-writes — it sticks on resume",
   "/customize shows, hides, and reorders footer segments",
   "/voice dictates an editable prompt with offline transcription",
@@ -82,6 +83,7 @@ export function getRandomHint(keybindings: Keybindings = DEFAULT_KEYBINDINGS, en
     ...keyHint(formatKeybinding(keybindings, "toggleToolDetail"), "expands tool output details"),
     ...keyHint(formatKeybinding(keybindings, "togglePlanDetail"), "shows the full plan while it runs"),
     ...keyHint(formatKeybinding(keybindings, "cancel"), "cancels a streaming response"),
+    ...keyHint(formatKeybinding(keybindings, "retryLastTurn"), "retries the last prompt"),
     ...keyHint(formatKeybinding(keybindings, "toggleThinking"), "toggles thinking text visibility"),
     ...keyHint(formatKeybinding(keybindings, "togglePause"), "pauses or resumes streaming output"),
     // Seatbelt and Bubblewrap are POSIX-only, so Windows resolves to "none".
@@ -111,4 +113,33 @@ export function getRandomHint(keybindings: Keybindings = DEFAULT_KEYBINDINGS, en
   } while (idx === lastIndex && hints.length > 1);
   lastIndex = idx;
   return hints[idx]!;
+}
+
+export interface RetryEligibility {
+  isLoading: boolean;
+  hasPendingConfirmation: boolean;
+  hasPendingRequest: boolean;
+  hasActiveWorkflow: boolean;
+  hasActiveShell: boolean;
+  queueLength: number;
+  promptLength: number;
+  hasLastUserPrompt?: boolean;
+}
+
+export function canRetryLastTurn(state: RetryEligibility): boolean {
+  return (
+    !state.isLoading &&
+    !state.hasPendingConfirmation &&
+    !state.hasPendingRequest &&
+    !state.hasActiveWorkflow &&
+    !state.hasActiveShell &&
+    state.queueLength === 0 &&
+    state.promptLength === 0 &&
+    (state.hasLastUserPrompt ?? true)
+  );
+}
+
+export function formatRetryErrorHint(keybindings: Keybindings = DEFAULT_KEYBINDINGS): string {
+  const key = formatKeybinding(keybindings, "retryLastTurn");
+  return key ? `${key} to retry` : "";
 }

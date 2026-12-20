@@ -1,4 +1,4 @@
-import { listSessions, deleteSession } from "../config/history.js";
+import { listSessions, deleteSession, restoreSessionImages } from "../config/history.js";
 import { buildOpenAISftRecord, describeMissingReasoning, formatOpenAISftJsonl, writeSftJsonlFile, type OpenAISftRecord } from "../utils/sft-export.js";
 import { readSessionTranscript } from "../config/session-transcript.js";
 import { stripVTControlCharacters } from "node:util";
@@ -91,7 +91,8 @@ async function runSessionsExport(args: string[]): Promise<number> {
   const records: OpenAISftRecord[] = [];
   const missingReasoning: string[] = [];
   for (const session of targets) {
-    const { record, reasoning } = buildOpenAISftRecord(await readSessionTranscript(session), {
+    // listSessions() keeps image sidecar references; exports need the image data itself.
+    const { record, reasoning } = buildOpenAISftRecord(await readSessionTranscript(await restoreSessionImages(session)), {
       format: format === "openai" ? "openai" : "distillation",
       systemPrompt: session.systemPrompt,
       tools: session.tools,
@@ -158,10 +159,12 @@ export async function runSessionsCommand(
     return runSessionsExport(args);
   }
 
-  // `--json` is only accepted by `show`; every other flag is rejected early
-  // (e.g. `agav sessions delete <id> --bogus`).
+  // `--json` is only accepted by `show` and `--dry-run` only by `delete`/`rm`;
+  // every other flag is rejected early (e.g. `agav sessions delete <id> --bogus`).
   const json = command === "show" && args.includes("--json");
   if (json) args = args.filter((arg) => arg !== "--json");
+  const dryRun = (command === "delete" || command === "rm") && args.includes("--dry-run");
+  if (dryRun) args = args.filter((arg) => arg !== "--dry-run");
   for (const arg of args) {
     if (arg.startsWith("-")) {
       console.error(`\nError: Unknown option '${command === "show" ? safe(arg) : arg}'\n`);
@@ -187,7 +190,7 @@ export async function runSessionsCommand(
       const id = args[0]?.trim();
       if (!id) {
         console.error("\nError: No session ID provided.");
-        console.error(command === "show" ? "Usage: agav sessions show <id-or-prefix> [--json]\n" : "Usage: agav sessions delete <session-id>\n");
+        console.error(command === "show" ? "Usage: agav sessions show <id-or-prefix> [--json]\n" : "Usage: agav sessions delete <session-id> [--dry-run]\n");
         return 1;
       }
 
@@ -228,6 +231,10 @@ export async function runSessionsCommand(
           return 0;
         }
         console.log(`ID: ${safe(session.id)}\nTitle: ${safe(session.title)}\nProvider: ${safe(session.provider)}\nModel: ${safe(session.model)}\nCreated: ${safe(session.createdAt ?? session.updatedAt ?? "Unknown")}\nLast activity: ${safe(session.updatedAt ?? "Unknown")}\nMessages: ${session.messages.length}`);
+        return 0;
+      }
+      if (dryRun) {
+        console.log(`\nWould delete session ${safe(targetId)}\nTitle: ${safe(matching[0]!.title)}\nDry run: nothing was removed.\n`);
         return 0;
       }
       const ok = await deleteSession(targetId);
