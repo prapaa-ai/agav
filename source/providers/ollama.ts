@@ -20,6 +20,19 @@ function contextCap(): number {
   return Number.isSafeInteger(override) && override > 0 ? override : CONTEXT_CAP;
 }
 
+/** Permanent 4xx responses (e.g. 401/403/404/405) will not change on retry. */
+function isPermanentShowFailure(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const status = (error as { status_code?: unknown }).status_code;
+  return (
+    typeof status === "number" &&
+    status >= 400 &&
+    status < 500 &&
+    status !== 408 &&
+    status !== 429
+  );
+}
+
 interface ModelInfo {
   contextSize: number;
   supportsThinking: boolean;
@@ -93,13 +106,18 @@ export class OllamaProvider implements LLMProvider {
       if (typeof match?.[1] === "number" && match[1] > 0) {
         trained = match[1];
       }
-      const capabilities = (info as { capabilities?: unknown }).capabilities;
+      const capabilities = info.capabilities;
+      // Older/Ollama-compatible servers may omit capabilities or send another shape.
       supportsThinking =
         Array.isArray(capabilities) && capabilities.includes("thinking");
-    } catch {
+    } catch (error) {
       // Older servers or restricted endpoints — fall back to the cap and omit think.
-      // Don't cache the failure so a later call can recover once Ollama responds.
-      return { contextSize: cap, supportsThinking: false };
+      const fallback: ModelInfo = { contextSize: cap, supportsThinking: false };
+      // Cache permanent 4xx responses, but retry transient network/5xx failures.
+      if (isPermanentShowFailure(error)) {
+        this.modelInfos.set(model, fallback);
+      }
+      return fallback;
     }
 
     const resolved: ModelInfo = {

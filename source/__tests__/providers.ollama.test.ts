@@ -22,6 +22,14 @@ function replay(chunks: unknown[]): void {
 
 const done = { done: true, done_reason: "stop", prompt_eval_count: 10, eval_count: 5 };
 
+/** Mimic the ollama SDK's ResponseError (name + status_code). */
+function responseError(status: number): Error {
+  return Object.assign(new Error(`Error ${status}`), {
+    name: "ResponseError",
+    status_code: status,
+  });
+}
+
 async function collect(
   model = "llama3.2:1b",
   provider = new OllamaProvider("http://localhost:11434"),
@@ -223,7 +231,7 @@ describe("OllamaProvider thinking capability", () => {
   });
 
   it("omits think when /api/show fails and still streams", async () => {
-    show.mockRejectedValue(new Error("404"));
+    show.mockRejectedValue(responseError(500));
     replay([{ message: { content: "Hello" } }, done]);
 
     const events = await collect();
@@ -232,9 +240,23 @@ describe("OllamaProvider thinking capability", () => {
     expect(events).toContainEqual({ type: "text_delta", text: "Hello" });
   });
 
-  it("retries /api/show after a failure and caches the successful result", async () => {
+  it.each([401, 403, 404, 405])(
+    "caches the fallback after a permanent %i /api/show response",
+    async (status) => {
+      show.mockRejectedValue(responseError(status));
+      replay([done]);
+      const provider = new OllamaProvider("http://localhost:11434");
+
+      expect(await provider.getContextWindow("llama3.2:1b")).toBe(32_768);
+      await collect("llama3.2:1b", provider);
+      expect(show).toHaveBeenCalledTimes(1);
+      expect(chat.mock.calls[0]?.[0]).not.toHaveProperty("think");
+    },
+  );
+
+  it("retries /api/show after a 5xx failure and caches the successful result", async () => {
     show
-      .mockRejectedValueOnce(new Error("503"))
+      .mockRejectedValueOnce(responseError(503))
       .mockResolvedValueOnce({
         model_info: { "qwen3.context_length": 131_072 },
         capabilities: ["completion", "thinking"],
@@ -255,9 +277,21 @@ describe("OllamaProvider thinking capability", () => {
     expect(show).toHaveBeenCalledTimes(2);
   });
 
-  it("does not cache a failed /api/show probe from getContextWindow", async () => {
+  it("retries /api/show after a network failure without a status code", async () => {
     show
-      .mockRejectedValueOnce(new Error("503"))
+      .mockRejectedValueOnce(new TypeError("fetch failed"))
+      .mockResolvedValueOnce({ capabilities: ["completion"] });
+    const provider = new OllamaProvider("http://localhost:11434");
+
+    expect(await provider.getContextWindow("llama3.2:1b")).toBe(32_768);
+    expect(show).toHaveBeenCalledTimes(1);
+    expect(await provider.getContextWindow("llama3.2:1b")).toBe(32_768);
+    expect(show).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not cache a 5xx /api/show probe from getContextWindow", async () => {
+    show
+      .mockRejectedValueOnce(responseError(503))
       .mockResolvedValueOnce({
         model_info: { "qwen3.context_length": 8_192 },
         capabilities: ["completion", "thinking"],
