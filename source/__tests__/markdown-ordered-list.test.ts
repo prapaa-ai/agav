@@ -47,6 +47,32 @@ describe("renderMarkdown ordered lists", () => {
     expect(column(afterNumbered, "1. x")).toBeGreaterThan(column(afterNumbered, "one"));
   });
 
+  it("keeps a nested item's continuation under its text", () => {
+    const column = (md: string, text: string) => {
+      const line = plain(renderMarkdown(md)).split("\n").find((l) => l.includes(text))!;
+      return line.indexOf(text);
+    };
+    const ordered = "1. one\n\n   1. x\n\n      x continued\n\n   2. y\n2. two";
+    expect(column(ordered, "x continued")).toBe(column(ordered, "1. x") + 3);
+    const twoDigits = "1. one\n\n   9. nine\n   10. ten\n\n       ten continued\n2. two";
+    expect(column(twoDigits, "ten continued")).toBe(column(twoDigits, "10. ten") + 4);
+    const bulleted = "- a\n\n  - x\n\n    x continued\n\n  - y\n- b";
+    expect(column(bulleted, "x continued")).toBe(column(bulleted, "• x") + 2);
+    // Three levels: each continuation sits under its own item, and text after
+    // the innermost list returns to its parent's column.
+    const deep = "- a\n  - b\n\n    b cont\n\n    - c\n\n      c cont\n\n    b cont2\n- d";
+    expect(column(deep, "b cont")).toBe(column(deep, "• b") + 2);
+    expect(column(deep, "c cont")).toBe(column(deep, "• c") + 2);
+    expect(column(deep, "b cont2")).toBe(column(deep, "• b") + 2);
+  });
+
+  it("keeps a code block after a nested list at the item's code indent", () => {
+    const codeColumn = (md: string) => plain(renderMarkdown(md)).split("\n").find((l) => l.includes("code"))!.indexOf("code");
+    expect(codeColumn("1. a\n\n   - x\n\n   ```\n   code\n   ```\n2. b")).toBe(
+      codeColumn("1. a\n\n   ```\n   code\n   ```\n2. b"),
+    );
+  });
+
   it("leaves bulleted lists with nested ordered lists numbered from 1", () => {
     expect(lines("- bullet\n  1. inner\n  2. inner2\n- b2")).toEqual(["• bullet", "1. inner", "2. inner2", "• b2"]);
   });
