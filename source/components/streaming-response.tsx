@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { Box, Text, Spinner } from "../ink/index.js";
-import { renderMarkdown } from "./markdown-text.js";
+import { createStreamingMarkdown, renderMarkdown } from "./markdown-text.js";
 import { terminalRelativePaths } from "../utils/display-path.js";
 
 /** Props for the streaming assistant response view. */
@@ -59,9 +59,10 @@ function RetryLine({ retry, isPaused }: { retry: RetryStatus; isPaused?: boolean
 export default function StreamingResponse({ text, thinkingText, isLoading, showThinking, isPaused, thinkingShortcut, retry }: Props) {
   // Hooks run before any early return — bailing out first would change the hook
   // count between renders and crash the reconciler.
+  const [renderReply] = useState(createStreamingMarkdown);
   const rendered = useMemo(() => {
     if (!text) return "";
-    return renderMarkdown(terminalRelativePaths(text));
+    return renderReply(terminalRelativePaths(text));
   }, [text]);
 
   const renderedThinking = useMemo(() => {
