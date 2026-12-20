@@ -37,6 +37,8 @@ Print mode accepts cwd-relative `@file` mentions, but it does not add dynamic re
 
 `--max-turns <number>` caps agent iterations for the print prompt. The cap applies per prompt; when reached the agent summarizes its work and stops.
 
+When a provider request fails with a retryable error, print mode writes one stderr line per retry, such as `Request failed (Rate limited). Retrying in 1s... (attempt 1/2)` with `errorRetries` set to 2. Here `attempt 1/2` counts retries. The interactive UI counts requests instead: it shows the same retry as `attempt 2/3`, and a final failure there reports `failed after 3 attempts`.
+
 ## Run mode
 
 | Command | Intent |

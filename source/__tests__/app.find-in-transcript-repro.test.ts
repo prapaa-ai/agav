@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import render from "../ink/render.js";
 import App from "../app.js";
 import { useAgent } from "../hooks/use-agent.js";
-import { DEFAULT_KEYBINDINGS, GLOBAL_ACTIONS, KeybindingResolver, formatKeybindings } from "../config/keybindings.js";
+import { DEFAULT_KEYBINDINGS, GLOBAL_ACTIONS, KeybindingResolver, formatKeybindings, type Keybindings } from "../config/keybindings.js";
 import { setKeyLabelStyle } from "../utils/key-labels.js";
 import type { AgavConfig } from "../config/config.js";
 import type { DisplayMessage } from "../components/message-list.js";
@@ -98,7 +98,7 @@ const agentState = {
   addDisplayMessage: vi.fn(), cancel: () => {}, detachSession: () => {}, canDetach: false,
   isWorkerAttached: false, steer: async () => {}, cancelSubagent: () => {}, clearMessages: () => {},
   confirmTool: () => {}, getEffectivePermissionMode: () => "ask", effectivePermissionMode: "ask",
-  setSessionPermissionMode: () => {}, conversation: { getMessages: () => [] }, toolRegistry: {},
+  setSessionPermissionMode: () => {}, conversation: { getMessages: () => [] }, toolRegistry: { list: () => [], getSchemas: () => [] },
   saveNow: async () => {}, saveDraft: async () => {}, refreshDisplay: () => {}, addTokenUsage: () => {},
   getUsageAttribution: () => undefined, addUsageAttribution: () => {}, loadSession: async () => {},
   activateSession: async () => {}, renameSession: async () => {}, sessionId: undefined, sessionName: undefined,
@@ -106,14 +106,14 @@ const agentState = {
   isGenerationPaused: false, togglePause: () => {}, interveneWhilePaused: async () => true, iterationsBudget: 0,
 } as unknown as ReturnType<typeof useAgent>;
 
-async function mount(messages: DisplayMessage[] = transcript()) {
+async function mount(messages: DisplayMessage[] = transcript(), keybindingOverrides: Partial<Keybindings> = {}) {
   vi.mocked(useAgent).mockReturnValue({ ...agentState, messages } as unknown as ReturnType<typeof useAgent>);
   const chunks: string[] = [];
   const stdout = new EventEmitter() as NodeJS.WriteStream;
   Object.assign(stdout, { isTTY: true, columns: 100, rows: 40, write: (text: string) => { chunks.push(text); return true; } });
   const stdin = new EventEmitter() as NodeJS.ReadStream;
   Object.assign(stdin, { isTTY: true, setRawMode: () => stdin, resume: () => stdin, pause: () => stdin, read: () => null });
-  const instance = render(h(App, { config, keybindings }), { stdout, stdin, patchConsole: false, exitOnCtrlC: false });
+  const instance = render(h(App, { config, keybindings: { ...keybindings, ...keybindingOverrides } }), { stdout, stdin, patchConsole: false, exitOnCtrlC: false });
   const settle = async () => {
     await new Promise(resolve => setTimeout(resolve, 100));
     await instance.waitUntilRenderFlush();
@@ -125,9 +125,15 @@ async function mount(messages: DisplayMessage[] = transcript()) {
   /** The single row containing `text`, escape sequences included. */
   const rowWith = (text: string) => raw().split("\n").find(line => line.includes(text)) ?? "";
   const key = async (text: string) => { stdin.emit("data", Buffer.from(text)); await settle(); };
+  const click = async (column: number, row: number) => {
+    for (const packet of [`\x1b[<0;${column};${row}M`, `\x1b[<0;${column};${row}m`]) {
+      stdin.emit("data", Buffer.from(packet));
+    }
+    await settle();
+  };
   const count = () => frame().match(/\b(\d+) of (\d+)\b/)?.[0];
   await settle();
-  return { instance, frame, rowWith, key, count };
+  return { instance, frame, rowWith, key, click, count };
 }
 
 describe("findInTranscript keybinding", () => {
@@ -141,7 +147,48 @@ describe("findInTranscript keybinding", () => {
     expect(resolver.feed("f", { ...NO_KEY, ctrl: true })).toMatchObject({ action, pending: false });
 
     const overview = formatKeybindings(DEFAULT_KEYBINDINGS).split("\n");
-    expect(overview).toContain("findInTranscript: Ctrl+F");
+    expect(overview.find((line) => /^\s+findInTranscript\s/.test(line))).toContain("Ctrl+F");
+  });
+});
+
+describe("jump to bottom control", () => {
+  it("shows the configured shortcut when scrolled up and clears on click or scrollBottom", async () => {
+    const ui = await mount();
+    try {
+      expect(ui.frame()).not.toContain("Jump to bottom");
+
+      await ui.key("\x14"); // scrollTop (test binding)
+      const scrolledUp = ui.frame();
+      expect(scrolledUp).toContain("HEAD-MARKER");
+      expect(scrolledUp).toContain("↓ Jump to bottom · Ctrl+N");
+      const markerRow = scrolledUp.split("\n").findIndex(line => line.includes("↓ Jump to bottom"));
+      expect(markerRow).toBeGreaterThanOrEqual(0);
+
+      await ui.click(10, markerRow + 1);
+      expect(ui.frame()).not.toContain("Jump to bottom");
+      expect(ui.frame()).toContain("TAIL-MARKER");
+
+      await ui.key("\x14"); // scrollTop again
+      expect(ui.frame()).toContain("↓ Jump to bottom · Ctrl+N");
+      await ui.key("\x0e"); // scrollBottom (test binding)
+      expect(ui.frame()).not.toContain("Jump to bottom");
+      expect(ui.frame()).toContain("TAIL-MARKER");
+    } finally {
+      ui.instance.unmount();
+    }
+  });
+
+  it("omits the shortcut when scrollBottom is unbound", async () => {
+    const ui = await mount(transcript(), { scrollBottom: [] });
+    try {
+      await ui.key("\x14"); // scrollTop still bound in the test config
+      const frame = ui.frame();
+      expect(frame).toContain("↓ Jump to bottom");
+      expect(frame).not.toContain("Ctrl+N");
+      expect(frame).not.toMatch(/Jump to bottom ·/);
+    } finally {
+      ui.instance.unmount();
+    }
   });
 });
 

@@ -93,15 +93,15 @@ describe("grep_search native output", () => {
     mockSpawnComplete("", "", 1);
     await grepSearchTool.execute({ pattern: "--help", path: searchPath, include: "*.ts" });
     expect(spawn).toHaveBeenCalledWith("grep", [
-      "-rn", "-H", "--color=never", "-E", "--include", "*.ts",
+      "--line-buffered", "-rn", "-H", "--color=never", "-E", "--include", "*.ts",
       ...excludedDirectories.map((dir) => `--exclude-dir=${dir}`),
       "-e", "--help", "--", kind === "excluded root" ? "." : searchPath,
     ], { cwd: kind === "excluded root" ? searchPath : undefined, stdio: ["ignore", "pipe", "pipe"] });
   });
 
   it.each([
-    ["line", ["-rn", "-H", "--color=never", "-E", "-i"]],
-    ["files-only", ["-rl", "-I", "--color=never", "-E", "-i"]],
+    ["line", ["--line-buffered", "-rn", "-H", "--color=never", "-E", "-i"]],
+    ["files-only", ["--line-buffered", "-rl", "-I", "--color=never", "-E", "-i"]],
   ])("passes grep -i in %s mode when ignore_case is true", async (mode, flags) => {
     const target = await file("src/visible.ts", "Needle\n");
     mockSpawnComplete("", "", 1);
@@ -269,7 +269,7 @@ describe("grep_search native output", () => {
         ? vi.mocked(spawn).mock.calls.at(-1)![1]
         : vi.mocked(execFile).mock.calls.at(-1)![1];
       expect(actualArgs).toEqual([
-        "-rn", "-H", "--color=never", "-E", ...flags,
+        ...(flags.length === 0 ? ["--line-buffered"] : []), "-rn", "-H", "--color=never", "-E", ...flags,
         ...excludedDirectories.map((dir) => `--exclude-dir=${dir}`),
         "-e", "needle", "--", target,
       ]);

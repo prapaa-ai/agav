@@ -184,6 +184,7 @@ export async function persistSession(session: EnrollmentSession): Promise<void> 
   await saveEnrolledPolicy({
     policy: session.policy,
     gatewayToken: session.gatewayToken,
+    idToken: session.idToken,
     controlPlane: session.controlPlane,
     subject: session.subject,
     expiresAt: session.expiresAt,

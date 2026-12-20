@@ -1,10 +1,10 @@
 import React from "react";
 import { Text } from "../ink/index.js";
-import { Marked, type Token } from "marked";
+import { Marked, type Token, type Tokens } from "marked";
 import { markedTerminal } from "marked-terminal";
 import chalk from "chalk";
 import stringWidth from "string-width";
-import { renderMathInMarkdown } from "./markdown-math.js";
+import { endsInsideCodeFence, hasUnprotectedDisplayMathDelimiter, renderMathInMarkdown } from "./markdown-math.js";
 
 /** Usable width for rendered markdown, read fresh so terminal resizes are honoured. */
 function currentWidth(): number {
@@ -510,6 +510,18 @@ function getMarked(): Marked {
       },
     },
   });
+  // marked-terminal numbers an ordered list itself: always from 1, and counting
+  // every item line in its body, nested lists included. So `3. a` showed as
+  // `1. a`, and the item after a nested list was off by that list's length.
+  // Render the list as bullets and number only its own items, from `start`.
+  // Bulleted lists take the same path, unnumbered, so the lines of their nested
+  // lists are aligned the same way.
+  // This assumes marked-terminal's list output shape: one line per item that
+  // starts with the list's indent followed by "* ", with continuation lines and
+  // nested lists indented further. If an upgrade changes that shape, no line
+  // matches and ordered lists fall back to plain bullets (the tests catch it).
+  const terminalList = (instance.defaults.renderer as any).list as (token: Tokens.List) => string;
+  const terminalBlockquote = (instance.defaults.renderer as any).blockquote as (quote: string) => string;
   // marked emits a `checkbox` token at the start of every task item, and
   // marked-terminal's `listitem` prepends a checkbox of its own for items
   // flagged `task`, so each item showed its marker twice. Clear the flag so
@@ -520,7 +532,60 @@ function getMarked(): Marked {
       // never runs; clear the flag here, then fall through to marked-terminal.
       list(token) {
         for (const item of token.items) item.task = false;
-        return false;
+        const body = terminalList.call(this, { ...token, ordered: false });
+        // The first line is this list's first item, so its indent is the list's.
+        const tab = /^( *)\* /.exec(body)?.[1] ?? "";
+        let n = typeof token.start === "number" ? token.start - 1 : 0;
+        let pad = "";
+        // Text column of the nested list item being passed through, or undefined
+        // outside a nested list. A nested list already sits at marked-terminal's
+        // own indent for its level; shifting it by this level's marker width as
+        // well made deep lists drift right, so only this list's own text gets the
+        // shift.
+        let nestedText: number | undefined;
+        let nestedIndent = 0;
+        return body
+          .split("\n")
+          .map((line) => {
+            if (line.startsWith(tab + "* ")) {
+              nestedText = undefined;
+              if (!token.ordered) return line;
+              const marker = `${++n}. `;
+              pad = " ".repeat(marker.length - 2);
+              return tab + marker + line.slice(tab.length + 2);
+            }
+            const rest = line.slice(tab.length);
+            const nestedItem = NESTED_LIST_ITEM_RE.exec(rest);
+            if (nestedItem) {
+              const indent = nestedItem[1]!.length;
+              // Items of deeper lists inside the nested one keep the outer column.
+              if (nestedText === undefined || indent <= nestedIndent) {
+                nestedIndent = indent;
+                nestedText = indent + nestedItem[2]!.length;
+              }
+              return line;
+            }
+            if (nestedText !== undefined && line.trim() && line.startsWith(tab)) {
+              // marked-terminal indents every unmarked line of an item by two
+              // spaces to sit under the item's text, including the lines of a
+              // nested list that already sit under their own item's text. Undo
+              // that for lines inside the nested list; a shallower line is the
+              // parent item's own text again.
+              const depth = rest.length - rest.trimStart().length;
+              if (depth >= nestedText + 2) return tab + rest.slice(2);
+              nestedText = undefined;
+            }
+            if (nestedText !== undefined) return line;
+            // Keep an item's continuation lines under its text.
+            return pad && line.startsWith(tab) ? tab + pad + rest : line;
+          })
+          .join("\n");
+      },
+      blockquote(token) {
+        // marked-terminal trims the quote's body before indenting every line,
+        // which removes only the first line's indent, so a list or code block in
+        // a quote stair-stepped. Remove the indent all lines share instead.
+        return terminalBlockquote.call(this, dedent(this.parser.parse(token.tokens)));
       },
       checkbox({ checked }: { checked: boolean }) {
         return checked ? "[✓] " : "[ ] ";
@@ -532,12 +597,21 @@ function getMarked(): Marked {
   return instance;
 }
 
+// A line that opens a nested list item (bulleted or already numbered), after
+// the parent list's own indent has been removed: its indent, then its marker.
+const NESTED_LIST_ITEM_RE = /^( +)(\* |• |\d+\. )/;
+
+/** Remove the leading spaces that every non-blank line of `text` shares. */
+function dedent(text: string): string {
+  const lines = text.split("\n");
+  const depths = lines.filter((line) => line.trim()).map((line) => /^ */.exec(line)![0].length);
+  const common = depths.length > 0 ? Math.min(...depths) : 0;
+  return common > 0 ? lines.map((line) => line.slice(Math.min(common, /^ */.exec(line)![0].length))).join("\n") : text;
+}
+
 // marked keeps character references as written and marked-terminal decodes only
-// numeric ones and &amp; &lt; &gt; &quot; &#39;, so a named reference such as
-// &copy; or &mdash; reached the terminal verbatim. Decode the common named ones
-// in prose; anything not listed (including the five above) is left as is.
-// Invisible references such as &zwj;, &zwnj; and &shy; are left literal on
-// purpose, since terminals render them inconsistently.
+// numeric ones and &amp; &lt; &gt; &quot; &#39;, so decode common named references
+// in prose while keeping code, unknown names and invisible references literal.
 const NAMED_ENTITIES: Record<string, string> = {
   nbsp: "\u00a0", copy: "©", reg: "®", trade: "™", deg: "°", plusmn: "±", times: "×", divide: "÷",
   micro: "µ", para: "¶", sect: "§", middot: "·", bull: "•", hellip: "…", prime: "′", Prime: "″",
@@ -563,6 +637,117 @@ const BOX_DRAWING_RE = /[┌┐└┘├┤┬┴┼─│╔╗╚╝╠╣╦�
 
 const _markdownCache = new Map<string, string>();
 const MARKDOWN_CACHE_MAX = 300;
+// Longer text is not cached: streaming text changes every token, so caching
+// long strings wastes memory on entries that will never be re-read.
+const MARKDOWN_CACHE_TEXT_MAX = 2000;
+
+// Math delimiters pair up across blocks, and placeholders must avoid every
+// private-use character of the whole text, so neither can be rendered in parts.
+const PRIVATE_USE_RE = /[\uE000-\uF8FF]/;
+
+/**
+ * Start of the last top-level block that follows a blank line and has a complete
+ * first line: later text can no longer change what precedes it. 0 when none.
+ */
+function settledLength(text: string, lexed: string, tokens: Token[]): number {
+  let offset = 0;
+  let line = 0;
+  let settledLine = 0;
+  let afterBlank = false;
+  for (const token of tokens) {
+    if (!lexed.startsWith(token.raw, offset)) return 0;
+    if (token.type !== "space" && afterBlank && lexed.includes("\n", offset)) settledLine = line;
+    offset += token.raw.length;
+    line += token.raw.split("\n").length - 1;
+    afterBlank = token.type === "space" || /\n[ \t]*\n$/.test(token.raw);
+  }
+  // Only fence info strings differ between `lexed` and `text`, so lines match.
+  let settled = 0;
+  for (; settledLine > 0; settledLine--) settled = text.indexOf("\n", settled) + 1;
+  return settled;
+}
+
+interface RenderedPart {
+  output: string;
+  /** How much of the text is settled, when it was rendered as a part. */
+  settled: number;
+}
+
+/** As a `part` the output keeps its trailing newlines; `null` when the text must be rendered whole. */
+function renderText(text: string, part: boolean): RenderedPart | null {
+  if (part && (PRIVATE_USE_RE.test(text) || hasUnprotectedDisplayMathDelimiter(text))) return null;
+  // Hide ASCII punctuation in converted math and inline code until *all* Markdown passes
+  // finish, including the legacy emphasis cleanup below. Each placeholder
+  // has the same terminal width as its character, so table sizing stays exact.
+  // Choose characters absent from the input to avoid corrupting literal PUA.
+  const literalCharacters = new Map<string, string>();
+  const placeholders = new Map<string, string>();
+  let nextPlaceholder = 0xe000;
+  const protectLiteral = (rendered: string) => rendered.replace(/[!-/:-@\[-`{-~]/g, (character) => {
+    let placeholder = placeholders.get(character);
+    if (placeholder === undefined) {
+      while (text.includes(String.fromCodePoint(nextPlaceholder))) nextPlaceholder++;
+      // The private-use area is finite; fall back to the original Markdown
+      // through renderMarkdown's catch rather than choose an unsafe marker.
+      if (nextPlaceholder > 0xf8ff) throw new Error("Literal placeholder space exhausted");
+      placeholder = String.fromCodePoint(nextPlaceholder++);
+      placeholders.set(character, placeholder);
+      literalCharacters.set(placeholder, character);
+    }
+    return placeholder;
+  });
+  const marked = getMarked();
+  const lexed = renderMathInMarkdown(stripUnsupportedFenceLanguages(text), protectLiteral);
+  const tokens = marked.lexer(lexed);
+  // A link reference definition changes links in every other block.
+  if (part && Object.keys(tokens.links).length > 0) return null;
+  const settled = part ? settledLength(text, lexed, tokens) : 0;
+  marked.walkTokens(tokens, (token) => {
+    if (token.type === "codespan") token.text = protectLiteral(token.text);
+    if (token.type === "text" && !("tokens" in token && token.tokens)) token.text = decodeNamedEntities(token.text);
+    // A backslash escape (`\*`, `\_`, `` \` ``) is literal text: keep the
+    // emphasis cleanup below from reading it as a marker.
+    if (token.type === "escape") token.text = protectLiteral(token.text);
+    if (token.type === "code") {
+      // Render first so highlighting sees the real source, then hide the
+      // punctuation outside the SGR escapes from the prose cleanup below.
+      const rendered = marked.parser([token as Token]);
+      if (typeof rendered === "string") {
+        (token as { protectedOutput?: string }).protectedOutput = rendered
+          .split(new RegExp(`(${SGR_PATTERN})`))
+          .map((part, i) => (i % 2 === 1 ? part : protectLiteral(part)))
+          .join("");
+      }
+    }
+  });
+  const result = marked.parser(tokens);
+  if (typeof result !== "string") throw new Error("Markdown parser returned no text");
+  let cleaned = part ? result : result.replace(/\n+$/, "");
+  cleaned = cleaned.replace(/^(\s*)\* /gm, "$1• ");
+  const lines = cleaned.split("\n").map((line) => {
+    // Skip lines containing box-drawing characters (table borders/rows) —
+    // the bold/italic/code regexes would corrupt column alignment.
+    const stripped = stripAnsi(line);
+    // A rule nested in a blockquote or list item is indented by marked-terminal;
+    // shorten it so indent plus rule still fits the usable width and never wraps.
+    const rule = /^(\s*)(─+)$/.exec(stripped);
+    if (rule && rule[1]!.length + rule[2]!.length > currentWidth()) {
+      return rule[1] + chalk.dim("─".repeat(Math.max(1, currentWidth() - rule[1]!.length)));
+    }
+    if (BOX_DRAWING_RE.test(stripped)) return line;
+
+    const headingMatch = stripped.match(/^(#{1,3})\s+(.+)$/);
+    if (headingMatch) {
+      return "\n" + chalk.bold.cyan(headingMatch[2]!);
+    }
+    return line
+      .replace(/\*\*([^*]+)\*\*/g, (_match, bold) => chalk.bold(bold))
+      .replace(/\*([^*]+)\*/g, (_match, em) => chalk.italic(em))
+      .replace(/`([^`]+)`/g, (_match, code) => chalk.bold.yellow(code));
+  });
+  const output = lines.join("\n").replace(/[\uE000-\uF8FF]/g, (character) => literalCharacters.get(character) ?? character);
+  return { output, settled };
+}
 
 /** Renders markdown into terminal-friendly styled text. */
 export function renderMarkdown(text: string): string {
@@ -572,76 +757,8 @@ export function renderMarkdown(text: string): string {
   if (cached !== undefined) return cached;
 
   try {
-    // Hide ASCII punctuation in converted math and inline code until *all* Markdown passes
-    // finish, including the legacy emphasis cleanup below. Each placeholder
-    // has the same terminal width as its character, so table sizing stays exact.
-    // Choose characters absent from the input to avoid corrupting literal PUA.
-    const literalCharacters = new Map<string, string>();
-    const placeholders = new Map<string, string>();
-    let nextPlaceholder = 0xe000;
-    const protectLiteral = (rendered: string) => rendered.replace(/[!-/:-@\[-`{-~]/g, (character) => {
-      let placeholder = placeholders.get(character);
-      if (placeholder === undefined) {
-        while (text.includes(String.fromCodePoint(nextPlaceholder))) nextPlaceholder++;
-        // The private-use area is finite; fall back to the original Markdown
-        // through renderMarkdown's catch rather than choose an unsafe marker.
-        if (nextPlaceholder > 0xf8ff) throw new Error("Literal placeholder space exhausted");
-        placeholder = String.fromCodePoint(nextPlaceholder++);
-        placeholders.set(character, placeholder);
-        literalCharacters.set(placeholder, character);
-      }
-      return placeholder;
-    });
-    const marked = getMarked();
-    const tokens = marked.lexer(renderMathInMarkdown(stripUnsupportedFenceLanguages(text), protectLiteral));
-    marked.walkTokens(tokens, (token) => {
-      if (token.type === "codespan") token.text = protectLiteral(token.text);
-      if (token.type === "text" && !("tokens" in token && token.tokens)) token.text = decodeNamedEntities(token.text);
-      // A backslash escape (`\*`, `\_`, `` \` ``) is literal text: keep the
-      // emphasis cleanup below from reading it as a marker.
-      if (token.type === "escape") token.text = protectLiteral(token.text);
-      if (token.type === "code") {
-        // Render first so highlighting sees the real source, then hide the
-        // punctuation outside the SGR escapes from the prose cleanup below.
-        const rendered = marked.parser([token as Token]);
-        if (typeof rendered === "string") {
-          (token as { protectedOutput?: string }).protectedOutput = rendered
-            .split(new RegExp(`(${SGR_PATTERN})`))
-            .map((part, i) => (i % 2 === 1 ? part : protectLiteral(part)))
-            .join("");
-        }
-      }
-    });
-    const result = marked.parser(tokens);
-    if (typeof result !== "string") return text;
-    let cleaned = result.replace(/\n+$/, "");
-    cleaned = cleaned.replace(/^(\s*)\* /gm, "$1• ");
-    const lines = cleaned.split("\n").map((line) => {
-      // Skip lines containing box-drawing characters (table borders/rows) —
-      // the bold/italic/code regexes would corrupt column alignment.
-      const stripped = stripAnsi(line);
-      // A rule nested in a blockquote or list item is indented by marked-terminal;
-      // shorten it so indent plus rule still fits the usable width and never wraps.
-      const rule = /^(\s*)(─+)$/.exec(stripped);
-      if (rule && rule[1]!.length + rule[2]!.length > currentWidth()) {
-        return rule[1] + chalk.dim("─".repeat(Math.max(1, currentWidth() - rule[1]!.length)));
-      }
-      if (BOX_DRAWING_RE.test(stripped)) return line;
-
-      const headingMatch = stripped.match(/^(#{1,3})\s+(.+)$/);
-      if (headingMatch) {
-        return "\n" + chalk.bold.cyan(headingMatch[2]!);
-      }
-      return line
-        .replace(/\*\*([^*]+)\*\*/g, (_match, bold) => chalk.bold(bold))
-        .replace(/\*([^*]+)\*/g, (_match, em) => chalk.italic(em))
-        .replace(/`([^`]+)`/g, (_match, code) => chalk.bold.yellow(code));
-    });
-    const output = lines.join("\n").replace(/[\uE000-\uF8FF]/g, (character) => literalCharacters.get(character) ?? character);
-    // Only cache if the text is short enough to benefit from caching.
-    // Streaming text changes every token, so caching long strings wastes
-    // memory on entries that will never be re-read.
-    if (text.length <= 2000) {
+    const { output } = renderText(text, false)!;
+    if (text.length <= MARKDOWN_CACHE_TEXT_MAX) {
       if (_markdownCache.size >= MARKDOWN_CACHE_MAX) {
         // Evict oldest entry
         const firstKey = _markdownCache.keys().next().value;
@@ -653,6 +770,56 @@ export function renderMarkdown(text: string): string {
   } catch {
     return text;
   }
+}
+
+/**
+ * Renders a reply that grows by appended text. The returned function gives the
+ * same string as `renderMarkdown` for every text, but renders each settled
+ * block once and only re-renders the text after the last settled boundary.
+ */
+export function createStreamingMarkdown(): (text: string) => string {
+  let width = 0;
+  let seen = "";
+  let settled = 0;
+  let settledOutput = "";
+  let rejected = 0;
+  let whole = false;
+  return (text) => {
+    const columns = process.stdout.columns || 80;
+    if (columns !== width || !text.startsWith(seen)) {
+      settled = 0;
+      settledOutput = "";
+      rejected = 0;
+      whole = false;
+    }
+    width = columns;
+    seen = text;
+    if (whole || text.length <= MARKDOWN_CACHE_TEXT_MAX) return renderMarkdown(text);
+    try {
+      const tail = text.slice(settled);
+      let rest = renderText(tail, true);
+      const boundary = settled + (rest?.settled ?? 0);
+      if (rest && boundary > settled && boundary !== rejected) {
+        // Settle the blocks only if rendering them apart changes nothing.
+        const head = renderText(tail.slice(0, rest.settled), true);
+        const next = renderText(tail.slice(rest.settled), true);
+        // A head that leaves a fence open (to the math pre-pass) still protects later text from math.
+        if (head && next && head.output.endsWith("\n") && head.output + next.output === rest.output
+          && !endsInsideCodeFence(tail.slice(0, rest.settled))) {
+          settled = boundary;
+          settledOutput += head.output;
+          rest = next;
+        } else {
+          rejected = boundary;
+        }
+      }
+      if (rest) return (settledOutput + rest.output).replace(/\n+$/, "");
+    } catch {
+      // Fall through to the whole-text render and its own fallback.
+    }
+    whole = true;
+    return renderMarkdown(text);
+  };
 }
 
 interface Props {

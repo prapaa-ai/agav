@@ -304,7 +304,9 @@ async function nativeGrep(
   }
 
   return new Promise((resolve, reject) => {
-    const child = spawn("grep", args, {
+    // --line-buffered: when writing to a pipe, grep otherwise holds its output until
+    // its buffer fills or the search ends, so the early stop below would come too late.
+    const child = spawn("grep", ["--line-buffered", ...args], {
       cwd: searchFromRoot ? searchPath : undefined,
       stdio: ["ignore", "pipe", "pipe"],
     });
