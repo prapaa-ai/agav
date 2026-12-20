@@ -130,6 +130,13 @@ let sysMessageId = 0;
 /** How long the "Press Ctrl+C again to exit" notice waits for the second press. */
 const EXIT_CONFIRM_MS = 3000;
 const AUTO_ACCEPT_NOTICE = "Auto-accept is on for this session. Turn it off with /permission ask.";
+/** Start of the warning shown when a /customize layout could not be saved. */
+const STATUS_BAR_SAVE_FAILED = "Could not save the status bar layout";
+
+/** Drop earlier status bar save warnings: a later save either fixed the problem or reports it again. */
+function withoutStatusBarSaveWarning(notices: SessionNotice[]): SessionNotice[] {
+  return notices.filter((notice) => !notice.text.startsWith(STATUS_BAR_SAVE_FAILED));
+}
 
 // One ToolConfirm per confirmation request, so no editor or selection state carries over to the next
 // prompt. Keyed on the request object: two queued requests can carry the same tool and input.
@@ -2683,8 +2690,12 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
                 try {
                   const { saveStatusBarLayout } = await import("./config/config.js");
                   await saveStatusBarLayout(toStore);
-                } catch {
-                  reportNotice("Could not save the status bar layout. It applies to this session only.", "warning");
+                  setFeedback(withoutStatusBarSaveWarning);
+                } catch (error) {
+                  // ConfigLockTimeoutError has no `code`, so name the reason only when there is one.
+                  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+                  setFeedback(withoutStatusBarSaveWarning);
+                  reportNotice(`${STATUS_BAR_SAVE_FAILED}${typeof code === "string" ? ` (${code})` : ""}. It applies to this session only.`, "warning");
                 }
               })();
               const resolve = customizeTUIResolveRef.current;
