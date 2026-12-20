@@ -96,7 +96,7 @@ export const historyCommand: SlashCommand = {
 };
 
 /** Load a session into the active conversation and restore its model/provider. */
-function applySession(loaded: SessionRecord, context: CommandContext): CommandResult {
+export function applySession(loaded: SessionRecord, context: CommandContext): CommandResult {
   context.loadSession(loaded);
   context.setModel(loaded.model || context.config.model);
   if (isProviderName(loaded.provider)) {
