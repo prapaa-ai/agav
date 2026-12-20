@@ -2,6 +2,7 @@ import { open, readdir, stat } from "node:fs/promises";
 import { join, relative, extname, resolve, sep } from "node:path";
 import { FILE_SCAN_SKIP_DIRS } from "../utils/file-scan-directories.js";
 import type { ToolDefinition, ToolResult } from "./types.js";
+import { mapWithConcurrency } from "../utils/concurrency.js";
 
 const SKIP_DIRS = new Set([
   ...FILE_SCAN_SKIP_DIRS,
@@ -144,26 +145,6 @@ async function extractFileSymbols(
   } catch {
     return { symbols: [] };
   }
-}
-
-async function mapWithConcurrency<T, R>(
-  items: readonly T[],
-  concurrency: number,
-  fn: (item: T) => Promise<R>,
-): Promise<R[]> {
-  const results = new Array<R>(items.length);
-  let nextIndex = 0;
-
-  async function worker(): Promise<void> {
-    while (nextIndex < items.length) {
-      const current = nextIndex++;
-      results[current] = await fn(items[current]!);
-    }
-  }
-
-  const workerCount = Math.min(concurrency, items.length);
-  await Promise.all(Array.from({ length: workerCount }, () => worker()));
-  return results;
 }
 
 async function walkDir(
