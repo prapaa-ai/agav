@@ -174,6 +174,43 @@ describe("worker usage handoff from the UI", () => {
     expect(resumed?.usageAttribution?.components.conversation).toBe(5 * 20 + 900);
     expect(resumed?.tokenUsage).toMatchObject({ inputTokens: 2_300 + 950, outputTokens: 220 });
   });
+
+  it("finalizes the turn timer when the worker finishes the turn", async () => {
+    const ui = await mount();
+    await resumeHistoryOnlySession(ui);
+    expect(await ui.agent().submit("next")).toBe(true);
+    await ui.until(() => created !== undefined && ui.agent().canDetach);
+    expect(ui.agent().lastTurnOutcome).toBeNull();
+    expect(ui.agent().turnStartTime).not.toBeNull();
+
+    await finishWorker(created!);
+    await ui.until(() => ui.agent().lastTurnOutcome != null);
+    expect(ui.agent().lastTurnOutcome).toMatchObject({ cancelled: false });
+    expect(ui.agent().turnStartTime).toBeNull();
+  });
+
+  it("records a worker turn that was cancelled as cancelled", async () => {
+    const ui = await mount();
+    await resumeHistoryOnlySession(ui);
+    expect(await ui.agent().submit("next")).toBe(true);
+    await ui.until(() => created !== undefined && ui.agent().canDetach);
+
+    await store.update(created!.id, created!.generation, current => { current.status = "cancelled"; });
+    await ui.until(() => ui.agent().lastTurnOutcome != null);
+    expect(ui.agent().lastTurnOutcome).toMatchObject({ cancelled: true });
+  });
+
+  it("does not treat switching away from a running worker as the end of its turn", async () => {
+    const ui = await mount();
+    await resumeHistoryOnlySession(ui);
+    expect(await ui.agent().submit("next")).toBe(true);
+    await ui.until(() => created !== undefined && ui.agent().canDetach);
+
+    ui.agent().clearMessages(); // drops the attachment; the worker keeps running
+    await finishWorker(created!);
+    await sleep(200);
+    expect(ui.agent().lastTurnOutcome).toBeNull();
+  });
 });
 
 // Exercise the worker loop, serialization, history mirror, attachment poll and

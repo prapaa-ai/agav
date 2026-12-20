@@ -1,12 +1,13 @@
 import { useState, useCallback, useRef, useEffect } from "react";
-import { useApp } from "../ink/index.js";
+import { useApp, subscribeToAnimationClock } from "../ink/index.js";
 import type { DisplayMessage } from "../components/message-list.js";
 import { formatKeyStroke } from "../config/keybindings.js";
 import { ELAPSED_SHOW_AFTER_MS, type ToolCallInfo } from "../components/tool-call-display.js";
+import type { RetryStatus } from "../components/streaming-response.js";
 import type { LLMProvider, ContentBlock, InvocationReason, Message, ToolSchema } from "../providers/types.js";
 import type { AgavConfig } from "../config/config.js";
 import { ConversationState, type SessionExportContext } from "../agent/conversation.js";
-import { runAgentLoop } from "../agent/loop.js";
+import { runAgentLoop, type AgentEvent } from "../agent/loop.js";
 import { clampPermissionMode } from "../config/org-config.js";
 import { isAuthFailure, rejectedKeyHint } from "../config/startup.js";
 import { isInternalUserMessage } from "../agent/internal-prompts.js";
@@ -52,6 +53,37 @@ import { drainSteers, queueSteer, queueSubagentSteer } from "../commands/steer.j
 import { computeContextOccupancy, contextFillPercent } from "../commands/context-usage.js";
 import { useSessionAttachment } from "./use-session-attachment.js";
 import type { PendingSessionApproval } from "../sessions/approvals.js";
+
+/**
+ * Whether an event is output from the request being retried, which ends the retry line.
+ * A failed attempt can report usage or an empty text delta before its retry event, so those
+ * don't count. The switch is exhaustive: a new event type must be classified here.
+ */
+function endsRetry(event: AgentEvent): boolean {
+  switch (event.type) {
+    case "streaming_text":
+    case "thinking":
+      return event.text.length > 0;
+    case "retry":
+    case "usage":
+    case "error":
+      return false;
+    case "planning":
+    case "compacted":
+    case "tool_call_start":
+    case "tool_call_input_delta":
+    case "tool_confirmation_request":
+    case "tool_result":
+    case "assistant_message_complete":
+    case "turn_complete":
+    case "steer_applied":
+      return true;
+    default: {
+      const unhandled: never = event;
+      return unhandled;
+    }
+  }
+}
 
 function stepLimitNotice(limit: number): string {
   return `Stopped at the ${limit}-step limit. Reply "continue" to keep going, or raise maxIterations.`;
@@ -151,6 +183,41 @@ export function messagesToDisplay(msgs: Message[]): DisplayMessage[] {
     }
   }
   return displayMsgs;
+}
+
+/** A transcript entry with no conversation message behind it, such as `/watch` or `!cmd` output. */
+export interface DisplayOnlyEntry {
+  message: DisplayMessage;
+  /** The conversation's messages when the entry was added. */
+  after: Message[];
+}
+
+/**
+ * Rebuild the transcript from `messages` with each display-only entry back in place: after
+ * the latest message that preceded it and is still in the conversation, either the same
+ * object or a copy that compaction kept, matched by what the transcript shows for it. So
+ * entries stay put when nothing changed, follow the turns that compaction kept, and stay
+ * at the end when later turns were removed. An entry whose earlier messages were all
+ * compacted away goes first.
+ */
+export function messagesWithDisplayOnly(messages: Message[], entries: DisplayOnlyEntry[]): DisplayMessage[] {
+  const shown = messages.map((message) => messagesToDisplay([message]));
+  const signature = (display: DisplayMessage[]) => display.map((entry) => `${entry.role}\n${entry.content}`).join("\n\n");
+  const indexOf = new Map(messages.map((message, index) => [message, index]));
+  // Later duplicates overwrite earlier ones, so a repeated text matches its latest copy.
+  const indexOfShown = new Map<string, number>();
+  shown.forEach((display, index) => { if (display.length > 0) indexOfShown.set(signature(display), index); });
+  const placed = new Map<number, DisplayMessage[]>();
+  for (const entry of entries) {
+    let at = -1;
+    for (let i = entry.after.length - 1; i >= 0 && at < 0; i--) {
+      const earlier = entry.after[i]!;
+      const display = indexOf.has(earlier) ? undefined : messagesToDisplay([earlier]);
+      at = indexOf.get(earlier) ?? (display && display.length > 0 ? indexOfShown.get(signature(display)) ?? -1 : -1);
+    }
+    placed.set(at, [...(placed.get(at) ?? []), entry.message]);
+  }
+  return [...(placed.get(-1) ?? []), ...shown.flatMap((display, index) => [...display, ...(placed.get(index) ?? [])])];
 }
 
 /**
@@ -268,10 +335,36 @@ interface UseAgentReturn {
   transcriptRevision: number;
   turnStartTime: number | null;
   lastTurnDurationMs: number | null;
+  lastTurnOutcome?: { id: number; durationMs: number; cancelled: boolean } | null;
   outputTokensPerSecond: number | null;
+  /** The provider retry being waited on, shown as one live line instead of a transcript entry per attempt. */
+  retryStatus: RetryStatus | null;
   /** Context window fill as a whole percentage; undefined when the window or the usage is unknown. */
   contextPercent: number | undefined;
   iterationsBudget?: { remaining: number; total: number };
+}
+
+/**
+ * Wrap a setter so `queue` delivers only the latest value, once per shared
+ * animation-clock tick. Calling the setter itself applies at once and drops a queued value.
+ */
+function clockPaced<T>(apply: (value: T) => void) {
+  let queued: { value: T } | undefined;
+  let unsubscribe: (() => void) | undefined;
+  const cancel = () => {
+    unsubscribe?.();
+    unsubscribe = undefined;
+    queued = undefined;
+  };
+  const set = (value: T) => {
+    cancel();
+    apply(value);
+  };
+  const queue = (value: T) => {
+    queued = { value };
+    unsubscribe ??= subscribeToAnimationClock(() => set(queued!.value));
+  };
+  return Object.assign(set, { queue, cancel });
 }
 
 /** Own the agent lifecycle, conversation state, tool events, persistence, and confirmations. */
@@ -290,24 +383,31 @@ export function useAgent(
 ): UseAgentReturn {
   const { resetDisplay } = useApp();
   const [messages, setMessages] = useState<DisplayMessage[]>([]);
-  const [streamingText, setStreamingText] = useState("");
+  const [streamingText, applyStreamingText] = useState("");
+  const [setStreamingText] = useState(() => clockPaced(applyStreamingText));
+  useEffect(() => setStreamingText.cancel, [setStreamingText]);
   const [thinkingText, setThinkingText] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [turnStartTime, setTurnStartTime] = useState<number | null>(null);
   const turnStartTimeRef = useRef<number | null>(null);
   const [lastTurnDurationMs, setLastTurnDurationMs] = useState<number | null>(null);
+  const turnOutcomeSeqRef = useRef(0);
+  const [lastTurnOutcome, setLastTurnOutcome] = useState<{ id: number; durationMs: number; cancelled: boolean } | null>(null);
   const [outputSpeed, setOutputSpeed] = useState<number | null>(null);
+  const [retryStatus, setRetryStatus] = useState<RetryStatus | null>(null);
   /** Set turn start time in both state (for UI) and ref (for synchronous reads). */
   const updateTurnStart = useCallback((ts: number | null) => {
     turnStartTimeRef.current = ts;
     setTurnStartTime(ts);
   }, []);
   /** Finalize the turn timer: compute duration from the ref, then clear both. Returns the duration, if the timer was running. */
-  const finalizeTurnTimer = useCallback((): number | null => {
+  const finalizeTurnTimer = useCallback((cancelled = false): number | null => {
     const start = turnStartTimeRef.current;
     const duration = start === null ? null : Date.now() - start;
     if (duration !== null) {
       setLastTurnDurationMs(duration);
+      turnOutcomeSeqRef.current += 1;
+      setLastTurnOutcome({ id: turnOutcomeSeqRef.current, durationMs: duration, cancelled });
     }
     turnStartTimeRef.current = null;
     setTurnStartTime(null);
@@ -469,6 +569,19 @@ export function useAgent(
     },
     onError: error => setError(error.message),
   });
+  // A worker-owned turn ends when its attachment stops being live with a terminal status
+  // (not when the user detaches). Finalize the turn timer as the local paths do, so the
+  // turn's duration and outcome (and the attention bell) see it.
+  const workerTurnLiveRef = useRef(attachment.live);
+  useEffect(() => {
+    const wasLive = workerTurnLiveRef.current;
+    workerTurnLiveRef.current = attachment.live;
+    const status = attachment.snapshot?.record.status;
+    if (wasLive && !attachment.live && attachment.attached && status
+        && ["completed", "failed", "interrupted", "cancelled"].includes(status) && turnStartTimeRef.current !== null) {
+      finalizeTurnTimer(status === "cancelled");
+    }
+  }, [attachment.live, attachment.attached, attachment.snapshot, finalizeTurnTimer]);
   const attachmentRef = useRef(attachment);
   attachmentRef.current = attachment;
   const attachedConfirmationRef = useRef<PendingConfirmation | null>(null);
@@ -481,6 +594,9 @@ export function useAgent(
   } else attachedConfirmationRef.current = null;
 
 
+  /** Entries added with addDisplayMessage, kept across transcript rebuilds for this conversation. */
+  const displayOnlyMessagesRef = useRef<DisplayOnlyEntry[]>([]);
+
   const refreshDisplay = useCallback(() => {
     // Erase the screen through Ink rather than writing RIS ourselves.
     // A hard reset drops the alternate screen buffer, mouse tracking and
@@ -488,8 +604,7 @@ export function useAgent(
     // to the terminal's native scrollback and lost its own wheel scrolling the
     // first time anything called refreshDisplay().
     resetDisplay();
-    const displayMsgs = messagesToDisplay(conversationRef.current.getMessages());
-    setMessages(displayMsgs);
+    setMessages(messagesWithDisplayOnly(conversationRef.current.getMessages(), displayOnlyMessagesRef.current));
     setTranscriptRevision((revision) => revision + 1);
   }, [resetDisplay]);
 
@@ -772,6 +887,7 @@ export function useAgent(
     }
     isPausedRef.current = false;
     setIsGenerationPaused(false);
+    setRetryStatus(null);
     syncToolPause();
   }, [invalidateContinuation, syncToolPause]);
 
@@ -809,6 +925,7 @@ export function useAgent(
   }, []);
 
   const addDisplayMessage = useCallback((msg: DisplayMessage) => {
+    displayOnlyMessagesRef.current.push({ message: msg, after: conversationRef.current.getMessages() });
     setMessages((prev) => [...prev, msg]);
   }, []);
 
@@ -818,6 +935,7 @@ export function useAgent(
     attachment.detach();
     invalidateContinuation();
     sessionRevisionRef.current++;
+    displayOnlyMessagesRef.current = [];
     setMessages([]);
     conversationRef.current = new ConversationState(true);
     conversationRef.current.setModel(configRef.current.model);
@@ -1052,6 +1170,7 @@ export function useAgent(
     attachment.detach();
     invalidateContinuation();
     sessionRevisionRef.current++;
+    displayOnlyMessagesRef.current = [];
     conversationRef.current = new ConversationState(true);
     conversationRef.current.setModel(configRef.current.model);
     // Attachment records are process-local. Forget the prior session before
@@ -1235,6 +1354,7 @@ export function useAgent(
       setStreamingText("");
       activeToolCallsRef.current = [];
       setToolCalls([]);
+      setRetryStatus(null);
 
       const confirmToolCallback = (
         toolName: string,
@@ -1264,6 +1384,9 @@ export function useAgent(
           pausedDuringResponseRef.current = false;
         };
         resetSpeedWindow();
+        // The attempt number of the last provider retry, until a later attempt produces output.
+        let lastRetryAttempt = 0;
+        const failedAttemptsSuffix = () => lastRetryAttempt > 0 ? ` (failed after ${lastRetryAttempt + 1} attempts)` : "";
         let workerLaunch = false;
         // What this turn did, for the dim summary line shown below the reply
         // when it finishes. Display only: never sent to the model or exported.
@@ -1592,6 +1715,10 @@ export function useAgent(
             if (abortController.signal.aborted && event.type === "tool_result") continue;
             abortController.signal.throwIfAborted();
             if (requestEpoch !== requestEpochRef.current) throw new Error("Stale request");
+            if (lastRetryAttempt > 0 && endsRetry(event)) {
+              lastRetryAttempt = 0;
+              setRetryStatus(null);
+            }
             switch (event.type) {
               case "thinking":
                 responseFirstTokenAt ??= Date.now();
@@ -1602,7 +1729,7 @@ export function useAgent(
               case "streaming_text":
                 responseFirstTokenAt ??= Date.now();
                 currentText += event.text;
-                setStreamingText(currentText);
+                setStreamingText.queue(currentText);
                 break;
 
               case "compacted":
@@ -1772,7 +1899,7 @@ export function useAgent(
                   ]);
                 }
                 setIsLoading(false);
-                showTurnSummary(finalizeTurnTimer(), false);
+                showTurnSummary(finalizeTurnTimer(false), false);
                 setSubagentStates([]);
                 setTokenUsage((currentUsage) => {
                   if (abortController.signal.aborted || requestEpoch !== requestEpochRef.current) return currentUsage;
@@ -1880,12 +2007,19 @@ export function useAgent(
                 break;
               }
 
-              case "retry":
+              case "retry": {
                 resetSpeedWindow();
-                setMessages((prev) => [...prev, {
-                  id: nextId(), role: "system", content: event.message,
-                }]);
+                const { reason, attempt, maxRetries } = event;
+                if (reason === undefined || attempt === undefined || maxRetries === undefined) {
+                  setMessages((prev) => [...prev, {
+                    id: nextId(), role: "system", content: event.message,
+                  }]);
+                  break;
+                }
+                lastRetryAttempt = attempt;
+                setRetryStatus({ reason, attempt: attempt + 1, maxAttempts: maxRetries + 1, retryAt: Date.now() + (event.delayMs ?? 0) });
                 break;
+              }
 
               case "error": {
                 // Cancellation (including retry backoff) is not a hard UI error.
@@ -1893,7 +2027,8 @@ export function useAgent(
                 flushPartialText();
                 const errorMsg = event.error.message || "Unknown error";
                 const authFailure = isAuthFailure(event.error);
-                setError(errorMsg, !skillInvocation && !authFailure && event.reason !== "iterations_exhausted");
+                setError(`${errorMsg}${failedAttemptsSuffix()}`, !skillInvocation && !authFailure && event.reason !== "iterations_exhausted");
+                setRetryStatus(null);
                 // A rejected key: point at the setting to fix, never at the key itself.
                 const authHint = authFailure ? `\n${rejectedKeyHint(configRef.current)}` : "";
                 setMessages((prev) => [
@@ -1901,13 +2036,13 @@ export function useAgent(
                   {
                     id: nextId(),
                     role: "system",
-                    content: `Error: ${errorMsg}${authHint}`
+                    content: `Error: ${errorMsg}${failedAttemptsSuffix()}${authHint}`
                       + (event.reason === "iterations_exhausted" ? `\n${stepLimitNotice(iterationsBudget.total)}` : ""),
                     isError: true,
                   },
                 ]);
                 setIsLoading(false);
-                showTurnSummary(finalizeTurnTimer(), true);
+                showTurnSummary(finalizeTurnTimer(false), true);
                 break;
               }
             }
@@ -1929,24 +2064,25 @@ export function useAgent(
           } else {
             flushPartialText();
             const errMsg = err instanceof Error ? err.message : String(err);
-            setError(errMsg || "Unknown error", !skillInvocation);
+            setError(`${errMsg || "Unknown error"}${failedAttemptsSuffix()}`, !skillInvocation);
             setMessages((prev) => [
               ...prev,
               {
                 id: nextId(),
                 role: "system",
-                content: `Error: ${errMsg || "Unknown error"}`,
+                content: `Error: ${errMsg || "Unknown error"}${failedAttemptsSuffix()}`,
                 isError: true,
               },
             ]);
           }
           setIsLoading(false);
-          showTurnSummary(finalizeTurnTimer(), true);
+          showTurnSummary(finalizeTurnTimer(abortController.signal.aborted), true);
         }
 
         // A cancelled explicit skill still spent tokens and produced a tool result.
         if (skillInvocation && abortController.signal.aborted && sessionRevision === sessionRevisionRef.current) saveNow();
         setStreamingText("");
+        setRetryStatus(null);
         activeToolCallsRef.current = [];
         setToolCalls([]);
         updatePendingConfirmation(null);
@@ -2098,7 +2234,7 @@ export function useAgent(
           }
         } finally {
           setIsLoading(false);
-          finalizeTurnTimer();
+          finalizeTurnTimer(abortController.signal.aborted);
           setSubagentStates([]);
           setStreamingText("");
           activeToolCallsRef.current = [];
@@ -2315,7 +2451,9 @@ export function useAgent(
     transcriptRevision,
     turnStartTime,
     lastTurnDurationMs,
+    lastTurnOutcome,
     outputTokensPerSecond: outputSpeed,
+    retryStatus,
     contextPercent: contextFillPercent(reportedContextTokens ?? estimatedContextTokens, config.model, conversation),
     iterationsBudget: currentIterationsBudgetRef.current ?? undefined,
   };

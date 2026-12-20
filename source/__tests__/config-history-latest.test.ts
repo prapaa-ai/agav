@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as config from "../config/config.js";
-import { deleteSession, findLatestSession, getSessionCacheBytes, listSessions, renameSession, setSessionCacheMaxBytes } from "../config/history.js";
+import { deleteSession, findLatestSession, getSessionCacheBytes, listSessions, renameSession, restoreSessionImages, saveSession, setSessionCacheMaxBytes } from "../config/history.js";
 import { LIST_CONCURRENCY } from "../sessions/store.js";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -163,6 +163,28 @@ describe("listSessions cache", () => {
     const [first] = await listSessions();
     expect(() => first!.messages.push({ role: "user", content: "x" } as never)).toThrow(TypeError);
     expect((await listSessions())[0]?.messages).toEqual([]);
+  });
+
+  it("serves a session with a sidecar image from the cache and restores the image without changing the cached record", async () => {
+    // Saves keep image payloads in sidecar files, so listings hold only the reference.
+    const payload = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+    const id = await saveSession([
+      { role: "user", content: [{ type: "text", text: "look" }] },
+      { role: "user", content: [{ type: "tool_result", toolCallId: "t1", toolResult: "preview",
+        toolResultContent: [{ type: "image", imageData: payload, imageMediaType: "image/png" }] }] },
+    ], "model", "anthropic", "image-session");
+    const file = join(dir, `${id}.json`);
+    const old = new Date("2025-01-01T00:00:00.000Z");
+    await utimes(file, old, old);
+    await listSessions();
+
+    vi.mocked(fs.readFile).mockClear();
+    const [listed] = await listSessions();
+    expect(historyReads()).not.toContain(file);
+    const image = (record: typeof listed) => record!.messages[1]!.content[0]!.toolResultContent![0]!;
+    expect(image(listed).imageData).toBeUndefined();
+    expect((await restoreSessionImages(listed!)).messages[1]!.content[0]!.toolResultContent![0]!.imageData).toBe(payload);
+    expect(image((await listSessions())[0]).imageData).toBeUndefined();
   });
 
   it("caps the cache by total file size and re-reads evicted files", async () => {

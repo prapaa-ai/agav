@@ -29,8 +29,29 @@ export function canSetTerminalTitle(stream: { isTTY?: boolean }, env: NodeJS.Pro
   return stream.isTTY === true && env.TERM !== "dumb";
 }
 
+export function canRingTerminalBell(stream: { isTTY?: boolean }): boolean {
+  return stream.isTTY === true;
+}
+
+export type TerminalBell = () => void;
+
+/**
+ * Return a handle that writes a single BEL (`\x07`) to `stream`, or `undefined`
+ * when `stream` is not a TTY.
+ */
+export function createTerminalBell(stream: Pick<NodeJS.WriteStream, "write" | "isTTY">): TerminalBell | undefined {
+  if (!canRingTerminalBell(stream)) return undefined;
+  return () => {
+    if (canRingTerminalBell(stream)) {
+      stream.write("\x07");
+    }
+  };
+}
+
 export interface TerminalTitle {
   set(title: string): void;
+  /** Write a BEL (`\x07`) through the title stream when it is a TTY and not restored. */
+  bell?(): void;
   /** Pop the title saved at startup. Later calls to set and restore do nothing. */
   restore(): void;
 }
@@ -51,6 +72,11 @@ export function createTerminalTitle(stream: Pick<NodeJS.WriteStream, "write" | "
       if (restored || safe === current) return;
       current = safe;
       stream.write(`\x1b]0;${safe}\x07`);
+    },
+    bell() {
+      if (!restored && canRingTerminalBell(stream)) {
+        stream.write("\x07");
+      }
     },
     restore() {
       if (restored) return;

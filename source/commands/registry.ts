@@ -1,6 +1,7 @@
 import type { SlashCommand, CommandResult, CommandContext } from "./types.js"
 import { findClosest } from "../utils/suggestions.js"
 import { createHelpCommand } from "./help.js"
+import { keysCommand } from "./keys.js"
 import { clearCommand, newCommand } from "./clear.js"
 import { nameCommand } from "./name.js"
 import { modelCommand } from "./model.js"
@@ -47,6 +48,7 @@ export class CommandRegistry {
   constructor() {
     const helpCommand = createHelpCommand(() => this.list())
     this.register(helpCommand)
+    this.register(keysCommand)
     this.register(clearCommand)
     this.register(newCommand)
     this.register(nameCommand)

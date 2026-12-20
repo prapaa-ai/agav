@@ -97,7 +97,14 @@ describe("RetryProvider stream and error retries", () => {
     }
 
     expect(attempts).toBe(2);
-    expect(events.some((e) => e.type === "retry")).toBe(true);
+    expect(events.filter((e) => e.type === "retry")).toEqual([{
+      type: "retry",
+      message: "Request failed (Rate limited). Retrying in 1s... (attempt 1/2)",
+      delayMs: 1000,
+      reason: "Rate limited",
+      attempt: 1,
+      maxRetries: 2,
+    }]);
     expect(events.some((e) => e.type === "error")).toBe(false);
     expect(events.some((e) => e.type === "text_delta" && e.text === "recovered")).toBe(true);
   });

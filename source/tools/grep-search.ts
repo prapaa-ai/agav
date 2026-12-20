@@ -1,4 +1,5 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { StringDecoder } from "node:string_decoder";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { resolve, join, relative, extname, basename } from "node:path";
 import { platform } from "node:os";
@@ -236,6 +237,9 @@ async function nodeGrep(
   return finish();
 }
 
+const MAX_OUTPUT_BYTES = 200_000;
+const NATIVE_GREP_TIMEOUT_MS = 15_000;
+
 /** Run native grep and return output. Rejects if grep is not found. */
 async function nativeGrep(
   pattern: string,
@@ -245,6 +249,7 @@ async function nativeGrep(
   filesOnly = false,
   fixedStrings = false,
   ignoreCase = false,
+  limit = DEFAULT_MAX_RESULTS,
   context?: GrepContext,
 ): Promise<{ stdout: string; stderr: string; code: number | string | null; root: string; relativeRoot?: string }> {
   // grep can exclude its explicit root too; searching "." bypasses only that
@@ -275,22 +280,167 @@ async function nativeGrep(
     searchFromRoot ? "." : searchPath,
   );
 
+  const normalize = (stdout: string) =>
+    searchFromRoot && !context
+      ? stdout.replace(/(^|\n)(Binary file )?\.\//g, (_match, boundary, prefix = "") => `${boundary}${prefix}${searchPath}/`)
+      : stdout;
+
+  if (context) {
+    return new Promise((resolve, reject) => {
+      execFile("grep", args, { maxBuffer: MAX_OUTPUT_BYTES, timeout: NATIVE_GREP_TIMEOUT_MS, cwd: searchFromRoot ? searchPath : undefined }, (error, stdout, stderr) => {
+        if (error && (error as NodeJS.ErrnoException).code === "ENOENT") {
+          reject(error);
+        } else {
+          resolve({
+            stdout: normalize(stdout),
+            stderr: stderr || (filesOnly ? error?.message : "") || "",
+            code: error ? (error as NodeJS.ErrnoException).code ?? null : 0,
+            root: searchFromRoot ? "." : searchPath,
+            relativeRoot: searchFromRoot ? searchPath : undefined,
+          });
+        }
+      });
+    });
+  }
+
   return new Promise((resolve, reject) => {
-    execFile("grep", args, { maxBuffer: 200_000, timeout: 15_000, cwd: searchFromRoot ? searchPath : undefined }, (error, stdout, stderr) => {
-      if (searchFromRoot && !context) {
-        stdout = stdout.replace(/(^|\n)(Binary file )?\.\//g, (_match, boundary, prefix = "") => `${boundary}${prefix}${searchPath}/`);
+    // --line-buffered: when writing to a pipe, grep otherwise holds its output until
+    // its buffer fills or the search ends, so the early stop below would come too late.
+    const child = spawn("grep", ["--line-buffered", ...args], {
+      cwd: searchFromRoot ? searchPath : undefined,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+
+    const decoder = new StringDecoder("utf8");
+    const lines: string[] = [];
+    let pending = "";
+    let stdoutBytes = 0;
+    let stderr = "";
+    let settled = false;
+    let stoppedEarly = false;
+    let overflowed = false;
+    let timedOut = false;
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill();
+    }, NATIVE_GREP_TIMEOUT_MS);
+
+    const settle = (result: { stdout: string; stderr: string; code: number | string | null }) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({
+        ...result,
+        root: searchFromRoot ? "." : searchPath,
+        relativeRoot: searchFromRoot ? searchPath : undefined,
+      });
+    };
+
+    const consumeText = (chunkText: string) => {
+      const data = pending + chunkText;
+      let start = 0;
+      while (true) {
+        const nl = data.indexOf("\n", start);
+        if (nl === -1) break;
+        const line = data.slice(start, nl);
+        start = nl + 1;
+        if (line.length > 0) {
+          lines.push(line);
+          if (lines.length > limit) {
+            stoppedEarly = true;
+            pending = "";
+            child.kill();
+            return;
+          }
+        }
       }
-      if (error && (error as NodeJS.ErrnoException).code === "ENOENT") {
-        reject(error);
+      pending = data.slice(start);
+    };
+
+    child.stdout?.on("data", (chunk: Buffer | string) => {
+      if (stoppedEarly || overflowed || timedOut || settled) return;
+      const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
+      stdoutBytes += buf.length;
+      consumeText(decoder.write(buf));
+      if (!stoppedEarly && stdoutBytes > MAX_OUTPUT_BYTES) {
+        overflowed = true;
+        child.kill();
+      }
+    });
+
+    child.stderr?.on("data", (chunk: Buffer | string) => {
+      if (stderr.length < MAX_OUTPUT_BYTES) {
+        stderr += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+      }
+    });
+
+    child.on("error", (err) => {
+      if (settled) return;
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+        settled = true;
+        clearTimeout(timer);
+        reject(err);
       } else {
-        resolve({
-          stdout,
-          stderr: stderr || (filesOnly ? error?.message : "") || "",
-          code: error ? (error as NodeJS.ErrnoException).code ?? null : 0,
-          root: searchFromRoot ? "." : searchPath,
-          relativeRoot: searchFromRoot ? searchPath : undefined,
+        settle({
+          stdout: normalize(lines.join("\n") + (lines.length > 0 ? "\n" : "") + pending),
+          stderr: stderr || (filesOnly ? err.message : "") || "",
+          code: (err as NodeJS.ErrnoException).code ?? null,
         });
       }
+    });
+
+    child.on("close", (code, signal) => {
+      if (settled) return;
+      if (stoppedEarly) {
+        settle({
+          stdout: normalize(lines.join("\n") + "\n"),
+          stderr: "",
+          code: 0,
+        });
+        return;
+      }
+
+      if (!overflowed && !timedOut) {
+        const tail = decoder.end();
+        if (tail) {
+          consumeText(tail);
+          if (stoppedEarly) {
+            settle({
+              stdout: normalize(lines.join("\n") + "\n"),
+              stderr: "",
+              code: 0,
+            });
+            return;
+          }
+        }
+        if ((code === 0 || code === 1) && pending.length > 0) {
+          lines.push(pending);
+          pending = "";
+        }
+      }
+
+      const completePrefix = lines.length > 0 ? lines.join("\n") + "\n" : "";
+      const rawStdout = completePrefix + pending;
+      const resolvedCode: number | string | null = overflowed
+        ? "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"
+        : timedOut
+          ? null
+          : code;
+      const fallbackErr = overflowed
+        ? "stdout maxBuffer length exceeded"
+        : timedOut
+          ? "grep timed out"
+          : signal
+            ? `grep killed by ${signal}`
+            : code !== 0 && code !== 1
+              ? `grep exited with code ${code}`
+              : "";
+      settle({
+        stdout: normalize(rawStdout),
+        stderr: stderr || (filesOnly ? fallbackErr : "") || "",
+        code: resolvedCode,
+      });
     });
   });
 }
@@ -411,7 +561,7 @@ export const grepSearchTool: ToolDefinition = {
     // On Unix, try native grep first for speed, fall back to Node.js if not found.
     if (platform() !== "win32") {
       try {
-        const result = await nativeGrep(pattern, searchPath, include, exclude, filesOnly, fixedStrings, ignoreCase, context);
+        const result = await nativeGrep(pattern, searchPath, include, exclude, filesOnly, fixedStrings, ignoreCase, limit, context);
         const incomplete = result.code !== 0 && result.code !== 1;
         const partialLine = (requestedLimit !== undefined || filesOnly) && incomplete && !result.stdout.endsWith("\n");
         const stdout = partialLine ? result.stdout.slice(0, result.stdout.lastIndexOf("\n") + 1) : result.stdout;
@@ -422,9 +572,9 @@ export const grepSearchTool: ToolDefinition = {
           ? formatContextLines(limitContextLines(contextLines, limit, context.after))
           : lines.slice(0, limit);
         const output = matchCount > limit
-          ? limited.join("\n") + (filesOnly || requestedLimit !== undefined
-            ? capNotice
-            : `\n... ${matchCount - limit} more matches`)
+          ? limited.join("\n") + (context && !filesOnly && requestedLimit === undefined
+            ? `\n... ${matchCount - limit} more matches`
+            : capNotice)
           : contextLines ? limited.join("\n") : stdout.replace(/\n$/, "");
         if ((filesOnly || requestedLimit !== undefined) && incomplete) {
           if (result.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" && matchCount >= limit) {
