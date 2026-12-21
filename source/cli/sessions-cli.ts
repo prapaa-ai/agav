@@ -172,11 +172,18 @@ function toSafeJson(value: unknown): string {
   return JSON.stringify(value, null, 2).replace(/[\x7f-\x9f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
 }
 
-const LIST_USAGE = "Usage: agav sessions list [--json|--format json] [-n <N>|--max-count <N>]\n";
+const LIST_USAGE = "Usage: agav sessions list [--json|--format table|json] [-n <N>|--max-count <N>]\n";
 
+function parseTimestamp(value: unknown): Date | undefined {
+  if (typeof value !== "string" || !value.trim()) return undefined;
+  const time = new Date(value);
+  return Number.isNaN(time.getTime()) ? undefined : time;
+}
+
+/** Last activity in UTC: updatedAt, or createdAt when updatedAt is missing or invalid. */
 function formatActivity(session: SessionRecord): string {
-  const time = new Date(session.updatedAt ?? session.createdAt);
-  return Number.isNaN(time.getTime()) ? "unknown" : time.toISOString().slice(0, 16).replace("T", " ");
+  const time = parseTimestamp(session.updatedAt) ?? parseTimestamp(session.createdAt);
+  return time ? time.toISOString().slice(0, 16).replace("T", " ") : "unknown";
 }
 
 async function runSessionsList(args: string[]): Promise<number> {
@@ -189,10 +196,12 @@ async function runSessionsList(args: string[]): Promise<number> {
     let count: string | undefined;
     if (arg === "--json") {
       json = true;
-    } else if (arg === "--format") {
-      format = args[++i] ?? "";
-    } else if (arg.startsWith("--format=")) {
-      format = arg.slice("--format=".length);
+    } else if (arg === "--format" || arg.startsWith("--format=")) {
+      format = arg === "--format" ? args[++i] : arg.slice("--format=".length);
+      if (!format?.trim() || format.startsWith("-")) {
+        console.error(`\nError: --format requires a value (table or json).\n${LIST_USAGE}`);
+        return 1;
+      }
     } else if (arg === "-n" || arg === "--max-count") {
       count = args[++i] ?? "";
     } else if (arg.startsWith("--max-count=")) {
@@ -231,7 +240,7 @@ async function runSessionsList(args: string[]): Promise<number> {
     output = "No saved sessions.";
   } else {
     const rows = sessions.map((s) => [safe(s.id).slice(0, 8), formatActivity(s), safe(s.model), safe(s.title)]);
-    const widths = [0, 1, 2].map((col) => Math.max(...rows.map((row) => row[col]!.length)));
+    const widths = [0, 1, 2].map((col) => rows.reduce((max, row) => Math.max(max, row[col]!.length), 0));
     output = rows.map((row) => row.map((cell, col) => (col < 3 ? cell.padEnd(widths[col]!) : cell)).join("  ").trimEnd()).join("\n");
   }
 

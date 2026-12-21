@@ -416,6 +416,46 @@ describe("sessions-cli", () => {
       }
     });
 
+    it("prints the table with --format table or --format=table", async () => {
+      vi.mocked(history.listSessions).mockResolvedValue(listSessionsFixture);
+      const expected = (await runList([])).out;
+      for (const args of [["--format", "table"], ["--format=table"], ["--json", "--format", "table"]]) {
+        vi.mocked(history.listSessions).mockResolvedValue(listSessionsFixture);
+        const { code, out } = await runList(args);
+        expect(code).toBe(0);
+        expect(out).toBe(expected);
+      }
+    });
+
+    it.each([
+      ["an empty updatedAt", { updatedAt: "", createdAt: "2026-02-03T04:05:06Z" }, "2026-02-03 04:05"],
+      ["an invalid updatedAt", { updatedAt: "not a date", createdAt: "2026-02-03T04:05:06Z" }, "2026-02-03 04:05"],
+      ["a whitespace updatedAt", { updatedAt: "  ", createdAt: "2026-02-03T04:05:06Z" }, "2026-02-03 04:05"],
+      ["no updatedAt and an invalid createdAt", { createdAt: "nope" }, "unknown"],
+      ["an invalid updatedAt and an empty createdAt", { updatedAt: "nope", createdAt: "" }, "unknown"],
+    ])("shows the activity time for %s", async (_label, times, activity) => {
+      const { updatedAt: _ignored, ...base } = listSessionsFixture[0]!;
+      vi.mocked(history.listSessions).mockResolvedValue([{ ...base, ...times } as history.SessionRecord]);
+      const { code, out } = await runList([]);
+      expect(code).toBe(0);
+      expect(out).toBe(`0f3c9a1e  ${activity}  claude-sonnet-4-5  Fix the flaky test\n`);
+    });
+
+    it("returns 1 and reports the error when writing the list fails", async () => {
+      vi.mocked(history.listSessions).mockResolvedValue(listSessionsFixture);
+      const stdoutSpy = vi.spyOn(process.stdout, "write").mockImplementation((_chunk, _encoding, callback) => {
+        if (typeof callback === "function") callback(new Error("EPIPE: broken pipe"));
+        return false;
+      });
+      try {
+        const code = await runSessionsCommand("list", []);
+        expect(code).toBe(1);
+      } finally {
+        stdoutSpy.mockRestore();
+      }
+      expect(consoleErrorMock).toHaveBeenCalledWith("Error: Failed to write session list: EPIPE: broken pipe");
+    });
+
     it("prints an empty JSON array when there are no saved sessions", async () => {
       vi.mocked(history.listSessions).mockResolvedValue([]);
       const { code, out } = await runList(["--json"]);
@@ -429,6 +469,9 @@ describe("sessions-cli", () => {
       [["--max-count", "abc"], "--max-count requires a positive integer"],
       [["--max-count=1.5"], "--max-count requires a positive integer"],
       [["--format", "yaml"], "Unsupported list format 'yaml'"],
+      [["--format"], "--format requires a value (table or json)."],
+      [["--format", "-n", "5"], "--format requires a value (table or json)."],
+      [["--format="], "--format requires a value (table or json)."],
       [["--bogus"], "Unknown option '--bogus'"],
       [["extra"], "Unexpected argument 'extra'"],
     ])("rejects %j", async (args, message) => {
@@ -438,6 +481,14 @@ describe("sessions-cli", () => {
       expect(out).toBe("");
       expect(consoleErrorMock).toHaveBeenCalledWith(expect.stringContaining(message));
       expect(history.listSessions).not.toHaveBeenCalled();
+    });
+
+    it("prints the list usage when --format has no value", async () => {
+      const { code } = await runList(["--format"]);
+      expect(code).toBe(1);
+      expect(consoleErrorMock).toHaveBeenCalledWith(
+        "\nError: --format requires a value (table or json).\nUsage: agav sessions list [--json|--format table|json] [-n <N>|--max-count <N>]\n",
+      );
     });
   });
 
