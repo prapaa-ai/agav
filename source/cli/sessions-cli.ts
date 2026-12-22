@@ -1,4 +1,4 @@
-import { listSessions, deleteSession, restoreSessionImages } from "../config/history.js";
+import { listSessions, deleteSession, restoreSessionImages, type SessionRecord } from "../config/history.js";
 import { buildOpenAISftRecord, describeMissingReasoning, formatOpenAISftJsonl, writeSftJsonlFile, type OpenAISftRecord } from "../utils/sft-export.js";
 import { readSessionTranscript } from "../config/session-transcript.js";
 import { stripVTControlCharacters } from "node:util";
@@ -132,19 +132,124 @@ async function runSessionsExport(args: string[]): Promise<number> {
     return 0;
   }
 
-  // main exits explicitly, so wait for the entire payload (including pipe backpressure).
-  const stdout = process.stdout;
-  // Node also emits an error event for a failed write; its callback reports the failure below.
-  const onError = () => {};
-  stdout.once("error", onError);
   try {
-    await new Promise<void>((resolve, reject) => stdout.write(jsonl, "utf8", error => error ? reject(error) : resolve()));
+    await writeStdout(jsonl);
     return 0;
   } catch (error) {
     console.error(`Error: Failed to write export: ${error instanceof Error ? error.message : String(error)}`);
     return 1;
+  }
+}
+
+/** main exits explicitly, so wait for the entire payload (including pipe backpressure). */
+async function writeStdout(text: string): Promise<void> {
+  const stdout = process.stdout;
+  // Node also emits an error event for a failed write; the write callback reports the failure.
+  const onError = () => {};
+  stdout.once("error", onError);
+  try {
+    await new Promise<void>((resolve, reject) => stdout.write(text, "utf8", error => error ? reject(error) : resolve()));
   } finally {
     stdout.off("error", onError);
+  }
+}
+
+function sessionMetadata(session: SessionRecord) {
+  return {
+    id: session.id,
+    title: session.title,
+    provider: session.provider,
+    model: session.model,
+    createdAt: session.createdAt ?? session.updatedAt ?? null,
+    updatedAt: session.updatedAt ?? null,
+    messageCount: session.messages.length,
+  };
+}
+
+// JSON.stringify escapes C0 controls; also escape DEL and C1 controls so
+// persisted metadata cannot emit raw terminal sequences.
+function toSafeJson(value: unknown): string {
+  return JSON.stringify(value, null, 2).replace(/[\x7f-\x9f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+
+const LIST_USAGE = "Usage: agav sessions list [--json|--format table|json] [-n <N>|--max-count <N>]\n";
+
+function parseTimestamp(value: unknown): Date | undefined {
+  if (typeof value !== "string" || !value.trim()) return undefined;
+  const time = new Date(value);
+  return Number.isNaN(time.getTime()) ? undefined : time;
+}
+
+/** Last activity in UTC: updatedAt, or createdAt when updatedAt is missing or invalid. */
+function formatActivity(session: SessionRecord): string {
+  const time = parseTimestamp(session.updatedAt) ?? parseTimestamp(session.createdAt);
+  return time ? time.toISOString().slice(0, 16).replace("T", " ") : "unknown";
+}
+
+async function runSessionsList(args: string[]): Promise<number> {
+  let json = false;
+  let limit: number | undefined;
+
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    let format: string | undefined;
+    let count: string | undefined;
+    if (arg === "--json") {
+      json = true;
+    } else if (arg === "--format" || arg.startsWith("--format=")) {
+      format = arg === "--format" ? args[++i] : arg.slice("--format=".length);
+      if (!format?.trim() || format.startsWith("-")) {
+        console.error(`\nError: --format requires a value (table or json).\n${LIST_USAGE}`);
+        return 1;
+      }
+    } else if (arg === "-n" || arg === "--max-count") {
+      count = args[++i] ?? "";
+    } else if (arg.startsWith("--max-count=")) {
+      count = arg.slice("--max-count=".length);
+    } else if (arg.startsWith("-")) {
+      console.error(`\nError: Unknown option '${safe(arg)}'\n${LIST_USAGE}`);
+      return 1;
+    } else {
+      console.error(`\nError: Unexpected argument '${safe(arg)}'\n${LIST_USAGE}`);
+      return 1;
+    }
+
+    if (format !== undefined) {
+      if (format !== "json" && format !== "table") {
+        console.error(`\nError: Unsupported list format '${safe(format)}'. Supported formats: table, json\n`);
+        return 1;
+      }
+      json = format === "json";
+    }
+    if (count !== undefined) {
+      if (!/^[1-9]\d*$/.test(count)) {
+        console.error(`\nError: ${arg.startsWith("--max-count") ? "--max-count" : "-n"} requires a positive integer.\n${LIST_USAGE}`);
+        return 1;
+      }
+      limit = Number(count);
+    }
+  }
+
+  // listSessions() returns the most recent sessions first.
+  const sessions = (await listSessions()).slice(0, limit);
+
+  let output: string;
+  if (json) {
+    output = toSafeJson(sessions.map(sessionMetadata));
+  } else if (sessions.length === 0) {
+    output = "No saved sessions.";
+  } else {
+    const rows = sessions.map((s) => [safe(s.id).slice(0, 8), formatActivity(s), safe(s.model), safe(s.title)]);
+    const widths = [0, 1, 2].map((col) => rows.reduce((max, row) => Math.max(max, row[col]!.length), 0));
+    output = rows.map((row) => row.map((cell, col) => (col < 3 ? cell.padEnd(widths[col]!) : cell)).join("  ").trimEnd()).join("\n");
+  }
+
+  try {
+    await writeStdout(`${output}\n`);
+    return 0;
+  } catch (error) {
+    console.error(`Error: Failed to write session list: ${error instanceof Error ? error.message : String(error)}`);
+    return 1;
   }
 }
 
@@ -157,6 +262,9 @@ export async function runSessionsCommand(
 ): Promise<number> {
   if (command === "export") {
     return runSessionsExport(args);
+  }
+  if (command === "list") {
+    return runSessionsList(args);
   }
 
   // `--json` is only accepted by `show` and `--dry-run` only by `delete`/`rm`;
@@ -174,7 +282,7 @@ export async function runSessionsCommand(
 
   if (!command) {
     console.error("\nUsage: agav sessions <command> [args]");
-    console.error("Commands: show, export, delete (alias: rm)\n");
+    console.error("Commands: list, show, export, delete (alias: rm)\n");
     return 1;
   }
 
@@ -216,18 +324,7 @@ export async function runSessionsCommand(
       if (command === "show") {
         const session = matching[0]!;
         if (json) {
-          const metadata = {
-            id: session.id,
-            title: session.title,
-            provider: session.provider,
-            model: session.model,
-            createdAt: session.createdAt ?? session.updatedAt ?? null,
-            updatedAt: session.updatedAt ?? null,
-            messageCount: session.messages.length,
-          };
-          // JSON.stringify escapes C0 controls; also escape DEL and C1 controls so
-          // persisted metadata cannot emit raw terminal sequences.
-          console.log(JSON.stringify(metadata, null, 2).replace(/[\x7f-\x9f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`));
+          console.log(toSafeJson(sessionMetadata(session)));
           return 0;
         }
         console.log(`ID: ${safe(session.id)}\nTitle: ${safe(session.title)}\nProvider: ${safe(session.provider)}\nModel: ${safe(session.model)}\nCreated: ${safe(session.createdAt ?? session.updatedAt ?? "Unknown")}\nLast activity: ${safe(session.updatedAt ?? "Unknown")}\nMessages: ${session.messages.length}`);
@@ -249,7 +346,7 @@ export async function runSessionsCommand(
 
     default: {
       console.error(`\nError: Unknown sessions command '${command}'.`);
-      console.error("Usage: agav sessions <show|export|delete|rm> [args]\n");
+      console.error("Usage: agav sessions <list|show|export|delete|rm> [args]\n");
       return 1;
     }
   }

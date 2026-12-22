@@ -760,6 +760,7 @@ export async function main() {
     $ agav update                  Update to the latest version
     $ agav agents [command]        Manage service agents
     $ agav skills [command]        Manage skills
+    $ agav sessions list [--json] [-n N]  List saved sessions, most recent first
     $ agav sessions show <id-or-prefix> [--json]  Show saved session metadata
     $ agav sessions export <id|--all> [-o path] [--sanitize] [--format jsonl|openai]  Export training JSONL
     $ agav sessions delete <id> [--dry-run]  Delete a saved session (alias: rm)
