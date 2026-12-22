@@ -1,9 +1,9 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
 import { describe, it, expect, afterEach } from "vitest";
-import { getCurrentBinaryPath, detectManagedLayout } from "../utils/auto-update.js";
+import { getCurrentBinaryPath, detectManagedLayout, detectExternalManagement } from "../utils/auto-update.js";
 
 const binaryName = process.platform === "win32" ? "agav.exe" : "agav";
 const fixturePath = (...parts: string[]) => join(tmpdir(), "agav-tests", ...parts);
@@ -172,5 +172,55 @@ describe("detectManagedLayout", () => {
   it("returns null for a short path", () => {
     expect(detectManagedLayout(join(tmpdir(), binaryName))).toBeNull();
     expect(detectManagedLayout(binaryName)).toBeNull();
+  });
+});
+
+describe("detectExternalManagement", () => {
+  const dirs: string[] = [];
+  const makeDir = (...sub: string[]) => {
+    const root = mkdtempSync(join(tmpdir(), "agav-ext-"));
+    dirs.push(root);
+    const dir = join(root, ...sub);
+    mkdirSync(dir, { recursive: true });
+    const bin = join(dir, binaryName);
+    writeFileSync(bin, "");
+    return { dir, bin };
+  };
+  afterEach(() => {
+    for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+  });
+
+  it("is not managed for a plain binary", () => {
+    expect(detectExternalManagement(makeDir("bin").bin)).toBeNull();
+  });
+
+  it("uses the hint from a valid marker file", () => {
+    const { dir, bin } = makeDir("bin");
+    writeFileSync(join(dir, "agav-distribution.json"), JSON.stringify({ managedBy: "Desk", updateHint: "Use Desk." }));
+    expect(detectExternalManagement(bin)).toEqual({ updateHint: "Use Desk." });
+  });
+
+  it("falls back to the default hint when none is given", () => {
+    const { dir, bin } = makeDir("bin");
+    writeFileSync(join(dir, "agav-distribution.json"), JSON.stringify({ managedBy: "Desk" }));
+    expect(detectExternalManagement(bin)?.updateHint).toBe("This copy of Agav is updated by the app that installed it.");
+  });
+
+  it("ignores malformed markers", () => {
+    const { dir, bin } = makeDir("bin");
+    const marker = join(dir, "agav-distribution.json");
+    writeFileSync(marker, "{not json");
+    expect(detectExternalManagement(bin)).toBeNull();
+    writeFileSync(marker, JSON.stringify({ updateHint: "x" }));
+    expect(detectExternalManagement(bin)).toBeNull();
+  });
+
+  it("treats a macOS app bundle as managed", () => {
+    const { bin } = makeDir("Desk.app", "Contents", "Resources");
+    expect(detectExternalManagement(bin)).not.toBeNull();
+  });
+
+  it("returns null when the path cannot be resolved", () => {
+    expect(detectExternalManagement(fixturePath("missing", binaryName))).toBeNull();
   });
 });

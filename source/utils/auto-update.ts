@@ -1,8 +1,8 @@
-import { join, sep } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { homedir, platform, arch } from "node:os";
 import { readFile, writeFile, rename, chmod, copyFile, unlink, mkdir, readdir, stat, symlink, rm } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
-import { createWriteStream } from "node:fs";
+import { createWriteStream, readFileSync, realpathSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -405,6 +405,43 @@ export function detectManagedLayout(binaryPath: string): {
     currentLink: join(standaloneRoot, "current"),
     binaryName: parts[n - 1] ?? "agav",
   };
+}
+
+const DEFAULT_MANAGED_HINT = "This copy of Agav is updated by the app that installed it.";
+
+/**
+ * A binary bundled inside another app is updated together with that app.
+ * Managed when `agav-distribution.json` sits next to the real executable, or
+ * the real path is inside a macOS `.app` bundle. A malformed marker is ignored
+ * so a stray file cannot permanently disable updates.
+ */
+export function detectExternalManagement(binaryPath: string): { updateHint: string } | null {
+  let realPath: string;
+  try {
+    realPath = realpathSync(binaryPath);
+  } catch {
+    return null;
+  }
+  try {
+    const marker = JSON.parse(readFileSync(join(dirname(realPath), "agav-distribution.json"), "utf8")) as unknown;
+    if (marker && typeof marker === "object" && !Array.isArray(marker)) {
+      const { managedBy, updateHint } = marker as { managedBy?: unknown; updateHint?: unknown };
+      if (typeof managedBy === "string" && managedBy) {
+        return { updateHint: typeof updateHint === "string" && updateHint ? updateHint : DEFAULT_MANAGED_HINT };
+      }
+    }
+  } catch {
+    // missing or malformed marker: fall through
+  }
+  if (/\.app\/Contents\//.test(realPath.split(sep).join("/"))) {
+    return { updateHint: DEFAULT_MANAGED_HINT };
+  }
+  return null;
+}
+
+function externalManagementOfCurrentBinary(): { updateHint: string } | null {
+  const binaryPath = getCurrentBinaryPath();
+  return binaryPath ? detectExternalManagement(binaryPath) : null;
 }
 
 /** Atomically point `linkPath` at `target` (mirrors install.sh replace_symlink). */
@@ -821,6 +858,12 @@ async function safeMove(src: string, dst: string): Promise<void> {
 }
 
 export async function forceUpdate(targetVersion?: string): Promise<boolean> {
+  const managed = externalManagementOfCurrentBinary();
+  if (managed) {
+    process.stderr.write(`  ${managed.updateHint}\n`);
+    return true;
+  }
+
   const local = currentVersion();
   process.stderr.write(`  Current version: ${local}\n`);
 
@@ -931,6 +974,8 @@ export async function checkAndUpdate(startupCwd = process.cwd()): Promise<void> 
   if (process.env["CI"] || process.env["AGAV_NO_UPDATE"] === "1" || !process.stdout.isTTY) {
     return;
   }
+
+  if (externalManagementOfCurrentBinary()) return;
 
   // A previous update on Windows could not delete its own backup while it was
   // still running. This launch is the first moment that lock is gone.
