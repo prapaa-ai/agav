@@ -125,6 +125,27 @@ jobs:
           fi
       - run: npx vitest run --passWithNoTests
 
+  data-folder-tests:
+    name: Data Folder Tests (${{ matrix.os }})
+    needs: changed
+    if: needs.changed.outputs.source == 'true' || needs.changed.outputs.deps == 'true' || needs.changed.outputs.workflows == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          token: ${{ secrets.TOKEN || github.token }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - run: pnpm install --frozen-lockfile
+      - run: npx vitest run source/__tests__/agav-home-fixture.test.ts
+
   binary-size:
     name: Binary Size
     needs: changed
@@ -679,6 +700,7 @@ jobs:
       - typecheck
       - build
       - test
+      - data-folder-tests
       - binary-size
       - installer-sh
       - installer-ps1
@@ -704,6 +726,7 @@ jobs:
             "${{ needs.typecheck.result }}" \
             "${{ needs.build.result }}" \
             "${{ needs.test.result }}" \
+            "${{ needs.data-folder-tests.result }}" \
             "${{ needs.binary-size.result }}" \
             "${{ needs.installer-sh.result }}" \
             "${{ needs.installer-ps1.result }}" \
