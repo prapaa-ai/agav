@@ -54,19 +54,17 @@ Example scenario:
 
 ## Update channels and branch mapping
 
-Two channels map directly to Git branches:
+Two channels map directly to Git branches. Desktop releases use a `desktop-v` tag prefix so independent desktop and CLI versions never collide in the same repository:
 
-| Channel | Branch | What ships | Prerelease tag |
-| --- | --- | --- | --- |
-| stable | `main` | Latest final release (`0.3.0`) | none (`v0.3.0`) |
-| beta | `beta` | Latest pre-release (`0.3.0-beta.1`) | `-beta.N` suffix |
+| Channel | Branch | Desktop tag | CLI tag | What ships |
+| --- | --- | --- | --- | --- |
+| stable | `main` | `desktop-vX.Y.Z` | `vX.Y.Z` | Latest final release (e.g. `desktop-v0.3.0` bundling CLI `v0.2.9`) |
+| beta | `beta` | `desktop-vX.Y.Z-beta.N` | `vX.Y.Z-beta.N` | Latest pre-release (e.g. `desktop-v0.3.0-beta.1`) |
 
-- **Stable ← `main`**: A release is cut from `main`, tagged `vX.Y.Z` (no suffix), and offered as the default update for all users.
-- **Beta ← `beta`**: A release is cut from `beta`, tagged `vX.Y.Z-beta.N`, and offered only to users who opted into pre-releases.
+- **Stable ← `main`**: Cut from `main` as `desktop-vX.Y.Z` (no suffix) and offered as the default update for stable installs.
+- **Beta ← `beta`**: Cut from `beta` as `desktop-vX.Y.Z-beta.N` and offered to installs on the beta channel.
 
-Desktop releases use their own `desktop-v` prefixed tags so independent desktop and CLI versions never collide in the same repository: `desktop-vX.Y.Z` (stable, no suffix) and `desktop-vX.Y.Z-beta.N` (beta). A desktop release `desktop-v0.3.0` may bundle CLI engine `v0.2.9` — the two version numbers are tracked independently.
-
-Users choose a channel by downloading the desktop bundle for that channel — stable builds ship as signed DMG/EXE/MSI/AppImage/deb/rpm direct-downloads from the `main` release feed, while beta builds ship as signed pre-release bundles from the `beta` feed (`desktop-vX.Y.Z-beta.N`). There is no `install.sh --beta` path for desktop, and `install.sh` has no `--stable` opposite flag. There is no in-app channel toggle in v1; to switch channels, download and install the bundle for the other channel.
+Users choose a channel by downloading the desktop bundle for that channel — both stable and beta builds ship as signed direct downloads (DMG, EXE/MSI, AppImage/deb/rpm) from their respective release feeds. There is no in-app channel toggle in v1; to switch channels, download and install the bundle for the other channel.
 
 The CLI updates itself continuously on its channel via `agav update`; the desktop shell updates itself via the in-app auto-updater whenever a new desktop build is published to the user's selected channel.
 
@@ -74,7 +72,7 @@ The CLI updates itself continuously on its channel via `agav update`; the deskto
 
 The desktop app updates itself from within the app, consistent with the channel it was installed on. The updater:
 
-1. **Reads the selected channel** — stable or beta — determined by which bundle the user downloaded and installed (stable bundle from the `main` feed, beta bundle from the `beta` feed). The channel is recorded at install time and stored locally. There is no `install.sh --beta` path for desktop, `install.sh` has no `--stable` opposite flag, and there is no in-app channel toggle in v1; to switch channels, download and install the bundle for the other channel.
+1. **Reads the selected channel** — stable or beta — determined by which bundle the user installed (stable from the `main` feed, beta from the `beta` feed) and stored locally. To switch channels in v1, install the bundle for the other channel.
 2. **Polls the update metadata endpoint** for that channel on each launch (and on a periodic interval while running). Stable checks the `main` branch release feed (`desktop-vX.Y.Z` tags, no suffix); beta checks the `beta` branch feed (`desktop-vX.Y.Z-beta.N` tags).
 3. **Compares the desktop shell version** against the latest published shell version for that channel. A newer shell version triggers an update offer.
 4. **Downloads and installs the new desktop bundle** (full bundle replacement, not a differential patch). The new bundle includes both the updated shell *and* its bundled CLI engine at the version pinned at build time — so updating the desktop app also updates the embedded engine together, as a single atomic unit.
