@@ -276,6 +276,7 @@ interface UseAgentReturn {
   mcpServers: string[];
   getMCPAuthenticationRequired: () => string[];
   getMCPServerStatuses: () => MCPServerStatus[];
+  getMCPTools: () => import("../mcp/types.js").MCPTool[];
   logoutMCPServer: (name: string) => Promise<void>;
   authenticateMCPServer: (name: string) => Promise<void>;
   reconnectMCPServer: (name: string) => Promise<number>;
@@ -2357,6 +2358,7 @@ export function useAgent(
     loadedPlugins,
     mcpServers,
     getMCPAuthenticationRequired: () => mcpManagerRef.current.getAuthenticationRequired(),
+    getMCPTools: () => mcpManagerRef.current.getAllTools(),
     getMCPServerStatuses: () => Object.entries(configRef.current.mcpServers ?? {})
       .filter(([, serverConfig]) => isMCPServerConfig(serverConfig))
       .map(([name]) => mcpManagerRef.current.getServerStatus(name)),
