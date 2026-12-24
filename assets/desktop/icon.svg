@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>Agav Desktop Icon</title>
+  <desc>Square full-bleed master icon derived from the Agav nautilus shell logo.</desc>
+  <!-- Full-bleed grey square background; platform framing (e.g. macOS squircle + margins) is applied by scripts/gen-desktop-icons.mjs -->
+  <rect width="1024" height="1024" fill="#b8bec4"/>
+
+  <!-- Agav nautilus shell mark, traced from docs/public/logo.png (bbox center: 159.8, 132.3, deepened to #0f6f8f for contrast on #b8bec4) -->
+  <!-- Scaled 3.45× and optically centered in 1024×1024 with balanced padding and bold strokes for 16 px legibility -->
+  <g
+    transform="translate(512 512) scale(3.45) translate(-159.8 -132.3)"
+    fill="none"
+    stroke="#0f6f8f"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  >
+    <g id="agav-shell" stroke-width="14.5">
+      <path d="
+        M 159.5 129.0
+        L 133.2 81.8
+        Q 132.0 79.8 131.0 82.0
+        L 111.5 132.0
+        C 109.2 138.2 112.0 144.8 120.5 149.6
+        C 131.5 155.8 149.5 158.2 164.5 150.6
+        C 179.5 143.0 189.8 127.0 189.8 107.0
+        C 189.8 80.5 168.5 48.0 128.0 48.0
+        C 86.0 48.0 54.8 83.0 54.8 127.0
+        C 54.8 178.0 96.5 216.6 156.5 216.6
+        C 208.0 216.6 263.0 176.0 264.8 102.0
+        C 265.0 92.5 264.0 85.0 262.8 78.2
+      "/>
+      <path d="M 180.5 69.5 C 213.5 55.2 244.5 63.5 262.8 78.2"/>
+    </g>
+    <g id="agav-ticks" stroke-width="11.0">
+      <line x1="102.8" y1="73.6" x2="115.0" y2="81.6"/>
+      <line x1="77.2" y1="103.5" x2="92.8" y2="106.5"/>
+      <line x1="81.5" y1="159.9" x2="95.6" y2="150.1"/>
+      <line x1="121.8" y1="190.8" x2="126.6" y2="173.3"/>
+      <line x1="163.7" y1="174.5" x2="169.4" y2="191.8"/>
+      <line x1="192.9" y1="156.6" x2="204.3" y2="170.2"/>
+      <line x1="211.2" y1="131.9" x2="226.0" y2="141.8"/>
+    </g>
+  </g>
+</svg>
