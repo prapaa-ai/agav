@@ -41,10 +41,10 @@ describe("plan progress", () => {
     expect(frame).toContain("100% (1 done, 1 failed)");
   });
 
-  it("leaves unfinished steps out of the progress bar", async () => {
+  it("shows the total alongside completed and failed counts while work remains", async () => {
     const frame = await renderProgress(["done", "failed", "pending", "in_progress"]);
     expect(frame).toContain("1/4 complete · 1 failed");
-    expect(frame).toContain("50% (1 done, 1 failed)");
+    expect(frame).toContain("50% (2/4: 1 done, 1 failed)");
   });
 
   it("keeps the original successful plan display", async () => {

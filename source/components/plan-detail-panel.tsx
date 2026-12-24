@@ -52,7 +52,11 @@ export function PlanSummary({ plan }: { plan: Plan }) {
  */
 export default function PlanDetailPanel({ plan, closeKey }: Props) {
   const { done, failed, finished, total } = planProgress(plan);
-  const counts = failed ? `${done} done, ${failed} failed` : `${done}/${total}`;
+  let counts = `${done}/${total}`;
+  if (failed > 0) {
+    const breakdown = `${done} done, ${failed} failed`;
+    counts = finished < total ? `${finished}/${total}: ${breakdown}` : breakdown;
+  }
   const filled = total === 0 ? 0 : Math.round((finished / total) * BAR_LENGTH);
   const pct = total === 0 ? 0 : Math.round((finished / total) * 100);
 
