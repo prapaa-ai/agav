@@ -4,6 +4,7 @@ import type { ToolDefinition, ToolResult } from "./types.js";
 import { computeEditDiffAt, findEditOccurrence } from "../utils/diff.js";
 import { pushUndo } from "../utils/undo.js";
 import { withFileMutationLock } from "../utils/file-mutation-lock.js";
+import { canEncode, decodeEditableText } from "../utils/editable-text.js";
 
 export const editFileTool: ToolDefinition = {
   schema: {
@@ -54,7 +55,7 @@ export const editFileTool: ToolDefinition = {
 
     try {
       return await withFileMutationLock(filePath, async (): Promise<ToolResult> => {
-        const content = await readFile(filePath, "utf-8");
+        const { text: content, encoding } = decodeEditableText(await readFile(filePath));
         const { position, count } = findEditOccurrence(content, oldString, occurrence ?? 1);
 
         if (count === 0) {
@@ -75,10 +76,17 @@ export const editFileTool: ToolDefinition = {
           return { output: `Occurrence ${occurrence} is out of range: found ${count} exact match(es).`, isError: true };
         }
 
+        if (!canEncode(newString, encoding)) {
+          return {
+            output: `${filePath} is not a UTF-8 file, and new_string has characters that Latin-1 does not have. Nothing was changed.`,
+            isError: true,
+          };
+        }
+
         const diffLines = computeEditDiffAt(content, oldString, newString, position);
         const updated = content.slice(0, position) + newString + content.slice(position + oldString.length);
         await pushUndo(filePath, "edit_file");
-        await writeFile(filePath, updated, "utf-8");
+        await writeFile(filePath, updated, encoding);
 
         return {
           output: filePath,

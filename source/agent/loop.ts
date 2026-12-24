@@ -208,6 +208,7 @@ function createIdleWatchdog(options: {
 
 import type { DiffLine } from "../utils/diff.js";
 import { computeEditDiffAt, computeDiff, findEditOccurrence } from "../utils/diff.js";
+import { decodeEditableText } from "../utils/editable-text.js";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
@@ -1078,7 +1079,7 @@ export async function* runAgentLoop(
         let previewDiff: DiffLine[] | undefined;
         try {
           if (call.name === "edit_file" && input.path && input.old_string && input.new_string !== undefined) {
-            const content = await readFile(resolve(String(input.path)), "utf-8");
+            const content = decodeEditableText(await readFile(resolve(String(input.path)))).text;
             const oldString = String(input.old_string);
             const occurrence = input.occurrence;
             if (occurrence === undefined || (typeof occurrence === "number" && Number.isSafeInteger(occurrence) && occurrence > 0)) {
