@@ -539,7 +539,8 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     ...(error ? [{ severity: "error" as const, text: error, ...(retryActionHint ? { actionHint: retryActionHint } : {}) }] : []),
     ...(mcpAuthWarning ? [{ severity: "warning" as const, text: mcpAuthWarning }] : []),
     ...(mcpStartupWarnings ?? []).map(text => ({ severity: "warning" as const, text })),
-    ...(startupWarning ? [{ severity: "warning" as const, text: startupWarning }] : []),
+    // One notice per line: main.tsx newline-terminates each startup warning.
+    ...(startupWarning ?? "").split("\n").filter(Boolean).map(text => ({ severity: "warning" as const, text })),
   ], [feedback, error, retryActionHint, mcpAuthWarning, mcpStartupWarnings, startupWarning]);
   const [copyNotice, setCopyNotice] = useState<ClipboardNotice | null>(null);
   const [queuedCommandNotice, setQueuedCommandNotice] = useState<string | null>(null);
@@ -2743,9 +2744,10 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
               // encrypted keys in config.json are preserved.
               void (async () => {
                 try {
-                  const { saveStatusBarLayout } = await import("./config/config.js");
-                  await saveStatusBarLayout(toStore);
+                  const { saveStatusBarLayout, formatConfigBackupNotice } = await import("./config/config.js");
+                  const backupPath = await saveStatusBarLayout(toStore);
                   setFeedback(withoutStatusBarSaveWarning);
+                  if (backupPath) reportNotice(formatConfigBackupNotice(backupPath), "warning");
                 } catch (error) {
                   // ConfigLockTimeoutError has no `code`, so name the reason only when there is one.
                   const code = (error as NodeJS.ErrnoException | undefined)?.code;
