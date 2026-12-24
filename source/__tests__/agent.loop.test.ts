@@ -558,6 +558,45 @@ describe("runAgentLoop", () => {
     });
   });
 
+  it.each([
+    [{ replace_all: true }, [
+      { type: "remove", lineNo: 1, text: "value" },
+      { type: "add", lineNo: 1, text: "changed" },
+      { type: "context", lineNo: 2, text: "between" },
+      { type: "remove", lineNo: 3, text: "value" },
+      { type: "add", lineNo: 3, text: "changed" },
+    ]],
+    [{ replace_all: true, occurrence: 1 }, undefined],
+    [{ replace_all: false }, undefined],
+  ])("previews an edit of repeated text with %o", async (extra, expectedDiff) => {
+    const targetFile = join(cwd, "note.txt");
+    await writeFile(targetFile, "value\nbetween\nvalue", "utf8");
+    const provider = new MockProvider([
+      [
+        { type: "tool_call_start", toolCallId: "edit-1", toolName: "edit_file" },
+        {
+          type: "tool_call_delta",
+          toolCallId: "edit-1",
+          argsJson: JSON.stringify({ path: targetFile, old_string: "value", new_string: "changed", ...extra }),
+        },
+        { type: "message_end", stopReason: "tool_use" },
+      ],
+      [{ type: "message_end", stopReason: "end_turn" }],
+    ]);
+    const conversation = new ConversationState();
+    conversation.setModel("gpt-4");
+    conversation.addUserMessage("rename it");
+    const toolRegistry = new ToolRegistry();
+    toolRegistry.register(createTool("edit_file", vi.fn(async () => ({ output: "edited", isError: false }))));
+    const confirmTool = vi.fn().mockResolvedValue("yes");
+
+    await collectEvents(
+      runAgentLoop({ provider, conversation, toolRegistry, model: "gpt-4", confirmTool, iterationsBudget: { remaining: 5, total: 5 } }),
+    );
+
+    expect(confirmTool.mock.calls[0]?.[2]).toEqual(expectedDiff);
+  });
+
   it("does not let interactive 'always' widen past the org permission floor", async () => {
     // With a floor of "ask", choosing "always" on the first write must NOT
     // auto-accept the next write: confirmation is requested for both tools.
