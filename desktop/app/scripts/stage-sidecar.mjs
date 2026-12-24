@@ -53,7 +53,22 @@ if (process.platform !== "win32") {
   fs.chmodSync(dest, 0o755);
 }
 
+const distributionMarker = path.join(outBinDir, "agav-distribution.json");
+fs.writeFileSync(
+  distributionMarker,
+  `${JSON.stringify(
+    {
+      managedBy: "agav-desktop",
+      updateHint: "This copy of Agav is updated by the app that installed it.",
+    },
+    null,
+    2,
+  )}\n`,
+  "utf8",
+);
+
 console.log(`Staged sidecar: ${source} -> ${dest}`);
+console.log(`Wrote distribution marker: ${distributionMarker}`);
 
 if (process.platform === "darwin") {
   const probe = spawn("codesign", ["--sign", "-", "--force", dest], { stdio: "inherit" });

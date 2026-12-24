@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
-import { app, BrowserWindow, nativeTheme, session, shell } from "electron";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { app, BrowserWindow, nativeImage, nativeTheme, session, shell } from "electron";
+import { PRODUCTION_CSP } from "../shared/security";
 import { registerIpcHandlers } from "./ipc";
 import { SidecarManager } from "./sidecar";
 
@@ -10,8 +12,7 @@ const devServerUrl = process.env.VITE_DEV_SERVER_URL;
 const sidecar = new SidecarManager();
 let mainWindow: BrowserWindow | null = null;
 
-function resolveAppIcon(): string | undefined {
-  const fileName = process.platform === "win32" ? "icon.ico" : "icon-512.png";
+function resolveAssetIcon(fileName: string): string | undefined {
   const candidates = app.isPackaged
     ? [path.join(process.resourcesPath, "icons", fileName)]
     : [
@@ -22,11 +23,45 @@ function resolveAppIcon(): string | undefined {
   return candidates.find((candidate) => fs.existsSync(candidate));
 }
 
+function resolveAppIcon(): string | undefined {
+  if (process.platform === "darwin") return undefined;
+  const fileName = process.platform === "win32" ? "icon.ico" : "icon-512.png";
+  return resolveAssetIcon(fileName);
+}
+
+const rendererEntryPath = path.resolve(__dirname, "../renderer/index.html");
+const rendererEntryUrl = pathToFileURL(rendererEntryPath);
+
+function normalizeFilePath(filePath: string): string {
+  const resolved = path.resolve(filePath);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
 function isAllowedNavigation(targetUrl: string): boolean {
-  if (isDev && devServerUrl) {
-    return targetUrl.startsWith(devServerUrl);
+  let parsed: URL;
+  try {
+    parsed = new URL(targetUrl);
+  } catch {
+    return false;
   }
-  return targetUrl.startsWith("file://");
+
+  if (isDev && devServerUrl) {
+    try {
+      return parsed.origin === new URL(devServerUrl).origin;
+    } catch {
+      return false;
+    }
+  }
+
+  if (parsed.protocol !== "file:" || parsed.origin !== rendererEntryUrl.origin) {
+    return false;
+  }
+
+  try {
+    return normalizeFilePath(fileURLToPath(parsed)) === normalizeFilePath(rendererEntryPath);
+  } catch {
+    return false;
+  }
 }
 
 function createMainWindow(): BrowserWindow {
@@ -73,7 +108,7 @@ function createMainWindow(): BrowserWindow {
   if (isDev && devServerUrl) {
     void win.loadURL(devServerUrl);
   } else {
-    void win.loadFile(path.join(__dirname, "../renderer/index.html"));
+    void win.loadFile(rendererEntryPath);
   }
 
   win.on("closed", () => {
@@ -85,9 +120,12 @@ function createMainWindow(): BrowserWindow {
 
 app.whenReady().then(() => {
   nativeTheme.themeSource = "dark";
-  if (process.platform === "darwin" && app.dock) {
-    const dockIcon = resolveAppIcon();
-    if (dockIcon) app.dock.setIcon(dockIcon);
+  if (!app.isPackaged && process.platform === "darwin" && app.dock) {
+    const dockIconPath = resolveAssetIcon("icon.icns");
+    if (dockIconPath) {
+      const dockIcon = nativeImage.createFromPath(dockIconPath);
+      if (!dockIcon.isEmpty()) app.dock.setIcon(dockIcon);
+    }
   }
 
   if (!isDev) {
@@ -95,9 +133,7 @@ app.whenReady().then(() => {
       callback({
         responseHeaders: {
           ...details.responseHeaders,
-          "Content-Security-Policy": [
-            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'",
-          ],
+          "Content-Security-Policy": [PRODUCTION_CSP],
         },
       });
     });

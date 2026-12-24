@@ -127,6 +127,7 @@ export function App() {
   const transcriptRef = useRef<HTMLElement | null>(null);
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
   const isNearBottomRef = useRef(true);
+  const activeRunIdRef = useRef<string | null>(null);
   const aboutRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -202,6 +203,9 @@ export function App() {
       );
 
       if (event.type === "exit") {
+        if (activeRunIdRef.current === event.runId) {
+          activeRunIdRef.current = null;
+        }
         setActiveRunId((current) => (current === event.runId ? null : current));
       }
     });
@@ -246,31 +250,39 @@ export function App() {
 
   async function handleSend() {
     const value = prompt.trim();
-    if (!value || activeRunId) return;
+    if (!value || activeRunIdRef.current) return;
 
+    const runId = crypto.randomUUID();
+    activeRunIdRef.current = runId;
+    isNearBottomRef.current = true;
+    setShowScrollBottom(false);
     setSubmitError(null);
     setPrompt("");
+    setActiveRunId(runId);
+    setTurns((prev) => [
+      ...prev,
+      {
+        id: runId,
+        prompt: value,
+        cwd,
+        stdout: "",
+        stderr: "",
+        status: "running",
+        exitCode: null,
+        durationMs: null,
+        errorMessage: null,
+      },
+    ]);
 
     try {
-      const { runId } = await window.agav.startPrompt({ prompt: value, cwd });
-      isNearBottomRef.current = true;
-      setShowScrollBottom(false);
-      setActiveRunId(runId);
-      setTurns((prev) => [
-        ...prev,
-        {
-          id: runId,
-          prompt: value,
-          cwd,
-          stdout: "",
-          stderr: "",
-          status: "running",
-          exitCode: null,
-          durationMs: null,
-          errorMessage: null,
-        },
-      ]);
+      await window.agav.startPrompt({ runId, prompt: value, cwd });
     } catch (err) {
+      if (activeRunIdRef.current === runId) {
+        activeRunIdRef.current = null;
+      }
+      setActiveRunId((current) => (current === runId ? null : current));
+      setTurns((prev) => prev.filter((turn) => turn.id !== runId));
+      setPrompt((current) => (current.trim() ? current : value));
       setSubmitError(err instanceof Error ? err.message : String(err));
     }
   }
@@ -311,7 +323,7 @@ export function App() {
     <div className="app-shell">
       <header className="topbar">
         <div className="topbar-left">
-          <img src={iconUrl} alt="" className="brand-icon" />
+          <img src={logoUrl} alt="" className="brand-icon" />
           <span className="brand-mark">Agav</span>
         </div>
 

@@ -165,10 +165,14 @@ body,
 }
 
 .brand-icon {
-  width: 22px;
-  height: 22px;
-  border-radius: 6px;
+  height: 20px;
+  width: auto;
+  object-fit: contain;
   flex-shrink: 0;
+}
+
+.dark .brand-icon {
+  filter: brightness(1.38) saturate(1.15);
 }
 
 .brand-mark {

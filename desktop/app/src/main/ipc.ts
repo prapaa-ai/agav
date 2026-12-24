@@ -52,12 +52,19 @@ export function registerIpcHandlers(
       }
 
       const cwd = typeof request?.cwd === "string" && request.cwd.trim() ? request.cwd.trim() : undefined;
-      const runId = sidecar.startPrompt(prompt, cwd, (streamEvent) => {
-        const win = getMainWindow();
-        if (win && !win.isDestroyed()) {
-          win.webContents.send(IPC_CHANNELS.promptEvent, streamEvent);
-        }
-      });
+      const requestedRunId =
+        typeof request?.runId === "string" && request.runId.trim() ? request.runId.trim() : undefined;
+      const runId = sidecar.startPrompt(
+        prompt,
+        cwd,
+        (streamEvent) => {
+          const win = getMainWindow();
+          if (win && !win.isDestroyed()) {
+            win.webContents.send(IPC_CHANNELS.promptEvent, streamEvent);
+          }
+        },
+        requestedRunId,
+      );
 
       return { runId };
     },

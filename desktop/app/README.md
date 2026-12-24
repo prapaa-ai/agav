@@ -22,6 +22,5 @@ Run inside `desktop/app/` with pnpm (`npm install` fails on pnpm's symlinked `no
 
 ## Sidecar resolution
 
-1. `AGAV_BIN` environment variable, if set and present.
-2. `resources/bin/agav.exe` (or `agav` on POSIX) inside packaged resources or `desktop/app/resources/bin/`.
-3. Repository root `build/cli.js` executed via `ELECTRON_RUN_AS_NODE=1` in development.
+1. Packaged builds always use `resources/bin/agav.exe` (or `agav` on POSIX).
+2. In development (`!app.isPackaged`): `AGAV_BIN` environment variable, then `desktop/app/resources/bin/agav[.exe]`, then repository root `build/cli.js` executed via `ELECTRON_RUN_AS_NODE=1`.

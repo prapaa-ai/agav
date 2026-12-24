@@ -26,6 +26,7 @@ export interface RuntimeInfo {
 }
 
 export interface PromptStartRequest {
+  runId?: string;
   prompt: string;
   cwd?: string;
 }

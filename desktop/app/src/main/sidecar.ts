@@ -44,20 +44,6 @@ function findRepoRoot(): string {
 export function resolveEngine(): ResolvedEngine {
   const binName = sidecarBinaryName();
 
-  const override = process.env.AGAV_BIN?.trim();
-  if (override) {
-    const exists = fs.existsSync(override);
-    return {
-      command: override,
-      baseArgs: [],
-      envOverlay: {},
-      displayPath: override,
-      mode: "override",
-      available: exists,
-      error: exists ? null : `AGAV_BIN does not exist: ${override}`,
-    };
-  }
-
   if (app.isPackaged) {
     const bundled = path.join(process.resourcesPath, "bin", binName);
     const exists = fs.existsSync(bundled);
@@ -69,6 +55,20 @@ export function resolveEngine(): ResolvedEngine {
       mode: "bundled",
       available: exists,
       error: exists ? null : `Bundled sidecar missing at ${bundled}`,
+    };
+  }
+
+  const override = process.env.AGAV_BIN?.trim();
+  if (override) {
+    const exists = fs.existsSync(override);
+    return {
+      command: override,
+      baseArgs: [],
+      envOverlay: {},
+      displayPath: override,
+      mode: "override",
+      available: exists,
+      error: exists ? null : `AGAV_BIN does not exist: ${override}`,
     };
   }
 
@@ -112,11 +112,24 @@ export function resolveEngine(): ResolvedEngine {
   };
 }
 
+const POSIX_SIGKILL_FALLBACK_MS = 2_000;
+
+function signalProcessGroup(pid: number, signal: NodeJS.Signals): boolean {
+  try {
+    process.kill(-pid, signal);
+    return true;
+  } catch {
+    // Process group already exited (ESRCH) or cannot be signaled.
+    return false;
+  }
+}
+
 function killProcessTree(child: ChildProcess): void {
   const pid = child.pid;
-  if (!pid || child.killed) return;
+  if (!pid) return;
 
   if (process.platform === "win32") {
+    if (child.killed) return;
     const killer = spawn("taskkill", ["/pid", String(pid), "/T", "/F"], {
       stdio: "ignore",
       windowsHide: true,
@@ -125,11 +138,18 @@ function killProcessTree(child: ChildProcess): void {
     return;
   }
 
-  try {
-    child.kill("SIGTERM");
-  } catch {
-    // Process already exited.
+  if (!signalProcessGroup(pid, "SIGTERM")) {
+    return;
   }
+
+  const killTimer = setTimeout(() => {
+    signalProcessGroup(pid, "SIGKILL");
+  }, POSIX_SIGKILL_FALLBACK_MS);
+  killTimer.unref();
+
+  child.once("close", () => {
+    clearTimeout(killTimer);
+  });
 }
 
 export class SidecarManager {
@@ -167,10 +187,11 @@ export class SidecarManager {
   private probeVersion(engine: ResolvedEngine): Promise<string | null> {
     return new Promise((resolve) => {
       const child = spawn(engine.command, [...engine.baseArgs, "--version"], {
-        env: { ...process.env, ...engine.envOverlay },
+        env: { ...process.env, AGAV_NO_UPDATE: "1", ...engine.envOverlay },
         stdio: ["ignore", "pipe", "ignore"],
         shell: false,
         windowsHide: true,
+        detached: process.platform !== "win32",
       });
 
       const decoder = new StringDecoder("utf8");
@@ -204,8 +225,12 @@ export class SidecarManager {
     prompt: string,
     cwd: string | undefined,
     emit: (event: PromptStreamEvent) => void,
+    requestedRunId?: string,
   ): string {
-    const runId = randomUUID();
+    const runId = requestedRunId || randomUUID();
+    if (this.activeRuns.has(runId)) {
+      throw new Error(`A run with id ${runId} is already active.`);
+    }
     const engine = resolveEngine();
     const effectiveCwd = cwd && fs.existsSync(cwd) ? cwd : this.getDefaultCwd();
     const startedAt = Date.now();
@@ -218,15 +243,16 @@ export class SidecarManager {
       return runId;
     }
 
-    const args = [...engine.baseArgs, "--print", "--stream", prompt];
-    const displayCommand = `agav --print --stream ${JSON.stringify(prompt)}`;
+    const args = [...engine.baseArgs, "--print", "--stream", "--", prompt];
+    const displayCommand = `agav --print --stream -- ${JSON.stringify(prompt)}`;
 
     const child = spawn(engine.command, args, {
       cwd: effectiveCwd,
-      env: { ...process.env, ...engine.envOverlay },
+      env: { ...process.env, AGAV_NO_UPDATE: "1", ...engine.envOverlay },
       stdio: ["ignore", "pipe", "pipe"],
       shell: false,
       windowsHide: true,
+      detached: process.platform !== "win32",
     });
 
     const active: ActiveRun = { child, aborted: false, startedAt };
@@ -274,6 +300,7 @@ export class SidecarManager {
   abort(runId: string): boolean {
     const active = this.activeRuns.get(runId);
     if (!active) return false;
+    if (active.aborted) return true;
     active.aborted = true;
     killProcessTree(active.child);
     return true;
