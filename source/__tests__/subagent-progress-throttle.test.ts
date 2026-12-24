@@ -34,7 +34,7 @@ describe("makeAgentProgressTracker throttling", () => {
     expect(callsBeforeFlush).toBe(seedCalls); // only the seed call
 
     // Advance the timer to trigger the flush.
-    vi.advanceTimersByTime(70);
+    vi.advanceTimersByTime(100);
 
     // Now exactly one more setState call should have been made (the coalesced batch).
     const callsAfterFlush = setState.mock.calls.length;
@@ -54,7 +54,7 @@ describe("makeAgentProgressTracker throttling", () => {
 
     onEvent({ type: "thinking", text: "Inspecting" });
     onEvent({ type: "thinking", text: " the code" });
-    vi.advanceTimersByTime(70);
+    vi.advanceTimersByTime(100);
 
     expect(state[0]!.thinkingText).toBe("Inspecting the code");
     expect(state[0]!.status).toBe("running");
@@ -75,7 +75,7 @@ describe("makeAgentProgressTracker throttling", () => {
       onEvent({ type: "tool_call_input_delta", toolCallId: "call-1", argsJson: "{\"path\":\"a.txt\"" });
       onEvent({ type: "tool_call_input_delta", toolCallId: "call-1", argsJson: ",\"content\":\"hi" });
       onEvent({ type: "tool_call_input_delta", toolCallId: "call-1", argsJson: " there\"}" });
-      vi.advanceTimersByTime(70);
+      vi.advanceTimersByTime(100);
 
       expect(parseSpy).toHaveBeenCalledTimes(1);
       const entry = state.find((e) => e.id === "sa-parse");
@@ -83,7 +83,7 @@ describe("makeAgentProgressTracker throttling", () => {
       expect(entry?.toolCalls[0]?.argsJson).toBe("{\"path\":\"a.txt\",\"content\":\"hi there\"}");
 
       onEvent({ type: "tool_result", toolName: "write_file", toolCallId: "call-1", output: "ok", isError: false });
-      vi.advanceTimersByTime(70);
+      vi.advanceTimersByTime(100);
       expect(parseSpy).toHaveBeenCalledTimes(1);
       expect(state.find((e) => e.id === "sa-parse")?.toolCalls[0]?.input).toEqual({ path: "a.txt", content: "hi there" });
     } finally {
@@ -110,7 +110,7 @@ describe("makeAgentProgressTracker throttling", () => {
     expect(state[0]!.toolCalls[0]).toMatchObject({ input: { path: "file-10" }, status: "done" });
     expect(state[0]!.toolCalls.at(-1)).toMatchObject({ toolCallId: "parallel", status: "running" });
     onEvent({ type: "tool_result", toolName: "read_file", toolCallId: "call-18", output: "failed", isError: true });
-    vi.advanceTimersByTime(70);
+    vi.advanceTimersByTime(100);
     expect(state[0]!.toolCalls.at(-2)!.status).toBe("error");
     expect(state[0]!.toolCalls.at(-1)!.status).toBe("running");
   });
