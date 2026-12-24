@@ -382,6 +382,7 @@ describe("find_files with a path or a list in the pattern", () => {
     ["src/**/*.ts", ["src/app.ts", "src/lib/deep/util.ts"]],
     ["src/*.ts", ["src/app.ts"]],
     ["./src/*.ts", ["src/app.ts"]],
+    [".//src//*.ts", ["src/app.ts"]],
     ["src/app.ts", ["src/app.ts"]],
     ["src/**", ["src/app.ts", "src/lib/README.md", "src/lib/deep/util.ts", "src/view.tsx"]],
     ["**/lib/**/*.ts", ["src/lib/deep/util.ts"]],

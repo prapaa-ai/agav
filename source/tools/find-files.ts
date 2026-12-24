@@ -144,7 +144,7 @@ export const findFilesTool: ToolDefinition = {
     const limit = requestedLimit ?? DEFAULT_MAX_RESULTS;
     // A backslash cannot be part of a file name on Windows, so there it separates directories.
     const rawPattern = platform() === "win32" ? String(input.pattern).replaceAll("\\", "/") : String(input.pattern);
-    const pattern = rawPattern.replace(/^(?:\.\/)+/, "");
+    const pattern = rawPattern.replace(/\/{2,}/g, "/").replace(/^(?:\.\/)+/, "");
     const jsMatcher = needsJsMatcher(pattern);
     const searchPath = resolve(String(input.path ?? "."));
     const displayPath = (path: string) => relativePaths
