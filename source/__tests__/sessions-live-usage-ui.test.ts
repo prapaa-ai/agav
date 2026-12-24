@@ -22,7 +22,7 @@ import { ToolRegistry } from "../tools/registry.js";
 
 // Only discovery and incidental disk writes are mocked: registration, delegated
 // execution, both agent loops, runtime checkpoints, and history are all real.
-vi.mock("../plugins/loader.js", () => ({ loadPlugins: async () => [] }));
+vi.mock("../plugins/loader.js", () => ({ loadPlugins: async () => ({ tools: [], failures: [] }) }));
 vi.mock("../agents/loader.js", () => ({ loadAgents: async () => [], getCachedAgents: () => [], setCachedAgents: vi.fn() }));
 vi.mock("../skills/loader.js", () => ({
 	loadSkills: async () => [skill],

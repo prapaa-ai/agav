@@ -17,7 +17,7 @@ import { createSubagentTool } from "../tools/subagent.js";
 
 vi.mock("../config/history.js", () => ({ saveSession: vi.fn() }));
 vi.mock("../config/session-state.js", () => ({ saveSessionState: vi.fn() }));
-vi.mock("../plugins/loader.js", () => ({ loadPlugins: async () => [] }));
+vi.mock("../plugins/loader.js", () => ({ loadPlugins: async () => ({ tools: [], failures: [] }) }));
 vi.mock("../skills/loader.js", () => ({ loadSkills: async () => [], getCachedSkills: () => [] }));
 vi.mock("../agents/loader.js", () => ({ loadAgents: async () => [], getCachedAgents: vi.fn(() => []), setCachedAgents: vi.fn() }));
 vi.mock("../utils/system-prompt.js", () => ({ refreshStableContext: async () => "", refreshVolatileContext: async () => ({ context: "" }), formatTurnContext: () => "" }));

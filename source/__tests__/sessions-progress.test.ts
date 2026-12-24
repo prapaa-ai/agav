@@ -13,7 +13,7 @@ import { ToolRegistry } from "../tools/registry.js";
 
 // Keep extension discovery out of the test, but use the real worker, loop,
 // approval broker, delegated-tool registration, and subagent implementation.
-vi.mock("../plugins/loader.js", () => ({ loadPlugins: async () => [] }));
+vi.mock("../plugins/loader.js", () => ({ loadPlugins: async () => ({ tools: [], failures: [] }) }));
 vi.mock("../skills/loader.js", () => ({ loadSkills: async () => [] }));
 vi.mock("../agents/loader.js", () => ({ loadAgents: async () => [] }));
 
