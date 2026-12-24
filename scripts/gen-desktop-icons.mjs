@@ -22,13 +22,12 @@ const PNG_SIZES = [16, 32, 48, 64, 128, 256, 512, 1024];
 const ICO_SIZES = [16, 32, 48, 64, 128, 256];
 const HICOLOR_SIZES = PNG_SIZES;
 
-// Apple ICNS PNG-backed chunk types (supported since macOS 10.7; v1 floor is macOS 13).
+// Apple ICNS PNG-backed chunk types (standard 10-entry macOS iconset: 16/32/128/256/512 @1x & @2x).
 const ICNS_ENTRIES = [
   { type: "icp4", size: 16 },
   { type: "ic11", size: 32 },   // 16×16 @2x
   { type: "icp5", size: 32 },
   { type: "ic12", size: 64 },   // 32×32 @2x
-  { type: "icp6", size: 64 },
   { type: "ic07", size: 128 },
   { type: "ic13", size: 256 },  // 128×128 @2x
   { type: "ic08", size: 256 },
@@ -40,7 +39,9 @@ const ICNS_ENTRIES = [
 const MACOS_CANVAS = 1024;
 const MACOS_BODY = 824; // 100 px transparent margin on each side per Apple HIG grid
 const MACOS_MARGIN = (MACOS_CANVAS - MACOS_BODY) / 2;
-const MACOS_SUPERELLIPSE_EXPONENT = 5.0;
+const MACOS_CORNER_RADIUS_RATIO = 0.2237; // Apple Big Sur+ continuous-corner rounded square
+const MACOS_CORNER_SMOOTHING = 0.6;
+const MACOS_CORNER_START_FACTOR = 1.52866483; // Transition offset from vertex (× corner radius)
 
 async function loadSharp() {
   try {
@@ -60,21 +61,61 @@ async function loadSharp() {
 }
 
 /**
- * Generates an SVG path approximating Apple's continuous rounded-square (squircle)
- * using a superellipse: |x/r|^n + |y/r|^n = 1.
+ * Generates an SVG path for Apple's Big Sur+ continuous-corner rounded square:
+ * flat straight edges transitioning with exact G2 curvature continuity (κ = 0 → κ = 1/r)
+ * via cubic Bézier ramps into a circular arc of radius r ≈ 22.37% of side length.
  */
-function buildSquirclePath(cx, cy, size, n = MACOS_SUPERELLIPSE_EXPONENT, segments = 160) {
-  const r = size / 2;
-  const pts = [];
-  for (let i = 0; i < segments; i++) {
-    const theta = (i / segments) * Math.PI * 2;
-    const cos = Math.cos(theta);
-    const sin = Math.sin(theta);
-    const x = cx + Math.sign(cos) * Math.pow(Math.abs(cos), 2 / n) * r;
-    const y = cy + Math.sign(sin) * Math.pow(Math.abs(sin), 2 / n) * r;
-    pts.push(`${i === 0 ? "M" : "L"} ${x.toFixed(2)} ${y.toFixed(2)}`);
-  }
-  return `${pts.join(" ")} Z`;
+function buildSquirclePath(cx, cy, size, radiusRatio = MACOS_CORNER_RADIUS_RATIO) {
+  const half = size / 2;
+  const r = size * radiusRatio;
+  const alpha = (45 * MACOS_CORNER_SMOOTHING * Math.PI) / 180;
+  const sinA = Math.sin(alpha);
+  const cosA = Math.cos(alpha);
+
+  // Arc endpoint measured inward from the square's corner vertex along tangent/normal axes.
+  const ex = r * (1 - sinA);
+  const ey = r * (1 - cosA);
+  // Unique closed-form G2 cubic Bézier matching tangent (cosA, sinA) and curvature 1/r at arc join.
+  const L = ey / sinA;
+  const p2x = ex + L * cosA;
+  const b = (3 * L * L) / (2 * r * sinA);
+  const p1x = p2x + b; // distance from vertex along straight edge
+  const p = Math.min(half, Math.max(MACOS_CORNER_START_FACTOR * r, p1x));
+
+  const fmt = (n) => n.toFixed(2);
+  // Local corner helper: vertex at (vx, vy), incoming unit vector (ix, iy) toward vertex,
+  // outgoing unit vector (ox, oy) away from vertex.
+  const corner = (vx, vy, ix, iy, ox, oy) => {
+    const pt = (alongIn, alongOut) =>
+      `${fmt(vx - ix * alongIn + ox * alongOut)} ${fmt(vy - iy * alongIn + oy * alongOut)}`;
+    const c1Start = pt(p1x, 0);
+    const c1End = pt(p2x, 0);
+    const arcStart = pt(ex, ey);
+    const arcEnd = pt(ey, ex);
+    const c2Start = pt(0, p2x);
+    const c2End = pt(0, p1x);
+    const segEnd = pt(0, p);
+    return [
+      `L ${pt(p, 0)}`,
+      `C ${c1Start} ${c1End} ${arcStart}`,
+      `A ${fmt(r)} ${fmt(r)} 0 0 1 ${arcEnd}`,
+      `C ${c2Start} ${c2End} ${segEnd}`,
+    ].join(" ");
+  };
+
+  const x0 = cx - half;
+  const y0 = cy - half;
+  const x1 = cx + half;
+  const y1 = cy + half;
+
+  return [
+    `M ${fmt(x0 + p)} ${fmt(y0)}`,
+    corner(x1, y0, 1, 0, 0, 1),   // top-right
+    corner(x1, y1, 0, 1, -1, 0),  // bottom-right
+    corner(x0, y1, -1, 0, 0, -1), // bottom-left
+    corner(x0, y0, 0, -1, 1, 0),  // top-left
+    "Z",
+  ].join(" ");
 }
 
 /**
@@ -101,8 +142,8 @@ function prepareSvgBuffer(masterSvg, size) {
   return Buffer.from(masterSvg, "utf-8");
 }
 
-async function renderFullBleedPng(sharp, masterSvg, size) {
-  const svgBuf = prepareSvgBuffer(masterSvg, size);
+async function renderFullBleedPng(sharp, masterSvg, size, opticalSize = size) {
+  const svgBuf = prepareSvgBuffer(masterSvg, opticalSize);
   return sharp(svgBuf, { density: Math.max(72, Math.ceil((size / 1024) * 72 * 2)) })
     .resize(size, size, { fit: "fill" })
     .png({ compressionLevel: 9, palette: false })
@@ -174,7 +215,7 @@ async function renderMacosPng(sharp, masterSvg, macosMasterBuf, size) {
 <svg xmlns="http://www.w3.org/2000/svg" width="${MACOS_CANVAS}" height="${MACOS_CANVAS}" viewBox="0 0 ${MACOS_CANVAS} ${MACOS_CANVAS}">
   <path d="${squircle}" fill="#ffffff"/>
 </svg>`;
-    const artBuf = await renderFullBleedPng(sharp, masterSvg, body);
+    const artBuf = await renderFullBleedPng(sharp, masterSvg, body, size);
     const framedArt = await sharp({
       create: { width: MACOS_CANVAS, height: MACOS_CANVAS, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } },
     })
