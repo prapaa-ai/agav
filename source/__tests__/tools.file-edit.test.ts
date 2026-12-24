@@ -63,3 +63,52 @@ describe("edit_file occurrence selection", () => {
     }
   });
 });
+
+describe("edit_file replace_all", () => {
+  it("replaces every exact match in one write, with one undo entry and the full diff", async () => {
+    const result = await editFileTool.execute({ path, old_string: "  target", new_string: "  fixed", replace_all: true });
+    expect(result.isError).toBe(false);
+    expect(await readFile(path, "utf-8")).toBe("first\n  fixed\nsecond\n  fixed\n");
+    expect(result.output).toContain("replaced 2 occurrences");
+    expect(result.diffLines).toEqual(expect.arrayContaining([
+      { type: "remove", lineNo: 2, text: "  target" },
+      { type: "add", lineNo: 2, text: "  fixed" },
+      { type: "remove", lineNo: 4, text: "  target" },
+      { type: "add", lineNo: 4, text: "  fixed" },
+    ]));
+    expect(pushUndo).toHaveBeenCalledExactlyOnceWith(path, "edit_file");
+  });
+
+  it("reports a single replacement and keeps $ patterns literal", async () => {
+    const result = await editFileTool.execute({ path, old_string: "second", new_string: "$& $1 $$", replace_all: true });
+    expect(result.isError).toBe(false);
+    expect(result.output).toContain("replaced 1 occurrence");
+    expect(result.output).not.toContain("occurrences");
+    expect(await readFile(path, "utf-8")).toBe("first\n  target\n$& $1 $$\n  target\n");
+  });
+
+  it.each([
+    [{ replace_all: true, occurrence: 1 }, "not both"],
+    [{ replace_all: "yes" }, "replace_all must be true or false"],
+  ])("rejects %o without writing", async (extra, message) => {
+    const result = await editFileTool.execute({ path, old_string: "  target", new_string: "  fixed", ...extra });
+    expect(result.isError).toBe(true);
+    expect(result.output).toContain(message);
+    expect(await readFile(path, "utf-8")).toBe(original);
+    expect(pushUndo).not.toHaveBeenCalled();
+  });
+
+  it("gives the usual not-found error when nothing matches", async () => {
+    const result = await editFileTool.execute({ path, old_string: "missing", new_string: "x", replace_all: true });
+    expect(result.isError).toBe(true);
+    expect(result.output).toContain("String not found");
+    expect(pushUndo).not.toHaveBeenCalled();
+  });
+
+  it("leaves the default behaviour unchanged when replace_all is false", async () => {
+    const result = await editFileTool.execute({ path, old_string: "  target", new_string: "  fixed", replace_all: false });
+    expect(result.isError).toBe(true);
+    expect(result.output).toContain("Found 2 occurrences");
+    expect(await readFile(path, "utf-8")).toBe(original);
+  });
+});

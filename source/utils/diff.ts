@@ -96,6 +96,15 @@ export function findEditOccurrence(fileContent: string, oldString: string, occur
   return { position, count };
 }
 
+/**
+ * Replaces every non-overlapping exact match, scanning left to right as
+ * findEditOccurrence counts them. split/join keeps `$` patterns in
+ * newString literal.
+ */
+export function replaceEveryMatch(content: string, oldString: string, newString: string): string {
+  return content.split(oldString).join(newString);
+}
+
 export function computeEditDiffAt(
   fileContent: string,
   oldString: string,

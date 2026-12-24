@@ -1,7 +1,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { ToolDefinition, ToolResult } from "./types.js";
-import { computeEditDiffAt, findEditOccurrence } from "../utils/diff.js";
+import { computeDiff, computeEditDiffAt, findEditOccurrence, replaceEveryMatch } from "../utils/diff.js";
 import { pushUndo } from "../utils/undo.js";
 import { withFileMutationLock } from "../utils/file-mutation-lock.js";
 
@@ -11,7 +11,8 @@ export const editFileTool: ToolDefinition = {
     description:
       "Make a surgical edit to a file by replacing a specific string with a new string. " +
       "The old_string must match exactly (including whitespace and indentation). " +
-      "Supply occurrence to select one exact match when the text appears more than once. Use read_file first.",
+      "Supply occurrence to select one exact match when the text appears more than once, " +
+      "or replace_all to replace every exact match in one edit. Use read_file first.",
     inputSchema: {
       type: "object",
       properties: {
@@ -21,7 +22,7 @@ export const editFileTool: ToolDefinition = {
         },
         old_string: {
           type: "string",
-          description: "The exact string to find and replace (must be unique unless occurrence is supplied)",
+          description: "The exact string to find and replace (must be unique unless occurrence or replace_all is supplied)",
         },
         new_string: {
           type: "string",
@@ -31,6 +32,10 @@ export const editFileTool: ToolDefinition = {
           type: "integer",
           minimum: 1,
           description: "One-based index of the exact match to replace",
+        },
+        replace_all: {
+          type: "boolean",
+          description: "Replace every exact match of old_string. Cannot be combined with occurrence.",
         },
       },
       required: ["path", "old_string", "new_string"],
@@ -42,6 +47,13 @@ export const editFileTool: ToolDefinition = {
     const oldString = String(input.old_string);
     const newString = String(input.new_string);
     const occurrence = input.occurrence;
+    const replaceAll = input.replace_all;
+    if (replaceAll !== undefined && typeof replaceAll !== "boolean") {
+      return { output: "replace_all must be true or false", isError: true };
+    }
+    if (replaceAll === true && occurrence !== undefined) {
+      return { output: "Pass either replace_all or occurrence, not both.", isError: true };
+    }
     if (occurrence !== undefined && (
       typeof occurrence !== "number" || !Number.isSafeInteger(occurrence) || occurrence < 1
     )) {
@@ -61,6 +73,18 @@ export const editFileTool: ToolDefinition = {
           return {
             output: `String not found in ${filePath}. Make sure old_string matches exactly, including whitespace.`,
             isError: true,
+          };
+        }
+
+        if (replaceAll === true) {
+          const updated = replaceEveryMatch(content, oldString, newString);
+          const diffLines = computeDiff(content, updated);
+          await pushUndo(filePath, "edit_file");
+          await writeFile(filePath, updated, "utf-8");
+          return {
+            output: `${filePath}: replaced ${count} occurrence${count === 1 ? "" : "s"}`,
+            isError: false,
+            diffLines,
           };
         }
 
