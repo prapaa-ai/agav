@@ -21,7 +21,7 @@ import ContextWindowPrompt from "./components/context-window-prompt.js";
 import { DEFAULT_UNKNOWN_CONTEXT_WINDOW } from "./agent/loop.js";
 import { blanketApprovalForbidden } from "./agent/confirmation-queue.js";
 import ToolDetailPanel from "./components/tool-detail-panel.js";
-import PlanDetailPanel from "./components/plan-detail-panel.js";
+import PlanDetailPanel, { PlanSummary } from "./components/plan-detail-panel.js";
 import type { Plan } from "./agent/planner.js";
 import SubagentDisplay from "./components/subagent-display.js";
 import { makeAgentProgressTracker } from "./agent/subagent-progress.js";
@@ -2246,20 +2246,8 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
           </Text>
         );
       })}
-      {(() => {
-        const done = plan.steps.filter((s) => s.status === "done").length;
-        const total = plan.steps.length;
-        const progress = done === total
-          ? <Text color="green">{`  ✓ All ${total} steps complete`}</Text>
-          : <Text dimColor>{`  ${done}/${total} complete`}</Text>;
-        if (showPlanDetail || !planDetailKey) return progress;
-        return (
-          <>
-            {progress}
-            <Text dimColor italic>{`  ${planDetailKey} full plan`}</Text>
-          </>
-        );
-      })()}
+      <PlanSummary plan={plan} />
+      {!showPlanDetail && planDetailKey && <Text dimColor italic>{`  ${planDetailKey} full plan`}</Text>}
     </Box>
   ), [planDetailKey, showPlanDetail]);
 
