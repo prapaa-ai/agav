@@ -60,6 +60,37 @@ describe("makeAgentProgressTracker throttling", () => {
     expect(state[0]!.status).toBe("running");
   });
 
+  it("parses tool input only when complete, not on every delta", () => {
+    let state: SubagentProgress[] = [];
+    const onEvent = makeAgentProgressTracker("sa-parse", "Agent", "task", (updater) => {
+      state = updater(state);
+    });
+
+    const realParse = JSON.parse;
+    const parseSpy = vi.fn((text: string) => realParse(text));
+    vi.stubGlobal("JSON", { ...JSON, parse: parseSpy });
+
+    try {
+      onEvent({ type: "tool_call_start", toolName: "write_file", toolCallId: "call-1" });
+      onEvent({ type: "tool_call_input_delta", toolCallId: "call-1", argsJson: "{\"path\":\"a.txt\"" });
+      onEvent({ type: "tool_call_input_delta", toolCallId: "call-1", argsJson: ",\"content\":\"hi" });
+      onEvent({ type: "tool_call_input_delta", toolCallId: "call-1", argsJson: " there\"}" });
+      vi.advanceTimersByTime(70);
+
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+      const entry = state.find((e) => e.id === "sa-parse");
+      expect(entry?.toolCalls[0]?.input).toEqual({ path: "a.txt", content: "hi there" });
+      expect(entry?.toolCalls[0]?.argsJson).toBe("{\"path\":\"a.txt\",\"content\":\"hi there\"}");
+
+      onEvent({ type: "tool_result", toolName: "write_file", toolCallId: "call-1", output: "ok", isError: false });
+      vi.advanceTimersByTime(70);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+      expect(state.find((e) => e.id === "sa-parse")?.toolCalls[0]?.input).toEqual({ path: "a.txt", content: "hi there" });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("retains recent tools across model messages and matches concurrent calls by ID", () => {
     let state: SubagentProgress[] = [];
     const onEvent = makeAgentProgressTracker("skill-1", "Skill", "inspect", (updater) => {

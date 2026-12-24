@@ -114,8 +114,9 @@ export function makeAgentProgressTracker(
           toolCalls: e.toolCalls.map((tc) => {
             if (tc.toolCallId !== event.toolCallId) return tc;
             const argsJson = (tc.argsJson ?? "") + event.argsJson;
+            if (!argsJson.trimEnd().endsWith("}")) return { ...tc, argsJson };
             try {
-              return { ...tc, argsJson, input: JSON.parse(argsJson) };
+              return { ...tc, argsJson, input: JSON.parse(argsJson) as Record<string, unknown> };
             } catch {
               return { ...tc, argsJson };
             }
@@ -139,8 +140,14 @@ export function makeAgentProgressTracker(
               .find(({ tc }) => tc.toolName === event.toolName && tc.status === "running")?.i ?? -1;
           return {
             ...e,
-            toolCalls: e.toolCalls.map((tc, i) => i === index
-              ? { ...tc, status: event.isError ? "error" : "done", result: event.output, diffLines: event.diffLines } : tc),
+            toolCalls: e.toolCalls.map((tc, i) => {
+              if (i !== index) return tc;
+              let input = tc.input;
+              if (tc.argsJson && (!input || Object.keys(input).length === 0)) {
+                try { input = JSON.parse(tc.argsJson) as Record<string, unknown>; } catch { }
+              }
+              return { ...tc, input, status: event.isError ? "error" : "done", result: event.output, diffLines: event.diffLines };
+            }),
           };
         });
         break;
