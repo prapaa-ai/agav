@@ -14,11 +14,11 @@ Run inside `desktop/app/` with pnpm (`npm install` fails on pnpm's symlinked `no
 | `build` | Compiles main, preload, and renderer bundles into `out/` |
 | `typecheck` | Runs TypeScript checks for renderer and Node configs |
 | `start` | Builds production bundles and launches Electron |
-| `stage:sidecar` | Copies a compiled `agav` binary into `resources/bin/` |
-| `package:dir` | Builds and outputs the unpacked app directory into `release/` without creating an installer |
-| `package:win` | Builds and packages the Windows x64 NSIS installer into `release/` |
-| `package:mac` | Configured for macOS arm64 DMG and ZIP (untested) |
-| `package:linux` | Configured for Linux x64 AppImage and deb (untested) |
+| `stage:sidecar` | Copies a compiled `agav` binary into `resources/bin/` and writes `agav-distribution.json` for #1430 |
+| `package:dir` | Verifies the staged host sidecar (`check-sidecar.mjs`), builds, and outputs the unpacked app directory into `release/` |
+| `package:win` | Verifies `resources/bin/agav.exe` (`check-sidecar.mjs`), builds, and packages the Windows x64 NSIS installer into `release/` |
+| `package:mac` | Verifies `resources/bin/agav` (`check-sidecar.mjs`); configured for macOS arm64 DMG and ZIP (untested) |
+| `package:linux` | Verifies `resources/bin/agav` (`check-sidecar.mjs`); configured for Linux x64 AppImage and deb (untested) |
 
 ## Sidecar resolution
 
