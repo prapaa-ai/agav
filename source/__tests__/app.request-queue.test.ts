@@ -83,6 +83,40 @@ describe("request queuing", () => {
     }
   });
 
+  it("queues one tick during a direct non-loop turn after a loop turn ends", async () => {
+    boundary.submit.mockReset().mockResolvedValue(true);
+    const ui = await mount();
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      await boundary.handleSubmit!("/loop 30s run tests");
+      vi.advanceTimersByTime(30_000);
+      await vi.waitFor(() => expect(boundary.submit).toHaveBeenCalledTimes(1));
+      boundary.busy = true;
+      ui.rerender();
+      await ui.instance.waitUntilRenderFlush();
+      boundary.busy = false;
+      ui.rerender();
+      await ui.instance.waitUntilRenderFlush();
+
+      // Scheduled turns bypass handleSubmit and only change the agent's loading state.
+      boundary.busy = true;
+      ui.rerender();
+      await ui.instance.waitUntilRenderFlush();
+      vi.advanceTimersByTime(60_000);
+      expect(getLoopStatus()).toMatchObject({ tickCount: 2, skippedCount: 1 });
+      expect(boundary.submit).toHaveBeenCalledTimes(1);
+
+      boundary.busy = false;
+      ui.rerender();
+      await vi.waitFor(() => expect(boundary.submit).toHaveBeenCalledTimes(2));
+    } finally {
+      stopActiveLoop();
+      vi.useRealTimers();
+      boundary.busy = false;
+      ui.instance.unmount();
+    }
+  });
+
   it("dispatches /job list, /job stop and bare /branch mid-turn but queues disruptive variants", async () => {
     boundary.busy = true;
     const execute = vi.spyOn(CommandRegistry.prototype, "execute").mockImplementation(async input => ({ type: "message", text: `Executed ${input}` }));

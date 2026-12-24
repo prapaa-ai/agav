@@ -455,6 +455,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     iterationsBudget
   } = useAgent(activeProvider, config, resumeMessages, resumeSessionId, resumeTokenUsage, resumeCompacted, resumeSessionName, resumeRuntime, resumePermissionMode, resumeUsageAttribution, resumeExportContext);
 
+  if (loadingRef.current && !isLoading) loopTurnRef.current = false;
   loadingRef.current = isLoading;
 
   // Footer workspace segment: refreshed whenever a turn finishes (and once at
