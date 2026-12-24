@@ -1,6 +1,6 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { homedir, platform } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { ensureDir } from "../utils/fs.js";
 import { decrypt, encrypt, isEncrypted } from "../utils/encrypt.js";
 import { loadOrgPolicy, applyOrgConfig, applyGatewayToken } from "./org-config.js";
@@ -179,6 +179,148 @@ export interface AgavConfig {
 
 const AGAV_DIR = join(homedir(), ".agav");
 const CONFIG_PATH = join(AGAV_DIR, "config.json");
+
+/** A config file that exists but could not be parsed, so its settings were ignored. */
+export interface ConfigFileProblem {
+  path: string;
+  reason: string;
+}
+
+// Latest parse problem per config path. Every load refreshes the entries for the
+// files it reads, so a file the user has repaired stops being reported.
+const configFileProblems = new Map<string, string>();
+
+/** Config files the most recent load found unparseable and therefore ignored. */
+export function getConfigFileProblems(): ConfigFileProblem[] {
+  return [...configFileProblems].map(([path, reason]) => ({ path, reason }));
+}
+
+/** One startup warning covering every ignored config file, or undefined when all parsed. */
+export function formatConfigFileWarning(problems: readonly ConfigFileProblem[]): string | undefined {
+  if (problems.length === 0) return undefined;
+  const files = problems.map(({ path, reason }) => `${path}: ${reason}`).join("; ");
+  return `Ignoring invalid config ${files}. ${problems.length === 1 ? "Its" : "Their"} settings are not applied until the JSON is fixed.`;
+}
+
+/** Notice for a save that had to move an unparseable global config out of the way. */
+export function formatConfigBackupNotice(backupPath: string): string {
+  return `The invalid config.json was kept as ${basename(backupPath)} before new settings were saved to ${CONFIG_PATH}.`;
+}
+
+/**
+ * Find the first JSON syntax error in `text` and say what was expected there.
+ * JSON.parse messages differ between runtimes, often carry no position, and can
+ * quote part of the file (possibly a credential), so warnings use this instead.
+ * Returns undefined when the scan finds nothing wrong.
+ */
+function locateJsonError(text: string): { offset: number; expected: string } | undefined {
+  let i = 0;
+  let error: { offset: number; expected: string } | undefined;
+  const fail = (expected: string): never => {
+    error = { offset: i, expected };
+    throw new SyntaxError(expected);
+  };
+  const skipWhitespace = () => {
+    while (i < text.length && " \t\n\r".includes(text[i]!)) i++;
+  };
+  const readString = () => {
+    i++; // opening quote
+    for (;;) {
+      const ch = text[i];
+      if (ch === undefined || ch < " ") fail("a closing double quote");
+      i++;
+      if (ch === '"') return;
+      if (ch !== "\\") continue;
+      const escape = /^(?:["\\/bfnrt]|u[0-9a-fA-F]{4})/.exec(text.slice(i, i + 5));
+      if (!escape) fail("a valid escape sequence");
+      i += escape![0].length;
+    }
+  };
+  const readValue = () => {
+    skipWhitespace();
+    const ch = text[i];
+    if (ch === "{" || ch === "[") {
+      const close = ch === "{" ? "}" : "]";
+      i++;
+      skipWhitespace();
+      if (text[i] === close) { i++; return; }
+      for (;;) {
+        if (ch === "{") {
+          skipWhitespace();
+          if (text[i] !== '"') fail("a double-quoted property name");
+          readString();
+          skipWhitespace();
+          if (text[i] !== ":") fail("':'");
+          i++;
+        }
+        readValue();
+        skipWhitespace();
+        if (text[i] === close) { i++; return; }
+        if (text[i] !== ",") fail(`',' or '${close}'`);
+        i++;
+      }
+    }
+    if (ch === '"') { readString(); return; }
+    const token = /^(?:true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)/.exec(text.slice(i, i + 64));
+    if (!token) fail("a value");
+    i += token![0].length;
+  };
+  try {
+    readValue();
+    skipWhitespace();
+    if (i < text.length) fail("the end of the file");
+  } catch {
+    return error;
+  }
+  return undefined;
+}
+
+/** Describe why `raw` is not valid JSON, with line and column, without quoting the file. */
+function describeParseError(raw: string): string {
+  const located = locateJsonError(raw);
+  if (!located) return "not valid JSON";
+  const before = raw.slice(0, located.offset);
+  const line = before.split("\n").length;
+  const column = before.length - before.lastIndexOf("\n");
+  return `expected ${located.expected} at line ${line} column ${column}`;
+}
+
+/** Parse a config file's text, rejecting anything that is not a JSON object. */
+function parseConfigObject(raw: string): Record<string, unknown> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error(describeParseError(raw));
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error("expected a JSON object at the top level");
+  }
+  return parsed as Record<string, unknown>;
+}
+
+/**
+ * Read one config file for loading. A missing or unreadable file yields {} as
+ * before; a file that exists but does not parse also yields {}, and the reason
+ * is kept for getConfigFileProblems() so startup can warn about it.
+ */
+async function readConfigFile(path: string): Promise<Record<string, unknown>> {
+  let raw: string;
+  try {
+    raw = await readFile(path, "utf-8");
+  } catch {
+    configFileProblems.delete(path);
+    return {};
+  }
+  try {
+    const parsed = parseConfigObject(raw);
+    configFileProblems.delete(path);
+    return parsed;
+  } catch (error) {
+    configFileProblems.set(path, (error as Error).message);
+    return {};
+  }
+}
 
 /**
  * Expand a leading `~` to the home directory. Users naturally write `~/...` for
@@ -459,6 +601,9 @@ async function ensureProjectConfigTemplate(): Promise<void> {
   try {
     const raw = await readFile(projectPath, "utf-8");
     const parsed = JSON.parse(raw) as Record<string, unknown>;
+    // Valid JSON that is not an object (`[]`, `null`) is as unusable as a syntax
+    // error: leave it for the user to fix rather than rewriting it.
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return;
     // Refresh shipped metadata after upgrades while preserving user settings,
     // but avoid rewriting committed config files when nothing changed.
     if (JSON.stringify(parsed.template) === JSON.stringify(PROJECT_CONFIG_TEMPLATE)) {
@@ -652,11 +797,7 @@ export function getSessionConfigOverridePaths(): string[][] {
  * resolution.
  */
 export async function loadGlobalConfig(): Promise<AgavConfig> {
-  let globalConfig: Partial<AgavConfig> = {};
-  try {
-    const raw = await readFile(CONFIG_PATH, "utf-8");
-    globalConfig = JSON.parse(raw);
-  } catch {}
+  const globalConfig = await readConfigFile(CONFIG_PATH) as Partial<AgavConfig>;
   const merged = deepMerge(
     { ...DEFAULT_CONFIG } as unknown as Record<string, unknown>,
     globalConfig as unknown as Record<string, unknown>,
@@ -698,19 +839,10 @@ function resolveApiKey(
  */
 export async function loadConfig({ writeTemplate = true } = {}): Promise<AgavConfig> {
   if (writeTemplate) await ensureProjectConfigTemplate();
-  let globalConfig: Partial<AgavConfig> = {};
-  try {
-    const raw = await readFile(CONFIG_PATH, "utf-8");
-    globalConfig = JSON.parse(raw);
-  } catch {}
+  const globalConfig = await readConfigFile(CONFIG_PATH) as Partial<AgavConfig>;
 
-  let projectConfig: Partial<AgavConfig> = {};
-  try {
-    const projectPath = join(process.cwd(), ".agav", "config.json");
-    const raw = await readFile(projectPath, "utf-8");
-    const { template: _template, ...values } = JSON.parse(raw) as Record<string, unknown>;
-    projectConfig = values as Partial<AgavConfig>;
-  } catch {}
+  const { template: _template, ...projectValues } = await readConfigFile(join(process.cwd(), ".agav", "config.json"));
+  const projectConfig = projectValues as Partial<AgavConfig>;
 
   // Strip sensitive fields that could redirect credentials or escalate permissions.
   for (const key of PROJECT_CONFIG_DENY) {
@@ -826,6 +958,8 @@ async function writeConfigAtomic(data: Record<string, unknown>): Promise<void> {
   try {
     await writeFile(tmpPath, serialized, { mode: 0o600, flag: "wx" });
     await rename(tmpPath, CONFIG_PATH);
+    // The file on disk is valid again; drop any problem an earlier load recorded.
+    configFileProblems.delete(CONFIG_PATH);
   } catch (err) {
     await unlink(tmpPath).catch(() => {});
     throw err;
@@ -833,31 +967,41 @@ async function writeConfigAtomic(data: Record<string, unknown>): Promise<void> {
 }
 
 /**
- * Read the raw on-disk global config object. A missing file (ENOENT) or
- * unparseable JSON yields {} (there is nothing to preserve). Any OTHER read
- * failure (EACCES, EIO, …) is rethrown: callers that merge onto the existing
- * file to preserve credential references must not mistake "could not read" for
- * "no existing config" and then drop those references.
+ * Read the raw on-disk global config object ahead of a write that replaces the
+ * file. A missing file (ENOENT) yields {} (there is nothing to preserve). A file
+ * that exists but does not parse also yields {}, but only after its exact bytes
+ * have been written to `config.json.bak-<timestamp>`, so the write never
+ * destroys settings the user can still repair by hand; `backupPath` names that
+ * copy. The backup may hold API keys, so it is created 0600 and exclusively
+ * (never over an existing file or through a symlink). A failed backup or any
+ * OTHER read failure (EACCES, EIO, …) is rethrown: callers that merge onto the
+ * existing file to preserve credential references must not mistake "could not
+ * read" for "no existing config" and then drop those references.
  */
-async function readStoredConfig(): Promise<Record<string, unknown>> {
-  let raw: string;
+async function readStoredConfig(): Promise<{ stored: Record<string, unknown>; backupPath?: string }> {
+  let raw: Buffer;
   try {
-    raw = await readFile(CONFIG_PATH, "utf-8");
+    raw = await readFile(CONFIG_PATH);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return {};
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return { stored: {} };
     throw err;
   }
   try {
-    const parsed = JSON.parse(raw);
-    return typeof parsed === "object" && parsed !== null ? parsed as Record<string, unknown> : {};
+    return { stored: parseConfigObject(raw.toString("utf-8")) };
   } catch {
-    return {}; // corrupt JSON: treat as empty (the file is effectively replaced)
+    const backupPath = `${CONFIG_PATH}.bak-${new Date().toISOString().replace(/[:.]/g, "-")}`;
+    await writeFile(backupPath, raw, { mode: 0o600, flag: "wx" });
+    return { stored: {}, backupPath };
   }
 }
 
-/** Persist config with API keys encrypted in-file, never in an OS store. */
-export async function saveConfig(config: AgavConfig): Promise<void> {
-  await withConfigLock(async () => {
+/**
+ * Persist config with API keys encrypted in-file, never in an OS store.
+ * Resolves to the backup path when an unparseable config.json had to be copied
+ * aside first (see readStoredConfig), otherwise undefined.
+ */
+export async function saveConfig(config: AgavConfig): Promise<string | undefined> {
+  return withConfigLock(async () => {
     const { anthropicApiKey, openaiApiKey, openrouterApiKey, nvidiaApiKey, deepseekApiKey, geminiApiKey, ollamaApiKey, ...safe } = config;
     const out: Record<string, unknown> = { ...safe };
 
@@ -865,8 +1009,8 @@ export async function saveConfig(config: AgavConfig): Promise<void> {
     // stored value (and drop it entirely when the path is absent on disk), so a
     // save never bakes a transient override into config.json.
     const overridden = new Set<string>();
+    const { stored: existing, backupPath } = await readStoredConfig();
     if (sessionConfigOverrides) {
-      const existing = await readStoredConfig();
       for (const { path } of sessionConfigOverrides.entries) {
         overridden.add(path[0]!);
         let storedValue: unknown = existing;
@@ -897,6 +1041,7 @@ export async function saveConfig(config: AgavConfig): Promise<void> {
     if (geminiApiKey && !overridden.has("geminiApiKey")) out.geminiApiKey = encrypt(geminiApiKey);
     if (ollamaApiKey && !overridden.has("ollamaApiKey")) out.ollamaApiKey = encrypt(ollamaApiKey);
     await writeConfigAtomic(out);
+    return backupPath;
   });
 }
 
@@ -1011,16 +1156,20 @@ export async function withConfigLock<T>(fn: () => Promise<T>): Promise<T> {
  * never leave a truncated, unparseable config.
  *
  * `undefined` removes the key, restoring the default footer.
+ *
+ * Resolves to the backup path when an unparseable config.json had to be copied
+ * aside first (see readStoredConfig), otherwise undefined.
  */
 export async function saveStatusBarLayout(
   layout: import("./status-bar-layout.js").StatusBarLayout | undefined,
-): Promise<void> {
+): Promise<string | undefined> {
   // Held under the shared config lock so a concurrent saveConfig
   // cannot read a stale copy and clobber this layout change (or vice versa).
-  await withConfigLock(async () => {
-    // A missing/corrupt file resolves to {} (effectively replaced); a real read
-    // error (EACCES/EIO) propagates rather than silently discarding existing keys.
-    const stored = await readStoredConfig();
+  return withConfigLock(async () => {
+    // A missing file resolves to {}; a corrupt one is backed up first and then
+    // replaced; a real read error (EACCES/EIO) propagates rather than silently
+    // discarding existing keys.
+    const { stored, backupPath } = await readStoredConfig();
     if (layout === undefined) {
       delete stored.statusBar;
     } else {
@@ -1028,6 +1177,7 @@ export async function saveStatusBarLayout(
     }
     // Preserve stored values; the temp+rename write stays atomic.
     await writeConfigAtomic(stored);
+    return backupPath;
   });
 }
 
