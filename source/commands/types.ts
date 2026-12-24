@@ -96,6 +96,7 @@ export interface CommandContext {
    * Resolves true when the invocation was accepted, false when it was rejected.
    */
   submit: (text: string, extraBlocks?: ContentBlock[], displayText?: string, followUpMessages?: DisplayMessage[], invocationReason?: InvocationReason) => Promise<boolean>
+  isLoopPending?: () => boolean
   handleSubmit: (text: string, invocationReason?: InvocationReason) => void
   toolRegistry: ToolRegistry
   addTokenUsage: (usage: TokenUsage) => void
