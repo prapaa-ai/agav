@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-vi.mock("../config/memory.js", () => ({ loadMemories: vi.fn(async () => []), saveMemory: vi.fn(), deleteMemory: vi.fn(async () => true), deleteAllMemories: vi.fn(), getProjectMemoryPath: vi.fn() }));
+vi.mock("../config/memory.js", () => ({ loadMemories: vi.fn(async () => []), saveMemory: vi.fn(), writeMemory: vi.fn(async () => ({ id: "prefer-tabs", updated: false })), deleteMemory: vi.fn(async () => true), deleteAllMemories: vi.fn(), getProjectMemoryPath: vi.fn() }));
 vi.mock("../config/scheduler.js", async (importOriginal) => ({ ...await importOriginal<typeof import("../config/scheduler.js")>(), loadScheduledTasks: vi.fn(async () => []), addScheduledTask: vi.fn(async () => ({ id: "task" })), removeScheduledTask: vi.fn(async () => true), setTaskEnabled: vi.fn(async () => true) }));
 vi.mock("../config/history.js", () => ({ listSessions: vi.fn(async () => []), loadSession: vi.fn(), renameSession: vi.fn(), deleteSession: vi.fn() }));
 vi.mock("../skills/loader.js", () => ({ loadAllSkills: vi.fn(async () => []), getSkill: vi.fn() }));
@@ -7,7 +7,7 @@ vi.mock("../agents/loader.js", () => ({ loadAgents: vi.fn(async () => []), setCa
 import { CommandRegistry } from "../commands/registry.js";
 import { openResourceManager } from "../commands/resource-manager.js";
 import type { CommandContext } from "../commands/types.js";
-import { saveMemory, deleteMemory } from "../config/memory.js";
+import { writeMemory, deleteMemory } from "../config/memory.js";
 import { addScheduledTask, removeScheduledTask, setTaskEnabled } from "../config/scheduler.js";
 
 const context = (interactive: boolean, isLoading = false) => ({
@@ -40,7 +40,7 @@ describe("resource command compatibility", () => {
     const registry = new CommandRegistry();
     const ctx = context(true);
     expect(await registry.execute("/memory add prefer tabs", ctx)).toMatchObject({ type: "message", text: "Saved memory: prefer-tabs" });
-    expect(saveMemory).toHaveBeenCalledWith({ name: "prefer-tabs", description: "prefer tabs", type: "feedback", content: "prefer tabs" });
+    expect(writeMemory).toHaveBeenCalledWith({ name: "prefer tabs", description: "prefer tabs", type: "feedback", content: "prefer tabs" }, "add");
     await registry.execute("/remember always test", ctx);
     await registry.execute("/memory delete prefer-tabs", ctx);
     await registry.execute("/forget always-test", ctx);
