@@ -15,6 +15,7 @@ Run inside `desktop/app/` with pnpm (`npm install` fails on pnpm's symlinked `no
 | `typecheck` | Runs TypeScript checks for renderer and Node configs |
 | `start` | Builds production bundles and launches Electron |
 | `stage:sidecar` | Copies a compiled `agav` binary into `resources/bin/` |
+| `package:dir` | Builds and outputs the unpacked app directory into `release/` without creating an installer |
 | `package:win` | Builds and packages the Windows x64 NSIS installer into `release/` |
 | `package:mac` | Configured for macOS arm64 DMG and ZIP (untested) |
 | `package:linux` | Configured for Linux x64 AppImage and deb (untested) |
