@@ -72,7 +72,7 @@ async function runSessionsExport(args: string[]): Promise<number> {
     return 1;
   }
 
-  const sessions = await listSessions();
+  const sessions = await listSessions(id);
   let targets = sessions;
   if (!all) {
     const exact = sessions.find((s) => s.id === id);
@@ -302,7 +302,7 @@ export async function runSessionsCommand(
         return 1;
       }
 
-      const sessions = await listSessions();
+      const sessions = await listSessions(id);
 
       // Support exact ID match or unique prefix matching
       const exact = command === "show" ? sessions.find((s) => s.id === id) : undefined;
