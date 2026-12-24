@@ -6,7 +6,7 @@ import App from "../app.js";
 import { getLoopStatus, stopActiveLoop } from "../commands/loop.js";
 import { CommandRegistry } from "../commands/registry.js";
 import * as sandbox from "../utils/sandbox.js";
-import { DEFAULT_KEYBINDINGS } from "../config/keybindings.js";
+import { DEFAULT_KEYBINDINGS, formatKeyStroke } from "../config/keybindings.js";
 import type { DisplayMessage } from "../components/message-list.js";
 import type { AgavConfig } from "../config/config.js";
 
@@ -22,7 +22,7 @@ vi.mock("../hooks/use-agent.js", () => ({ useAgent: () => {
     conversation: { getMessages: () => [] }, submit: boundary.submit,
     addDisplayMessage: (message: DisplayMessage) => setMessages(prev => [...prev, message]),
     detachSession: boundary.detach, canDetach: boundary.canDetach, pendingConfirmation: boundary.confirmation,
-    cancel: boundary.cancel, interveneWhilePaused: boundary.intervene,
+    cancel: boundary.cancel, interveneWhilePaused: boundary.intervene, saveDraft: async () => {},
   };
 } }));
 
@@ -388,6 +388,38 @@ describe("request queuing", () => {
       expect(boundary.cancel).not.toHaveBeenCalled();
       boundary.busy = true; resolve(false); await pending;
     } finally { resolve(false); boundary.busy = false; ui.instance.unmount(); }
+  });
+
+  it("opens and closes the queue with a rebound exit shortcut, and names it in the hint", async () => {
+    boundary.busy = true;
+    const ui = await mount({ ...DEFAULT_KEYBINDINGS, exit: ["ctrl+n"] });
+    try {
+      await boundary.handleSubmit!("queued prompt");
+      await vi.waitFor(() => expect(ui.output()).toContain("Queued 1"));
+      expect(ui.output()).toContain(`${formatKeyStroke("ctrl+n")} manage`);
+      expect(ui.output()).not.toContain(`${formatKeyStroke("ctrl+q")} manage`);
+      ui.stdin.emit("data", Buffer.from("\x0e"));
+      await vi.waitFor(() => expect(boundary.promptProps.disabled).toBe(true));
+      ui.stdin.emit("data", Buffer.from("\x0e"));
+      await vi.waitFor(() => expect(boundary.promptProps.disabled).toBe(false));
+      ui.stdin.emit("data", Buffer.from("\x11"));
+      await new Promise(resolve => setTimeout(resolve, 60));
+      expect(boundary.promptProps.disabled).toBe(false);
+    } finally { boundary.busy = false; ui.instance.unmount(); }
+  });
+
+  it("opens a paused queue with a rebound exit shortcut instead of exiting", async () => {
+    boundary.busy = true;
+    boundary.submit.mockReset().mockResolvedValue(false);
+    const ui = await mount({ ...DEFAULT_KEYBINDINGS, exit: ["ctrl+n"] });
+    try {
+      await boundary.handleSubmit!("retry me");
+      boundary.busy = false; ui.rerender();
+      await vi.waitFor(() => expect(ui.output()).toContain("Queue paused"));
+      ui.stdin.emit("data", Buffer.from("\x0e"));
+      await vi.waitFor(() => expect(boundary.promptProps.disabled).toBe(true));
+      expect(ui.output()).toContain("› 1. retry me");
+    } finally { boundary.busy = false; ui.instance.unmount(); }
   });
 
   it("preserves synchronous text edits and removes only submitted attachments after acceptance", async () => {
