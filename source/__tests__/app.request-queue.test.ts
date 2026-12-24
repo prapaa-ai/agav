@@ -3,6 +3,7 @@ import { createElement as h, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import render from "../ink/render.js";
 import App from "../app.js";
+import { getLoopStatus, stopActiveLoop } from "../commands/loop.js";
 import { CommandRegistry } from "../commands/registry.js";
 import * as sandbox from "../utils/sandbox.js";
 import { DEFAULT_KEYBINDINGS } from "../config/keybindings.js";
@@ -44,6 +45,43 @@ async function mount(keybindings = DEFAULT_KEYBINDINGS) {
 }
 
 describe("request queuing", () => {
+
+  it("keeps at most one loop tick queued and skips ticks until that turn finishes", async () => {
+    boundary.submit.mockReset().mockResolvedValue(true);
+    const ui = await mount();
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      await boundary.handleSubmit!("/loop 30s run tests");
+      boundary.busy = true;
+      ui.rerender();
+      await ui.instance.waitUntilRenderFlush();
+      vi.advanceTimersByTime(90_000);
+      await vi.waitFor(() => expect(ui.output()).toContain("Queued 1"));
+      expect(boundary.submit).not.toHaveBeenCalled();
+      expect(getLoopStatus()).toMatchObject({ tickCount: 1, skippedCount: 2 });
+
+      boundary.busy = false;
+      ui.rerender();
+      await vi.waitFor(() => expect(boundary.submit).toHaveBeenCalledTimes(1));
+      boundary.busy = true;
+      ui.rerender();
+      await ui.instance.waitUntilRenderFlush();
+      vi.advanceTimersByTime(30_000);
+      expect(getLoopStatus()).toMatchObject({ tickCount: 1, skippedCount: 3 });
+
+      boundary.busy = false;
+      ui.rerender();
+      await ui.instance.waitUntilRenderFlush();
+      vi.advanceTimersByTime(30_000);
+      await vi.waitFor(() => expect(boundary.submit).toHaveBeenCalledTimes(2));
+      expect(getLoopStatus()).toMatchObject({ tickCount: 2, skippedCount: 3 });
+    } finally {
+      stopActiveLoop();
+      vi.useRealTimers();
+      boundary.busy = false;
+      ui.instance.unmount();
+    }
+  });
 
   it("dispatches /job list, /job stop and bare /branch mid-turn but queues disruptive variants", async () => {
     boundary.busy = true;
