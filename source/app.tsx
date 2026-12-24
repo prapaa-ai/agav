@@ -21,7 +21,7 @@ import ContextWindowPrompt from "./components/context-window-prompt.js";
 import { DEFAULT_UNKNOWN_CONTEXT_WINDOW } from "./agent/loop.js";
 import { blanketApprovalForbidden } from "./agent/confirmation-queue.js";
 import ToolDetailPanel from "./components/tool-detail-panel.js";
-import PlanDetailPanel from "./components/plan-detail-panel.js";
+import PlanDetailPanel, { PlanSummary } from "./components/plan-detail-panel.js";
 import type { Plan } from "./agent/planner.js";
 import SubagentDisplay from "./components/subagent-display.js";
 import { makeAgentProgressTracker } from "./agent/subagent-progress.js";
@@ -183,6 +183,9 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
   const queueRef = useRef<QueuedRequest[]>([]);
   const [queueActive, setQueueActive] = useState(false);
   const requestPendingRef = useRef(false);
+  const loopTurnRef = useRef(false);
+  const loopSubmitRef = useRef<(text: string, reason?: InvocationReason) => void>(() => {});
+  const loadingRef = useRef(false);
   // Updated synchronously at user edit boundaries, including edits before React flushes.
   const composerEditVersionRef = useRef(0);
   const [requestCompletion, setRequestCompletion] = useState(0);
@@ -451,6 +454,9 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     interveneWhilePaused,
     iterationsBudget
   } = useAgent(activeProvider, config, resumeMessages, resumeSessionId, resumeTokenUsage, resumeCompacted, resumeSessionName, resumeRuntime, resumePermissionMode, resumeUsageAttribution, resumeExportContext);
+
+  if (loadingRef.current && !isLoading) loopTurnRef.current = false;
+  loadingRef.current = isLoading;
 
   // Footer workspace segment: refreshed whenever a turn finishes (and once at
   // mount), so a branch switch made during the session shows up.
@@ -1777,7 +1783,10 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
         return;
       }
       const ownsPending = !immediateCommand;
-      if (ownsPending) requestPendingRef.current = true;
+      if (ownsPending) {
+        requestPendingRef.current = true;
+        loopTurnRef.current = invocationReason?.source === "loop";
+      }
       const resetComposer = () => {
         if (queued) return;
         if (composerEditVersionRef.current === composerEditVersion) {
@@ -1985,7 +1994,10 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
               usageAttribution: getUsageAttribution(),
             }),
             submit,
-            handleSubmit,
+            // Timers outlive the render that registered the command.
+            handleSubmit: (text, reason) => loopSubmitRef.current(text, reason),
+            isLoopPending: () => (loopTurnRef.current && (requestPendingRef.current || loadingRef.current))
+              || queueRef.current.some((request) => request.invocationReason?.source === "loop"),
             toolRegistry,
             addTokenUsage,
             addUsageAttribution,
@@ -2176,6 +2188,8 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     [steer, focusedSubagent, detachCurrentSession, config, conversation, clearMessages, refreshPlan, exit, submit, addDisplayMessage, updateAttachments, isLoading, isWorkerAttached, pendingConfirmation, isGenerationPaused, interveneWhilePaused, tokenUsage, loadedPlugins, mcpServers, getMCPAuthenticationRequired, getMCPServerStatuses, authenticateMCPServer, logoutMCPServer, reconnectMCPServer, mcpResourceCount, mcpPromptCount, runPsQuery, refreshDisplay, loadSession, activateSession, renameSession, sessionId, updateQueue, showStatusLine, reportNotice, notices, showQueuedCommandNotice, voice.start, voice.isActive, stdout.isTTY, stdin.isTTY, createWorkflowJobDeps],
   );
 
+  loopSubmitRef.current = handleSubmit;
+
   // Explicit Enter sends the snapshot only after the helper has released ownership.
   useEffect(() => {
     if (voice.phase !== null || voice.isActive()) return;
@@ -2232,20 +2246,8 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
           </Text>
         );
       })}
-      {(() => {
-        const done = plan.steps.filter((s) => s.status === "done").length;
-        const total = plan.steps.length;
-        const progress = done === total
-          ? <Text color="green">{`  ✓ All ${total} steps complete`}</Text>
-          : <Text dimColor>{`  ${done}/${total} complete`}</Text>;
-        if (showPlanDetail || !planDetailKey) return progress;
-        return (
-          <>
-            {progress}
-            <Text dimColor italic>{`  ${planDetailKey} full plan`}</Text>
-          </>
-        );
-      })()}
+      <PlanSummary plan={plan} />
+      {!showPlanDetail && planDetailKey && <Text dimColor italic>{`  ${planDetailKey} full plan`}</Text>}
     </Box>
   ), [planDetailKey, showPlanDetail]);
 
@@ -2899,7 +2901,8 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
               // Footer is one row: collapse line breaks and indentation, then cap the length. The stored prompt is unchanged.
               const oneLine = ls.prompt.replace(/\s+/g, " ");
               const shown = oneLine.length > 60 ? `${oneLine.slice(0, 59)}…` : oneLine;
-              return `⟳ Loop: "${shown}" every ${ls.interval} (tick #${ls.tickCount}) · next in ${ls.nextIn}`;
+              const skipped = ls.skippedCount ? ` · Skipped: ${ls.skippedCount}` : "";
+              return `⟳ Loop: "${shown}" every ${ls.interval} (tick #${ls.tickCount})${skipped} · next in ${ls.nextIn}`;
             }}
             watchStatus={() => getWatchStatusLine(Date.now(), termCols)}
             workflowStatus={workflowBadge}
