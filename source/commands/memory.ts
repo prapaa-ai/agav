@@ -1,7 +1,7 @@
 import type { SlashCommand, CommandResult } from "./types.js"
 import { openResourceManager } from "./resource-manager.js"
 import {
-  saveMemory,
+  writeMemory,
   loadMemories,
   searchMemories,
   renameMemory,
@@ -58,9 +58,10 @@ export const memoryCommand: SlashCommand = {
       const type: MemoryType = rest.toLowerCase().startsWith("prefer") ? "feedback"
         : rest.toLowerCase().startsWith("always") || rest.toLowerCase().startsWith("never") || rest.toLowerCase().startsWith("don't") ? "feedback"
         : "project"
-      const slug = rest.slice(0, 30).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")
-      await saveMemory({ name: slug, description: rest.slice(0, 80), type, content: rest })
-      return { type: "message", text: `Saved memory: ${slug}` }
+      const { id } = await writeMemory({
+        name: rest.slice(0, 30), description: rest.slice(0, 80), type, content: rest,
+      }, "add")
+      return { type: "message", text: `Saved memory: ${id}` }
     }
 
     if (action === "search") {
