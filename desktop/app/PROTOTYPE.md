@@ -15,32 +15,33 @@ Record of the Electron prototype built for issue #1424 on branch `desktop/electr
 - Dev fallback verification: `ELECTRON_RUN_AS_NODE=1` with Electron's bundled runtime executed `build/cli.js --version` and printed `0.3.0-beta.1` (exit code 0).
 - Installed app verification: after installing `Agav Setup 0.1.0-beta.1.exe` on Windows x64, launching the app and sending a prompt executed the bundled sidecar and surfaced `stderr` and exit status in the UI.
 
-## Observed Windows x64 measurements (recorded on Electron 35.7.5)
+## Observed Windows x64 measurements (Electron 45.8.2)
 
-The packaging and runtime numbers below were captured on Electron 35.7.5 before upgrading to Electron 45.8.2 (not yet re-packaged or re-measured on 45.8.2). macOS arm64, Linux x64, and Tauri were not built or measured.
+Size and packaging figures below were re-measured on Electron 45.8.2 (white icons, `"author": "Agav"`, and `pnpm-workspace.yaml` security overrides). GUI cold-start and idle memory have not yet been re-measured on 45.8.2 outside the sandbox and remain labeled with their Electron 35.7.5 values. macOS arm64, Linux x64, and Tauri were not built or measured.
 
 | Metric | Observed result |
 | --- | --- |
-| Installer (`release/Agav Setup 0.1.0-beta.1.exe`) | 133.96 MB |
-| Blockmap (`release/Agav Setup 0.1.0-beta.1.exe.blockmap`) | 145.7 KB |
-| Unpacked directory (`release/win-unpacked`) | 421.08 MB |
-| `release/win-unpacked/Agav.exe` | 191.91 MB |
+| Installer (`release/Agav Setup 0.1.0-beta.1.exe`) | 162.61 MB (170,508,646 bytes) — up from 133.96 MB on Electron 35.7.5 |
+| Blockmap (`release/Agav Setup 0.1.0-beta.1.exe.blockmap`) | 175.6 KB (179,829 bytes) — up from 145.7 KB on Electron 35.7.5 |
+| Unpacked directory (`release/win-unpacked`) | 494.68 MB (518,714,376 bytes) — up from 421.08 MB on Electron 35.7.5 |
+| `release/win-unpacked/Agav.exe` | 239.30 MB (250,922,496 bytes) — up from 191.91 MB on Electron 35.7.5 |
 | `release/win-unpacked/resources/bin/agav.exe` | 125.79 MB (131,898,368 bytes) |
-| `release/win-unpacked/resources/app.asar` | 11.13 MB |
-| `release/win-unpacked/resources/icons/` | 46.3 KB (4 files: `icon-256.png`, `icon-512.png`, `icon.ico`, `icon.svg`) |
-| Sidecar `--version` probe | 513 ms (returned `0.3.0`) |
-| `pnpm install --frozen-lockfile` (warm store) | 3.8 s |
-| `typecheck` + `build` | main 5–22 ms, preload 4–15 ms, renderer 0.75–3.02 s |
-| `electron-builder --win --x64` | 1m 24s (included first-time download of Electron zip, 7zip-win-x64, nsis-3.0.4.1, and nsis-resources-3.4.1) |
+| `release/win-unpacked/resources/app.asar` | 11.13 MB (11,673,929 bytes) |
+| `release/win-unpacked/resources/icons/` | 47.6 KB (48,708 bytes; 4 files: `icon-256.png`, `icon-512.png`, `icon.ico`, `icon.svg`) |
+| Remaining Electron/Chromium runtime files | 118.42 MB (124,170,875 bytes) — up from ~92.2 MB on Electron 35.7.5 |
+| Sidecar `--version` probe | 594 ms (returned `0.3.0`; prior run was 513 ms) |
+| `pnpm install --frozen-lockfile` (warm store) | 3.8 s (recorded prior to Electron 45.8.2 upgrade) |
+| `typecheck` + `build` | main 5–22 ms, preload 2–15 ms, renderer 0.80–3.02 s |
+| `pnpm run package:win` (Electron 45.8.2) | 1m 25s (84,995 ms; NSIS/7-Zip already cached, Electron 45.8.2 zip downloaded) |
+| GUI cold-start time (window handle, 3 runs) | Not yet re-measured on Electron 45.8.2 (prior Electron 35.7.5 run: 620 ms first run, 335 ms, 364 ms; warm mean 349.5 ms) |
+| Idle memory (4 `Agav.exe` processes after 5 s, 3 runs) | Not yet re-measured on Electron 45.8.2 (prior Electron 35.7.5 run: Working Set 363.6 / 349.9 / 348.2 MB, mean 353.9 MB; Private 233.7 / 227.2 / 226.6 MB, mean 229.2 MB) |
 | Code signing | Skipped by `electron-builder` (`no code signing certificate configured`) on `agav.exe`, `Agav.exe`, `elevate.exe`, uninstaller, and installer |
-| Warnings emitted during packaging | Electron 35.7.5 logged `author is missed in the package.json`; cleared on Electron 45.8.2 `package:dir` run (1m 10s) after adding `"author": "Agav"` |
+| Warnings emitted during packaging | None on Electron 45.8.2 (`author is missed in the package.json` warning from Electron 35.7.5 is cleared) |
 | Bundled updater | Not installed or tested; `electron-builder` automatically emitted a `.blockmap` file |
-| GUI cold-start time (window handle, 3 runs) | 620 ms (first run), 335 ms, 364 ms (warm mean: 349.5 ms) |
-| Idle memory (4 `Agav.exe` processes after 5 s, 3 runs) | Working Set: 363.6 / 349.9 / 348.2 MB (mean 353.9 MB); Private: 233.7 / 227.2 / 226.6 MB (mean 229.2 MB) |
 
 ## Not executed in this pass
 
-- Re-creating the NSIS installer and re-measuring sizes, cold-start, and idle memory on Electron 45.8.2 (`package:dir` unpacked packaging succeeded in 1m 10s).
+- Re-measuring GUI cold-start time and idle memory on Electron 45.8.2 outside the headless sandbox.
 - macOS arm64 and Linux x64 builds, signing, and measurements (including POSIX process-group kill and macOS `icon.icns` Dock icon).
 - Tauri prototype and comparison measurements.
 - Live code signing and notarization.
