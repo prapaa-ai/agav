@@ -175,7 +175,7 @@ Agav combines language-server results with file reads and repository search. If 
 
 Writes, edits, and sensitive commands can display a confirmation prompt. Edit confirmations include a diff. Choosing the session-wide approval option releases ordinary queued confirmations as well, but does not approve `fetch_url` mutations that require explicit per-call consent.
 
-Agav records prior content for tracked file edits in an in-memory undo stack:
+Agav records the prior content of files changed with `write_file`, `edit_file` and `edit_notebook` in an in-memory undo stack:
 
 ```text
 /undo list
