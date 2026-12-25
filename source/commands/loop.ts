@@ -23,6 +23,7 @@ interface ActiveLoop {
   nextRunAt: number;
   /** Number of prompt submissions triggered so far. */
   tickCount: number;
+  skippedCount: number;
   /** Callback used to submit the prompt back into the app. */
   submitFn: (text: string, invocationReason?: InvocationReason) => void;
 }
@@ -99,13 +100,14 @@ function formatLoopTime(ms: number): string {
  *
  * @returns A summary of the active loop, or `null` when no loop is running.
  */
-export function getLoopStatus(): { active: true; prompt: string; interval: string; tickCount: number; nextIn: string } | null {
+export function getLoopStatus(): { active: true; prompt: string; interval: string; tickCount: number; skippedCount: number; nextIn: string } | null {
   if (!activeLoop) return null;
   return {
     active: true,
     prompt: activeLoop.prompt,
     interval: formatInterval(activeLoop.intervalMs),
     tickCount: activeLoop.tickCount,
+    skippedCount: activeLoop.skippedCount,
     nextIn: formatLoopTime(activeLoop.nextRunAt - Date.now()),
   };
 }
@@ -134,10 +136,11 @@ export const loopCommand: SlashCommand = {
         return { type: "message", text: "No active loop. Usage: /loop 5m <prompt>" };
       }
       const now = Date.now();
+      const skipped = activeLoop.skippedCount ? ` · Skipped: ${activeLoop.skippedCount}` : "";
       return {
         type: "message",
         text: `Loop active: "${activeLoop.prompt}" every ${formatInterval(activeLoop.intervalMs)}\n` +
-          `  Ticks: ${activeLoop.tickCount} · Running for: ${formatLoopTime(now - activeLoop.startedAt)}` +
+          `  Ticks: ${activeLoop.tickCount}${skipped} · Running for: ${formatLoopTime(now - activeLoop.startedAt)}` +
           ` · Next in: ${formatLoopTime(activeLoop.nextRunAt - now)}`,
       };
     }
@@ -181,12 +184,16 @@ export const loopCommand: SlashCommand = {
 
     stopActiveLoop();
 
-    const submitFn = context.handleSubmit;
+    const { handleSubmit: submitFn, isLoopPending } = context;
 
     const timer = setInterval(() => {
       if (!activeLoop) return;
-      activeLoop.tickCount++;
       activeLoop.nextRunAt = Date.now() + activeLoop.intervalMs;
+      if (isLoopPending?.()) {
+        activeLoop.skippedCount++;
+        return;
+      }
+      activeLoop.tickCount++;
       activeLoop.submitFn(activeLoop.prompt, {
         source: "loop",
         detail: `tick #${activeLoop.tickCount} · every ${formatInterval(activeLoop.intervalMs)}`,
@@ -202,6 +209,7 @@ export const loopCommand: SlashCommand = {
       startedAt,
       nextRunAt: startedAt + intervalMs,
       tickCount: 0,
+      skippedCount: 0,
       submitFn,
     };
 
