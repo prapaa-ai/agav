@@ -106,6 +106,12 @@ export function findEditOccurrence(fileContent: string, oldString: string, occur
   return { position, count };
 }
 
+/** Replace the matches findEditOccurrence counts, taking newString literally. */
+export function replaceAllMatches(fileContent: string, oldString: string, newString: string): string {
+  if (!oldString) return fileContent;
+  return fileContent.split(oldString).join(newString);
+}
+
 export function computeEditDiffAt(
   fileContent: string,
   oldString: string,
