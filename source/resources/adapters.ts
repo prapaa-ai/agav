@@ -10,8 +10,8 @@ import { loadRegistry, setAgentEnabled } from "../agents/agent-registry.js";
 import { deleteAgentWithTemplate } from "../agents/agent-lifecycle.js";
 import type { ResourceAdapter, ResourceKind } from "./types.js";
 
-function adapter(title: string, list: ResourceAdapter["list"], capabilities: Partial<ResourceAdapter> = {}): ResourceAdapter {
-  return { title, list, get: async (id) => (await list()).find((item) => item.id === id), ...capabilities };
+function adapter(title: string, itemLabel: string, list: ResourceAdapter["list"], capabilities: Partial<ResourceAdapter> = {}): ResourceAdapter {
+  return { title, itemLabel, list, get: async (id) => (await list()).find((item) => item.id === id), ...capabilities };
 }
 
 function requireSuccess(ok: boolean, message = "Resource no longer exists. Refresh and try again."): void {
@@ -32,10 +32,11 @@ export function createResourceAdapter(kind: ResourceKind): ResourceAdapter {
       if (!fields[2]!.options!.includes(values.type!)) throw new Error("Choose a valid memory type.");
       await saveMemory({ name: values.name!, description: values.description!, type: values.type as MemoryType, content: values.content! });
     };
-    return adapter("Memories", async () => (await loadMemories(true)).map((m) => ({
+    return adapter("Memories", "memory", async () => (await loadMemories(true)).map((m) => ({
       id: m.name, title: m.name, description: m.description, detail: `[${m.type}] ${m.description}\n\n${m.content}`,
       searchText: m.content, values: { name: m.name, description: m.description, type: m.type, content: m.content },
     })), {
+      itemLabelPlural: "memories",
       fields,
       create: async (values) => {
         if ((await loadMemories()).some((m) => m.name === values.name)) throw new Error("A memory with that name already exists.");
@@ -50,7 +51,7 @@ export function createResourceAdapter(kind: ResourceKind): ResourceAdapter {
       remove: async (id) => requireSuccess(await deleteMemory(id)),
     });
   }
-  if (kind === "schedule") return adapter("Schedules", async () => (await loadScheduledTasks()).map((t) => ({
+  if (kind === "schedule") return adapter("Schedules", "schedule", async () => (await loadScheduledTasks()).map((t) => ({
     id: t.id, title: t.name, description: t.cron, enabled: t.enabled,
     detail: `${t.id}\nCron: ${t.cron}\nPrompt: ${t.prompt}\nLast run: ${t.lastRunAt ?? "never"}`,
     searchText: t.prompt,
@@ -63,7 +64,7 @@ export function createResourceAdapter(kind: ResourceKind): ResourceAdapter {
     remove: async (id) => requireSuccess(await removeScheduledTask(id)),
     setEnabled: async (id, enabled) => requireSuccess(await setTaskEnabled(id, enabled)),
   });
-  if (kind === "history" || kind === "search-history") return adapter(kind === "history" ? "History" : "Search history", async () => (await listSessions()).map((s) => {
+  if (kind === "history" || kind === "search-history") return adapter(kind === "history" ? "History" : "Search history", "session", async () => (await listSessions()).map((s) => {
     const text = s.messages.map((m) => `${m.role}: ${m.content.map((b) => b.text ?? b.toolResult ?? "").join("\n")}`).join("\n\n");
     return { id: s.id, title: s.title, description: `${s.id.slice(0, 8)} · ${s.model} · ${s.createdAt}`,
       detail: `${s.id}\n${s.provider} / ${s.model}\n\n${text}`, searchText: text, values: { name: s.name ?? s.title } };
@@ -72,7 +73,7 @@ export function createResourceAdapter(kind: ResourceKind): ResourceAdapter {
     update: async (id, values) => requireSuccess(Boolean(await renameSession(id, values.name!))),
     remove: async (id) => requireSuccess(await deleteSession(id)),
   });
-  if (kind === "skills") return adapter("Skills", async () => (await loadAllSkills()).map((s) => ({
+  if (kind === "skills") return adapter("Skills", "skill", async () => (await loadAllSkills()).map((s) => ({
     id: s.slug, title: s.name, description: `${s.origin} · ${s.description}`, enabled: !s.disabled, removable: s.origin === "global",
     detail: `${s.name}\n${s.description}\nOrigin: ${s.origin}\nInvocation: ${s.frontmatter.invocation ?? "both"}\nPath: ${s.filePath}\n\n${s.body}`,
     searchText: s.frontmatter.tags?.join(" "),
@@ -97,7 +98,7 @@ export function createResourceAdapter(kind: ResourceKind): ResourceAdapter {
     },
     setEnabled: async (id, enabled) => { await setSkillEnabled(id, enabled); },
   });
-  return adapter("Agents", async () => {
+  return adapter("Agents", "agent", async () => {
     const agents = await loadAgents();
     setCachedAgents(agents);
     return agents.map((a) => ({
@@ -119,7 +120,7 @@ export function createResourceAdapter(kind: ResourceKind): ResourceAdapter {
 
 /** Marketplace uses the same navigation and detail shell; installation is its only action. */
 export function createSkillsMarketplaceAdapter(): ResourceAdapter {
-  return adapter("Skills marketplace", async () => {
+  return adapter("Skills marketplace", "skill", async () => {
     const [market, installed] = await Promise.all([fetchMarketplaceIndex(), loadAllSkills()]);
     return market.map((s) => ({ id: s.url, title: s.name, description: s.description,
       detail: `${s.description}\n\n${s.url}`, enabled: undefined,
