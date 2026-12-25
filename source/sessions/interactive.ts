@@ -2,6 +2,8 @@ import { resolve } from "node:path";
 import { realpath } from "node:fs/promises";
 import type { AgavConfig } from "../config/config.js";
 import { clampPermissionMode } from "../config/org-config.js";
+import type { OptimizationPolicy } from "../agent/optimization.js";
+import { sessionOptimizationEnvironment } from "./optimization.js";
 import type { ConversationState } from "../agent/conversation.js";
 import { getSharedCoordinator } from "../background-jobs-integration.js";
 import { getPlatformAdapter } from "../background-jobs/platform/index.js";
@@ -26,6 +28,8 @@ export function sessionWorkerEnvironmentNames(): string[] {
 /** Start execution in its permanent owner before tools or model streaming begin. */
 export async function startInteractiveSessionWorker(config: AgavConfig, conversation: ConversationState,
   options: { id?: string; previousGeneration?: string; permissionMode: AgavConfig["permissionMode"]; iterationsBudget: { remaining: number; total: number }; signal: AbortSignal; onCreated?: (record: import("./store.js").SessionRuntimeRecord) => void | Promise<void>;
+    /** Snapshot already captured by the submitter before planning. */
+    optimizationPolicy?: OptimizationPolicy;
     /** Component spans of `config.systemPrompt`, for `/usage`. */
     systemPromptSegments?: import("../utils/usage-attribution.js").PromptSegment[];
     /** The session's usage so far, as a pair; the worker adds its requests to it. */
@@ -54,7 +58,8 @@ export async function startInteractiveSessionWorker(config: AgavConfig, conversa
   let names: string[];
   let expectedHash: string;
   try {
-    inheritedEnv = sessionConfigOverrideEnvironment(config, record);
+    inheritedEnv = { ...sessionConfigOverrideEnvironment(config, record),
+      ...sessionOptimizationEnvironment(record, options.optimizationPolicy) };
     // Publish ownership before admission: a lost response must never permit a second local loop.
     await options.onCreated?.(record);
     options.signal.throwIfAborted();

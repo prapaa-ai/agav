@@ -2,11 +2,24 @@ import { createHash } from "node:crypto";
 import type {
   LLMProvider,
   StreamEvent,
+  StreamParams,
   ContentBlock,
   Message,
 } from "../providers/types.js";
+import { leanFeatureEnabled, resolveOptimizationPolicy, type OptimizationPolicy } from "./optimization.js";
+import { LeanContextCache, type LeanContextSignal } from "./lean-context.js";
+import { captureLeanRoutingSnapshot, resolveLeanCachePricing } from "./lean-routing.js";
+import {
+  AttemptLedger,
+  type AttemptHandle,
+  type AttemptLedgerRecorder,
+  type AttemptPhase,
+  type PriceLookup,
+} from "./attempt-ledger.js";
 import type { ConversationState } from "./conversation.js";
 import type { ToolRegistry } from "../tools/registry.js";
+import type { InflightTextReadMap } from "../tools/file-read.js";
+import type { ToolDefinition } from "../tools/types.js";
 import { clampPermissionMode } from "../config/org-config.js";
 import { isMutatingFetchCall } from "../utils/http-method.js";
 import { invalidateProjectFileIndex } from "../utils/project-files.js";
@@ -260,7 +273,29 @@ import { resolveShellCwd } from "../utils/shell-cwd.js";
 import { boundToolResult } from "../utils/tool-output.js";
 import { checkWrite, formatWorkspaceWarning } from "../utils/workspace-guard.js";
 
-interface LoopParams {
+export interface LoopParams {
+  readonly optimizationPolicy?: OptimizationPolicy;
+  /**
+   * Optional per-attempt ledger (F03). When supplied, every actual
+   * `provider.stream` attempt (main loop, verification reprompts, summaries,
+   * and retries) is recorded into this ledger. When omitted and
+   * `optimizationPolicy.mode === "lean"`, a bounded per-loop ledger is created
+   * automatically.
+   */
+  attemptLedger?: AttemptLedgerRecorder;
+  /** Optional trusted runtime instrumentation for Lean context; never populated from tool/user text. */
+  leanContext?: {
+    /** Overrides host pricing; return rates only for this exact route and billing scope. */
+    exactRoutePricing?: PriceLookup;
+    /** Decisions and reconciled usage only, never request content. */
+    onSignal?: (signal: LeanContextSignal) => void;
+  };
+  /**
+   * Explicit phase for main-loop provider attempts (defaults to the ledger
+   * scope's `defaultPhase` or `"execution"`). Summaries always record
+   * `"summary"`, verification reprompts `"verification"`, and retries `"retry"`.
+   */
+  attemptPhase?: AttemptPhase;
   provider: LLMProvider;
   conversation: ConversationState;
   toolRegistry: ToolRegistry;
@@ -360,6 +395,11 @@ export const DEFAULT_UNKNOWN_CONTEXT_WINDOW = 200_000;
 // to Agav's own state — the plan is in-memory scratch space the model rewrites
 // constantly, so prompting for it would make every turn unusable.
 const SAFE_TOOLS = new Set(["read_file", "grep_search", "find_files", "list_directory", "web_search", "lsp_query", "read_notebook", "fetch_url", "overview", "activate_skill", "save_memory", "update_plan"]);
+
+// Only trusted built-ins with local, read-only behavior. SAFE_TOOLS is a
+// permission list, not a guarantee that execution is local or side-effect-free.
+const LEAN_LOCAL_LOOKUPS = new Set(["read_file", "find_files", "grep_search", "list_directory", "overview"]);
+const LEAN_LOOKUP_FAILURE_LIMIT = 2;
 
 /** Tools that perform file mutations — always blocked in deny-writes mode. */
 const WRITE_TOOLS = new Set(["edit_file", "write_file", "edit_notebook"]);
@@ -461,6 +501,43 @@ export async function* runAgentLoop(
   params: LoopParams,
 ): AsyncGenerator<AgentEvent> {
   const { provider, conversation, toolRegistry, model, systemPrompt, effort, maxTokens, signal, confirmTool } = params;
+  const optimizationPolicy = params.optimizationPolicy ?? resolveOptimizationPolicy({});
+  // Freeze the subagent schema choice for the loop, without freezing the rest
+  // of the registry. A later host change can revoke routing, not enable it.
+  const subagent = toolRegistry.get("subagent");
+  const routingSnapshot = !params.headless && subagent?.getLeanRoutingSchema
+    ? captureLeanRoutingSnapshot(provider.name, model, effort, optimizationPolicy)
+    : undefined;
+  const routedSubagentSchema = routingSnapshot && subagent?.getLeanRoutingSchema?.(routingSnapshot);
+  const attemptLedger: AttemptLedgerRecorder | undefined =
+    params.attemptLedger ?? (optimizationPolicy.mode === "lean" ? new AttemptLedger() : undefined);
+  let leanContext: LeanContextCache | undefined;
+  if (optimizationPolicy.mode === "lean" && leanFeatureEnabled(optimizationPolicy, "context")) {
+    const contextOptions = params.leanContext;
+    const pricing = contextOptions?.exactRoutePricing
+      ? contextOptions.exactRoutePricing(provider.name, model)
+      : resolveLeanCachePricing(provider.name, model, effort);
+    leanContext = new LeanContextCache(pricing, contextOptions?.onSignal);
+  }
+  const defaultAttemptPhase: AttemptPhase =
+    params.attemptPhase ?? attemptLedger?.scope.defaultPhase ?? "execution";
+  let nextMainAttemptPhase: AttemptPhase = defaultAttemptPhase;
+  const startStreamAttempt = (
+    phase: AttemptPhase,
+    retry?: { originPhase: AttemptPhase; retryNumber: number },
+  ): AttemptHandle | undefined => attemptLedger?.startAttempt({
+    phase,
+    ...(retry ? { originPhase: retry.originPhase, retryNumber: retry.retryNumber } : {}),
+    provider: provider.name,
+    model,
+    effort,
+    cachedInputReportedSeparately: provider.reportsCachedInputSeparately?.(model) ?? false,
+    optimizationMode: optimizationPolicy.mode,
+    policyVersion: optimizationPolicy.version,
+  });
+  const inflightTextReads: InflightTextReadMap | undefined = optimizationPolicy.mode === "lean"
+    && leanFeatureEnabled(optimizationPolicy, "reads") ? new Map() : undefined;
+  const lookupRecoveryEnabled = optimizationPolicy.mode === "lean" && leanFeatureEnabled(optimizationPolicy, "recovery");
   let permissionMode = params.permissionMode ?? "ask";
   let testRepairAttempts = 0;
   const MAX_REPAIR_ATTEMPTS = 3;
@@ -474,7 +551,12 @@ export async function* runAgentLoop(
       throw new Error("iterationsBudget is required");
   }
   const iterationsBudget = params.iterationsBudget;
-
+  // Leave two shared steps for the parent to request a check and report its result.
+  // This is a child admission floor, not a held slot or a limit on parent tools.
+  const parentStepReserve = optimizationPolicy.mode === "lean"
+    && leanFeatureEnabled(optimizationPolicy, "reserve")
+    && (attemptLedger?.scope.defaultPhase === "delegation" || params.attemptPhase === "delegation") ? 2 : 0;
+  const hasIteration = () => iterationsBudget.remaining > parentStepReserve;
 
   // Calls the user has already refused, keyed by name + arguments. Scoped to
   // the full loop invocation (not per-turn) so the model cannot retry a denied
@@ -489,6 +571,7 @@ export async function* runAgentLoop(
   const failureStreaks = new Map<string, { errorSig: string; count: number; redirected: boolean }>();
   // After this many consecutive identical failures, inject one redirect.
   const REPEATED_FAILURE_THRESHOLD = 3;
+  let lookupFailure: { key: string; tool: ToolDefinition; cwd: string; output: string; count: number } | undefined;
   // Recipient-specific directives are collected only at protocol-safe boundaries.
   const drainSteers = params.drainSteers;
   const collectSteers = async (options: SteerDrainOptions = {}) => {
@@ -508,6 +591,12 @@ export async function* runAgentLoop(
   const summarize = async (msgs: Message[]): Promise<string> => {
     let result = "";
     pendingSummarizeUsage = null;
+    if (parentStepReserve) {
+      // A child compaction request also spends a step, but optional summaries
+      // don't wait for a reservation. Fall back to local compaction instead.
+      if (signal?.aborted || !hasIteration()) return "";
+      iterationsBudget.remaining--;
+    }
     // The summary instruction is Agav's, not the session's prompt; the
     // summarized messages are the session's own content, sent once more.
     attribution?.onRequest(attributeRequest({
@@ -520,18 +609,25 @@ export async function* runAgentLoop(
         ? params.providerIdleTimeout
         : undefined;
 
+    let summarizeTimedOut = false;
     const summarizeController = new AbortController();
     const watchdog = createIdleWatchdog({
       timeoutMs,
       controller: summarizeController,
       signal,
+      onTimeout: () => { summarizeTimedOut = true; },
     });
 
+    let summarizeAttempt: AttemptHandle | undefined;
+    let summarizeRetryNumber = 0;
+    let summarizeSawError = false;
     try {
       watchdog.reset();
+      summarizeAttempt = startStreamAttempt("summary");
       for await (const event of provider.stream({
         model,
         messages: msgs,
+        optimizationPolicy,
         systemPrompt: SUMMARY_SYSTEM_PROMPT,
         effort,
         maxTokens: 2048,
@@ -543,15 +639,23 @@ export async function* runAgentLoop(
             return match ? parseInt(match[1], 10) * 1000 : 0;
           })();
           watchdog.suspendForBackoff(backoffMs);
+          summarizeAttempt?.finish("retry");
+          summarizeAttempt = startStreamAttempt("retry", {
+            originPhase: "summary",
+            retryNumber: ++summarizeRetryNumber,
+          });
           continue;
         }
 
         watchdog.reset();
         if (summarizeController.signal.aborted) {
+          summarizeAttempt?.finish(summarizeTimedOut ? "timeout" : "abort");
           return "";
         }
         if (event.type === "text_delta") result += event.text;
+        if (event.type === "error") summarizeSawError = true;
         if (event.type === "usage") {
+          summarizeAttempt?.recordUsage(event);
           // Providers may split input/cache and output usage across events.
           pendingSummarizeUsage ??= { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
           pendingSummarizeUsage["inputTokens"]! += event.inputTokens;
@@ -561,11 +665,25 @@ export async function* runAgentLoop(
         }
       }
       if (summarizeController.signal.aborted) {
+        summarizeAttempt?.finish(summarizeTimedOut ? "timeout" : "abort");
         return "";
       }
-    } catch {
+      summarizeAttempt?.finish(summarizeSawError ? "error" : "ok");
+    } catch (err) {
+      if (summarizeTimedOut || err instanceof ProviderIdleTimeoutError || summarizeController.signal.reason instanceof ProviderIdleTimeoutError) {
+        summarizeAttempt?.finish("timeout");
+      } else if (summarizeController.signal.aborted || signal?.aborted) {
+        summarizeAttempt?.finish("abort");
+      } else {
+        summarizeAttempt?.finish("error");
+      }
       return "";
     } finally {
+      if (summarizeAttempt && !summarizeAttempt.isFinished()) {
+        summarizeAttempt.finish(
+          summarizeTimedOut ? "timeout" : (summarizeController.signal.aborted || signal?.aborted) ? "abort" : "error",
+        );
+      }
       watchdog.cleanup();
     }
     return result || "";
@@ -653,7 +771,7 @@ export async function* runAgentLoop(
   // yields. On waking, retry acquisition rather than trusting stale availability.
   const acquireIteration = (reserve: boolean): boolean | Promise<boolean> => {
     if (signal?.aborted) return false;
-    if (iterationsBudget.remaining > 0) {
+    if (hasIteration()) {
       iterationsBudget.remaining--;
       if (reserve) {
         continuationReserved = true;
@@ -661,7 +779,8 @@ export async function* runAgentLoop(
       }
       return true;
     }
-    if (!sharedReservations.count) return false;
+    // Wait only if a refund could make a step available above the floor.
+    if (iterationsBudget.remaining + sharedReservations.count <= parentStepReserve) return false;
     return new Promise<void>(resolve => {
       const wake = () => {
         sharedReservations.waiters.delete(wake);
@@ -705,6 +824,7 @@ export async function* runAgentLoop(
     // Auto-compact if conversation is getting long
     const { compacted, droppedCount } = await conversation.compactIfNeeded(false, summarize);
     if (compacted) {
+      lookupFailure = undefined;
       yield { type: "compacted", droppedCount };
       if (pendingSummarizeUsage) {
         yield { type: "usage", inputTokens: pendingSummarizeUsage["inputTokens"]!, outputTokens: pendingSummarizeUsage["outputTokens"]!, cacheReadTokens: pendingSummarizeUsage["cacheReadTokens"], cacheWriteTokens: pendingSummarizeUsage["cacheWriteTokens"] };
@@ -712,8 +832,12 @@ export async function* runAgentLoop(
       }
     }
 
+    if (parentStepReserve && signal?.aborted) {
+      yield { type: "error", error: new Error("Aborted") };
+      return;
+    }
     // Graceful shutdown: on the last step, ask for a summary instead of hard-erroring
-    const isLastStep = iterationsBudget.remaining <= 0 || iteration === maxIterations - 1;
+    const isLastStep = !hasIteration() || iteration === maxIterations - 1;
     if (isLastStep && !seededCall) {
       conversation.addInternalUserMessage(MAX_STEPS_PROMPT);
     }
@@ -762,37 +886,54 @@ export async function* runAgentLoop(
       }
     };
 
+    let activeAttempt: AttemptHandle | undefined;
+    const finishMainAttempt = (outcome: Parameters<AttemptHandle["finish"]>[0]) => {
+      const attempt = activeAttempt?.finish(outcome);
+      activeAttempt = undefined;
+      leanContext?.observe(attempt);
+    };
     try {
       // Seeded skill dispatches are synthetic tool calls with no provider stream; the idle timer only arms when a real stream starts.
       if (!seededCall) {
         resetIdleTimer();
-        const request = {
-          model, messages: conversation.getMessages(), tools: toolRegistry.getSchemas(),
+        const baseRequest: StreamParams = {
+          model, messages: conversation.getMessages(),
+          tools: routedSubagentSchema && toolRegistry.get("subagent") === subagent
+            ? toolRegistry.getSchemas().map(schema => schema.name === "subagent" ? routedSubagentSchema : schema)
+            : toolRegistry.getSchemas(),
           systemPrompt, effort, maxTokens, signal: attemptController.signal,
+          optimizationPolicy,
         };
-        conversation.setTools?.(request.tools);
-        const prefix = provider.getThinkingPrefix?.(request) ?? createHash("sha256")
-          .update(JSON.stringify([provider.name, model, systemPrompt ?? "", request.tools, effort])).digest("hex");
+        conversation.setTools?.(baseRequest.tools ?? []);
+        const prefix = provider.getThinkingPrefix?.(baseRequest) ?? createHash("sha256")
+          .update(JSON.stringify([provider.name, model, systemPrompt ?? "", baseRequest.tools, effort])).digest("hex");
         conversation.prepareThinkingPrefix?.(prefix);
-        request.messages = conversation.getMessages();
+        baseRequest.messages = conversation.getMessages();
+        const providerRequest = leanContext?.dispatch(baseRequest, provider.name, prefix) ?? baseRequest;
         attribution?.onRequest(attributeRequest({
           systemPrompt, systemPromptSegments: attribution.systemPromptSegments,
-          tools: request.tools, isMcpTool: mcpToolMatcher(),
-          messages: request.messages, claimText: attribution.claimText,
+          tools: providerRequest.tools, isMcpTool: mcpToolMatcher(),
+          messages: providerRequest.messages, claimText: attribution.claimText,
         }));
         if (continuationReserved) {
           continuationReserved = false;
           settleReservation();
         }
-        for await (const event of provider.stream(request)) {
+        const attemptOriginPhase = nextMainAttemptPhase;
+        nextMainAttemptPhase = defaultAttemptPhase;
+        let retryNumber = 0;
+        activeAttempt = startStreamAttempt(attemptOriginPhase);
+        for await (const event of provider.stream(providerRequest)) {
           resetIdleTimer();
 
           if (attemptController.signal.aborted) {
             if (timedOut || attemptController.signal.reason instanceof ProviderIdleTimeoutError) {
+              finishMainAttempt("timeout");
               yield* commitPartialText();
               yield { type: "error", error: timeoutError!, reason: "provider_idle_timeout" };
               return;
             }
+            finishMainAttempt("abort");
             yield { type: "error", error: new Error("Aborted") };
             return;
           }
@@ -847,6 +988,7 @@ export async function* runAgentLoop(
             }
 
             case "usage":
+              activeAttempt?.recordUsage(event);
               requestInputTokens += event.inputTokens + (provider.reportsCachedInputSeparately?.(model)
                 ? (event.cacheReadTokens ?? 0) + (event.cacheWriteTokens ?? 0) : 0);
               if (requestInputTokens > 0) conversation.setReportedInputTokens?.(requestInputTokens);
@@ -863,6 +1005,11 @@ export async function* runAgentLoop(
                 return match ? parseInt(match[1], 10) * 1000 : 0;
               })();
               watchdog.suspendForBackoff(backoffMs);
+              finishMainAttempt("retry");
+              activeAttempt = startStreamAttempt("retry", {
+                originPhase: attemptOriginPhase,
+                retryNumber: ++retryNumber,
+              });
               // The retried attempt reports its input again.
               requestInputTokens = 0;
               yield event;
@@ -870,12 +1017,14 @@ export async function* runAgentLoop(
             }
 
             case "error":
+              finishMainAttempt("error");
               yield { type: "error", error: event.error };
               return;
           }
         }
         if (attemptController.signal.aborted || signal?.aborted) {
           if (timedOut || attemptController.signal.reason instanceof ProviderIdleTimeoutError) {
+            finishMainAttempt("timeout");
             yield* commitPartialText();
             yield {
               type: "error",
@@ -884,12 +1033,15 @@ export async function* runAgentLoop(
             };
             return;
           }
+          finishMainAttempt("abort");
           yield { type: "error", error: new Error("Aborted") };
           return;
         }
+        finishMainAttempt("ok");
       }
     } catch (err) {
       if (timedOut || attemptController.signal.reason instanceof ProviderIdleTimeoutError || err instanceof ProviderIdleTimeoutError) {
+        finishMainAttempt("timeout");
         yield* commitPartialText();
         yield {
           type: "error",
@@ -899,13 +1051,16 @@ export async function* runAgentLoop(
         return;
       }
       if (signal?.aborted) {
+        finishMainAttempt("abort");
         yield { type: "error", error: new Error("Aborted") };
         return;
       }
+      finishMainAttempt("error");
       const msg = err instanceof Error ? err.message : String(err);
       if (/context.*(length|window|limit|overflow)|too many tokens|maximum.*token/i.test(msg)) {
         const { compacted: recovered, droppedCount: recoveredCount } = await conversation.compactIfNeeded(true, summarize);
         if (recovered) {
+          lookupFailure = undefined;
           yield { type: "compacted", droppedCount: recoveredCount };
           if (pendingSummarizeUsage) {
             yield { type: "usage", inputTokens: pendingSummarizeUsage["inputTokens"]!, outputTokens: pendingSummarizeUsage["outputTokens"]!, cacheReadTokens: pendingSummarizeUsage["cacheReadTokens"], cacheWriteTokens: pendingSummarizeUsage["cacheWriteTokens"] };
@@ -920,15 +1075,26 @@ export async function* runAgentLoop(
       };
       return;
     } finally {
+      if (activeAttempt && !activeAttempt.isFinished()) {
+        finishMainAttempt(timedOut ? "timeout" : "abort");
+      }
       watchdog.cleanup();
     }
 
     // Build assistant message content blocks
     const parsedInputs = new Map<string, Record<string, unknown>>();
+    const lookupKeys = new Map<string, string>();
     for (const [id, call] of toolCalls) {
       let input: Record<string, unknown> = {};
       try {
         input = JSON.parse(call.argsJson);
+        // Don't key parse fallbacks or unsupported argument shapes. Lookup
+        // schemas use flat string, boolean and numeric options.
+        if (lookupRecoveryEnabled && LEAN_LOCAL_LOOKUPS.has(call.name)
+          && input && typeof input === "object" && !Array.isArray(input)
+          && Object.values(input).every(value => typeof value === "string" || typeof value === "boolean" || Number.isFinite(value))) {
+          lookupKeys.set(id, `${call.name}:${canonicalJson(input)}`);
+        }
       } catch {
         input = { raw: call.argsJson };
       }
@@ -955,6 +1121,7 @@ export async function* runAgentLoop(
 
     // No tool calls — final response (unless edits are unverified or verification failed)
     if (toolCalls.size === 0) {
+      lookupFailure = undefined;
       // A provider can abort while exhausting its iterator without another event.
       if (signal?.aborted) {
         yield { type: "error", error: new Error("Aborted") };
@@ -964,6 +1131,7 @@ export async function* runAgentLoop(
       const verifyFailed = madeEdits && ranShellAfterEdit && lastShellFailed;
       if ((needsVerify || verifyFailed) && verifyReprompts < MAX_VERIFY_REPROMPTS) {
         verifyReprompts++;
+        nextMainAttemptPhase = "verification";
         conversation.addInternalUserMessage(needsVerify ? NEEDS_VERIFY_PROMPT : VERIFY_FAILED_PROMPT);
         continue;
       }
@@ -1150,7 +1318,35 @@ export async function* runAgentLoop(
       return;
     }
 
+    // A different call (even in parallel), a refusal, or an ambiguous batch
+    // may mean new evidence. Only carry a streak through homogeneous batches.
+    let lookupBatch: { key: string; tool: ToolDefinition; cwd: string } | undefined;
+    if (lookupKeys.size > 0 && lookupKeys.size === toolCalls.size && approved.size === toolCalls.size
+      && assistantContent.filter(block => block.type === "tool_use").length === toolCalls.size) {
+      const [[id, key]] = lookupKeys;
+      const { name } = toolCalls.get(id)!;
+      const tool = toolRegistry.get(name);
+      if (tool && toolRegistry.isReserved(name) && !tool.mcpServerName && !tool.schema.destructive
+        && [...lookupKeys.values()].every(other => key === other)) {
+        lookupBatch = { key, tool, cwd: process.cwd() };
+      }
+    }
+    if (!lookupBatch || lookupFailure?.key !== lookupBatch.key || lookupFailure.tool !== lookupBatch.tool
+      || lookupFailure.cwd !== lookupBatch.cwd) lookupFailure = undefined;
+
+    // This is not a retry: every skipped model request still gets its own
+    // result, explicitly distinguished from a fresh execution.
+    if (lookupFailure && lookupFailure.count >= LEAN_LOOKUP_FAILURE_LIMIT) {
+      const output = `Skipped unchanged lookup after repeated failures. Check the active workspace and correct the path or query, or report what is blocking you.\nLast error: ${lookupFailure.output}`;
+      for (const [id] of approved) {
+        toolResults.push({ type: "tool_result", toolCallId: id, toolResult: output, isError: true });
+        yield { type: "tool_result", toolName: toolCalls.get(id)!.name, toolCallId: id, output, isError: true };
+      }
+      approved.clear();
+    }
+
     // Phase 2: execute approved tools in parallel
+    let guideLookupRecovery = false;
     let hasTestRun = false;
     let hasTestFailure = false;
     // Every tool that crossed the repeated-failure threshold this batch, in the
@@ -1185,11 +1381,17 @@ export async function* runAgentLoop(
       const execPromise = Promise.all(
         entries.map(async (entry) => {
           const result = await toolRegistry.execute(entry.name, entry.input, {
+            optimizationPolicy,
+            ...(attemptLedger ? { attemptLedger } : {}),
+            ...(entry.name === "read_file" && inflightTextReads ? { inflightTextReads } : {}),
             signal,
             ...(entry.name === "run_command" && params.liveToolOutput === true ? { onOutput: outputForwarder.forCall(entry.id) } : {}),
             ...(dispatchContext ? { conversation: dispatchContext, systemPrompt, systemPromptSegments: attribution?.systemPromptSegments, permissionMode } : {}),
             // Host-supplied, never from tool input.
-            ...(entry.name === "run_background_job" && params.headless === true ? { headless: true } : {}),
+            ...(params.headless === true ? { headless: true } : {}),
+            ...(entry.name === "subagent" ? {
+              leanRouting: routedSubagentSchema && toolRegistry.get("subagent") === subagent ? routingSnapshot ?? null : null,
+            } : {}),
             backgroundPolicy: entry.name === "run_background_job" ? {
               // Background consent is exact-spec: generic Always/allowedTools
               // choices must not widen an ask-mode background grant.
@@ -1230,6 +1432,20 @@ export async function* runAgentLoop(
       }
 
       const execResults = await execPromise;
+
+      if (lookupBatch) {
+        const output = execResults[0]?.result.output;
+        // Use the full diagnostic, not the generic redirect's lossy signature.
+        // Don't carry rich, truncated, denied, or cancelled results forward.
+        if (output && output.length <= 2000 && !/denied|not permitted|not allowed|cancelled|truncated/i.test(output)
+          && execResults.every(({ result }) => result.isError && result.output === output && !result.contentBlocks?.length)) {
+          const count = lookupFailure?.output === output ? lookupFailure.count : 0;
+          lookupFailure = { ...lookupBatch, output, count: count + execResults.length };
+          guideLookupRecovery = lookupFailure.count >= LEAN_LOOKUP_FAILURE_LIMIT;
+        } else {
+          lookupFailure = undefined;
+        }
+      }
 
       // Promise.all gives no ordering guarantee between edits and checks.
       // Any successful edit invalidates old evidence and all checks in this batch.
@@ -1342,6 +1558,7 @@ export async function* runAgentLoop(
       conversation.injectUserMessage(STEER_DIRECTIVE_PREFIX + steer);
     }
     if (steers.length > 0) {
+      lookupFailure = undefined;
       yield { type: "steer_applied", directives: steers };
     }
 
@@ -1362,7 +1579,13 @@ export async function* runAgentLoop(
     // deleted a candidate's streak, and a stale candidate must not block a still
     // valid one from a different tool. Mark delivered only on actual injection,
     // so a suppressed redirect is re-offered on the next identical failure.
-    if (!hasTestFailure) {
+    if (guideLookupRecovery && lookupFailure) {
+      const streak = failureStreaks.get(lookupFailure.key);
+      if (streak) streak.redirected = true;
+      conversation.addInternalUserMessage(
+        "Lean lookup recovery: The same local lookup failed twice or more without new evidence. Check the active workspace and inspect the error; correct the path, range, or search pattern, or use a different authorized lookup to locate the evidence. If you cannot proceed, report the blocker or ask for clarification.",
+      );
+    } else if (!hasTestFailure) {
       const live = repeatedFailureCandidates.find(
         (candidate) => failureStreaks.get(candidate.key) === candidate.streak,
       );
@@ -1384,12 +1607,18 @@ export async function* runAgentLoop(
   // No inference remains: reject pending durable directives without acknowledging
   // them as delivered or appending them to a soon-to-be-discarded conversation.
   await collectSteers({ final: true, canContinue: false });
+  if (parentStepReserve && signal?.aborted) {
+    yield { type: "error", error: new Error("Aborted") };
+    return;
+  }
   // Exhaustion is incomplete work, not an assistant answer or successful turn.
   // Reuse the error path so every loop consumer terminates with error status.
   yield {
     type: "error",
     reason: "iterations_exhausted",
-    error: new Error("Agent reached maximum iterations"),
+    error: new Error(parentStepReserve && iterationsBudget.remaining > 0 && !hasIteration()
+      ? "Delegation stopped: remaining iterations are reserved for parent verification and the final answer"
+      : "Agent reached maximum iterations"),
   };
   } finally {
     // Includes empty final drains, cancellation, drain failures and iterator return.

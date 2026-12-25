@@ -1,3 +1,4 @@
+import type { OptimizationMode, OptimizationPolicy, OptimizationState } from "../agent/optimization.js"
 import type { AgavConfig } from "../config/config.js"
 import type { ConversationState } from "../agent/conversation.js"
 import type { LLMProvider } from "../providers/types.js"
@@ -14,6 +15,18 @@ export interface TokenUsage {
   cacheWriteTokens: number
 }
 
+/** Snapshot of local Lean attempt ledger stats surfaced to `/optimize status`. */
+export type AttemptLedgerReport =
+  | {
+      status: "unavailable"
+      reason: "worker_handoff"
+    }
+  | {
+      status: "available"
+      scope: "local_lean_session"
+      summary: import("../agent/attempt-ledger.js").AttemptLedgerSummary
+    }
+
 /** Captures runtime debug details surfaced through command handlers. */
 export interface DebugState {
   tokenUsage: TokenUsage
@@ -23,10 +36,15 @@ export interface DebugState {
   mcpPrompts: number
   /** `/usage` estimates; absent when no request has been attributed. */
   usageAttribution?: import("../utils/usage-attribution.js").UsageAttribution
+  /** Local Lean attempt ledger report for `/optimize status`; absent outside interactive sessions. */
+  attemptLedger?: AttemptLedgerReport
 }
 
 /** Provides command handlers with access to app state and control hooks. */
 export interface CommandContext {
+  optimization?: OptimizationState
+  setOptimizationMode?: (mode?: OptimizationMode | null) => OptimizationPolicy
+  onOptimizationSaved?: (mode: OptimizationMode | undefined) => void
   conversation: ConversationState
   config: AgavConfig
   provider?: LLMProvider,

@@ -42,6 +42,7 @@ import { AgentsTUI } from "./components/agents-tui.js";
 import { SkillsTUI } from "./components/skills-tui.js";
 import { JobsTUI } from "./components/jobs-tui.js";
 import { PermissionPicker } from "./components/permission-picker.js";
+import { optimizationIndicator, resolveOptimizationPolicy, type OptimizationMode, type OptimizationState } from "./agent/optimization.js";
 import { EffortPicker } from "./components/effort-picker.js";
 import { CustomizeTUI } from "./components/customize-tui.js";
 import { LoginTUI } from "./components/login-tui.js";
@@ -214,6 +215,19 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     ...initialConfig,
     permissionMode: resolveResumePermissionMode(initialConfig, { savedPermissionMode: resumePermissionMode }),
   }));
+  // Keep the invocation default separate from the session override. The ref
+  // makes a confirmation visible even to a queued submit before React flushes.
+  const optimizationDefault = useRef(resolveOptimizationPolicy(initialConfig));
+  const [optimization, renderOptimization] = useState<OptimizationState>({ active: optimizationDefault.current });
+  const optimizationRef = useRef(optimization);
+  const selectOptimization = useCallback((mode?: OptimizationMode | null, busy = false) => {
+    const selected = mode ? resolveOptimizationPolicy({}, mode) : mode === null ? resolveOptimizationPolicy({}) : optimizationDefault.current;
+    const { active } = optimizationRef.current;
+    const changed = active.mode !== selected.mode || active.source !== selected.source;
+    optimizationRef.current = busy && changed ? { active, pending: selected } : { active: selected };
+    renderOptimization(optimizationRef.current);
+    return selected;
+  }, []);
   // The banner reflects the launch configuration; later changes show in the footer.
   const [banner] = useState<DisplayMessage>(() => ({
     id: "banner",
@@ -434,6 +448,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     addTokenUsage,
     getUsageAttribution,
     addUsageAttribution,
+    getAttemptLedgerReport,
     loadSession,
     activateSession,
     renameSession,
@@ -450,7 +465,15 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     togglePause,
     interveneWhilePaused,
     iterationsBudget
-  } = useAgent(activeProvider, config, resumeMessages, resumeSessionId, resumeTokenUsage, resumeCompacted, resumeSessionName, resumeRuntime, resumePermissionMode, resumeUsageAttribution, resumeExportContext);
+  } = useAgent(activeProvider, config, resumeMessages, resumeSessionId, resumeTokenUsage, resumeCompacted, resumeSessionName, resumeRuntime, resumePermissionMode, resumeUsageAttribution, resumeExportContext, {
+    getOptimizationPolicy: () => optimizationRef.current.pending ?? optimizationRef.current.active,
+  });
+  useEffect(() => {
+    if (!isLoading && optimizationRef.current.pending) {
+      optimizationRef.current = { active: optimizationRef.current.pending };
+      renderOptimization(optimizationRef.current);
+    }
+  }, [isLoading, optimization.pending]);
 
   // Footer workspace segment: refreshed whenever a turn finishes (and once at
   // mount), so a branch switch made during the session shows up.
@@ -1131,6 +1154,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
       const psQuestion: Message = { role: "user", content: [{ type: "text", text: `[SIDE QUESTION — answer ONLY this, do not continue the main conversation]\n${query.text}` }, ...query.blocks] };
       let response = "";
       for await (const event of activeSideProvider.stream({
+        optimizationPolicy: optimizationRef.current.active,
         model: config.model,
         messages: [...historyMessages, psQuestion],
         systemPrompt:
@@ -1896,6 +1920,14 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
               setConfig((prev) => ({ ...prev, provider }));
               return null;
             },
+            optimization: optimizationRef.current,
+            setOptimizationMode: mode => selectOptimization(mode, isLoading),
+            onOptimizationSaved: mode => {
+              const { source } = optimizationDefault.current;
+              if (source === "unset" || source === "user") {
+                optimizationDefault.current = resolveOptimizationPolicy({ optimizationMode: mode });
+              }
+            },
             setEffort: (effort) => {
               setConfig((prev) => ({ ...prev, effort }));
             },
@@ -1914,6 +1946,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
             clearMessages: () => {
               updateQueue([]);
               setQueueBlocked(false);
+              selectOptimization();
               clearMessages();
               setConfig((prev) => ({
                 ...prev,
@@ -1943,6 +1976,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
               // background/workflow authorization, including legacy sessions.
               setFeedback([]);
               setPreview(null);
+              selectOptimization();
               loadSession({ ...session, permissionMode });
               setConfig((prev) => ({ ...prev, permissionMode }));
               const restoredDraft = session.draft ?? "";
@@ -1959,6 +1993,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
               setQueueBlocked(false);
               setFeedback([]);
               setPreview(null);
+              selectOptimization();
               return activateSession(...args);
             },
             renameSession,
@@ -1982,6 +2017,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
               mcpResources: mcpResourceCount,
               mcpPrompts: mcpPromptCount,
               usageAttribution: getUsageAttribution(),
+              attemptLedger: getAttemptLedgerReport?.(),
             }),
             submit,
             handleSubmit,
@@ -2172,7 +2208,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
         }
       }
     },
-    [steer, focusedSubagent, detachCurrentSession, config, conversation, clearMessages, refreshPlan, exit, submit, addDisplayMessage, updateAttachments, isLoading, isWorkerAttached, pendingConfirmation, isGenerationPaused, interveneWhilePaused, tokenUsage, loadedPlugins, mcpServers, getMCPAuthenticationRequired, getMCPServerStatuses, authenticateMCPServer, logoutMCPServer, reconnectMCPServer, mcpResourceCount, mcpPromptCount, runPsQuery, refreshDisplay, loadSession, activateSession, renameSession, sessionId, updateQueue, showStatusLine, reportNotice, notices, showQueuedCommandNotice, voice.start, voice.isActive, stdout.isTTY, stdin.isTTY, createWorkflowJobDeps],
+    [steer, focusedSubagent, detachCurrentSession, config, conversation, clearMessages, refreshPlan, exit, submit, addDisplayMessage, updateAttachments, isLoading, isWorkerAttached, pendingConfirmation, isGenerationPaused, interveneWhilePaused, tokenUsage, loadedPlugins, mcpServers, getMCPAuthenticationRequired, getMCPServerStatuses, authenticateMCPServer, logoutMCPServer, reconnectMCPServer, mcpResourceCount, mcpPromptCount, runPsQuery, refreshDisplay, loadSession, activateSession, renameSession, sessionId, updateQueue, showStatusLine, reportNotice, notices, showQueuedCommandNotice, voice.start, voice.isActive, stdout.isTTY, stdin.isTTY, createWorkflowJobDeps, getAttemptLedgerReport],
   );
 
   // Explicit Enter sends the snapshot only after the helper has released ownership.
@@ -2876,6 +2912,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
         <Box flexDirection="column" ref={statusRef}>
           <SessionNoticeLine notices={notices} columns={termCols} />
           <StatusBar
+            optimizationLabel={optimizationIndicator(optimization)}
             columns={termCols}
             copyNotice={copyNotice}
             queuedCommandNotice={queuedCommandNotice}

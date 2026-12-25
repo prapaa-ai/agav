@@ -39,6 +39,8 @@ export function isCommandAllowedMidTurn(name: string, args?: string): boolean {
   const parts = input.split(/\s+/)
   const action = parts[0]!.toLowerCase()
   switch (name) {
+    case "cost-efficient":
+      return /^(on|off)$/i.test(input)
     case "branch":
     case "agent":
       return input === ""
@@ -99,6 +101,6 @@ export function formatMidTurnSafeCommands(): string {
     "/agents list", "/skills list|info", "/history list", "/search <query>",
     "/search-history <query>", "/memory list|path", "/undo list", "/plan [list]",
     "/schedule list", "/mcp [list]", "/agent (status only)", "/watch [stop]",
-    "/workflows help|validate|inbox",
+    "/workflows help|validate|inbox", "/cost-efficient on|off",
   ].join(", ")
 }

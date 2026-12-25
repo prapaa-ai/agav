@@ -35,6 +35,7 @@ export const compactCommand: SlashCommand = {
             systemPrompt,
             maxTokens: 2048,
             effort: context.config.effort,
+            optimizationPolicy: context.optimization?.active,
           })) {
             if (event.type === "text_delta") result += event.text;
             if (event.type === "usage") {

@@ -76,6 +76,8 @@ export interface ToolSchema {
 }
 
 export interface StreamParams {
+  /** Internal harness metadata, not part of the provider request body. */
+  readonly optimizationPolicy?: import("../agent/optimization.js").OptimizationPolicy;
   model: string;
   messages: Message[];
   tools?: ToolSchema[];

@@ -223,7 +223,7 @@ describe("commands/help category", () => {
     if (result?.type !== "message") throw new Error("expected message");
     expect(result.text.trimStart()).toMatch(/^Chat\n/);
     expect([...result.text.matchAll(/^\s+\/(\S+)\s/gm)].map(match => match[1])).toEqual([
-      "clear", "new", "model", "effort", "fast", "deep", "compact", "status", "ps", "export", "copy", "open", "voice",
+      "clear", "new", "model", "effort", "cost-efficient", "fast", "deep", "compact", "status", "ps", "export", "copy", "open", "voice",
     ]);
     expect(result.text).not.toMatch(/Sessions|Agent commands|Skill commands|While Agav is working/);
   });

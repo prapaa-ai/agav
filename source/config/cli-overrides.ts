@@ -10,12 +10,15 @@ import { PROJECT_CONFIG_TEMPLATE, validateProviderIdleTimeout, type AgavConfig }
 import { PROVIDERS } from "./startup.js";
 import { findClosest } from "../utils/suggestions.js";
 import { parseMaxTurns, parseOllamaPort } from "../utils/cli-args.js";
+import { isOptimizationMode, type OptimizationMode } from "../agent/optimization.js";
 
 export interface ConfigOverride {
   /** Key path; length 1 for `effort=high`, longer for `theme.promptColor=blue`. */
   path: string[];
   /** Coerced value — already type/enum-validated at parse time. */
   value: unknown;
+  /** Only set on the internal overlay for a dedicated --cost-efficient flag. */
+  optimizationSource?: "--cost-efficient";
 }
 
 type KeySpecType = "string" | "number" | "boolean" | "array" | "object";
@@ -27,6 +30,7 @@ interface KeySpec {
 /** AgavConfig keys missing from PROJECT_CONFIG_TEMPLATE (which documents project config). */
 const SESSION_ONLY_KEY_SPECS = {
   openaiApi: { type: "string", enum: ["chat", "responses"] },
+  optimizationMode: { type: "string" },
   agentMarketplace: { type: "string" },
   controlPlane: { type: "string" },
   statusBar: { type: "array" },
@@ -60,7 +64,8 @@ KEY_SPECS["provider"] = { type: "string", enum: PROVIDERS };
 type CoveredConfigKey =
   | keyof typeof PROJECT_CONFIG_TEMPLATE
   | keyof typeof SESSION_ONLY_KEY_SPECS
-  | BlockedConfigKey;
+  | BlockedConfigKey
+  | "optimizationSource";
 type AssertNever<T extends never> = T;
 export type ConfigOverrideCoverage = AssertNever<Exclude<keyof AgavConfig, CoveredConfigKey>>;
 
@@ -82,8 +87,16 @@ function fail(message: string): never {
   process.exit(1);
 }
 
+export function parseOptimizationMode(value: unknown, flag: "--cost-efficient" | "-c optimizationMode"): OptimizationMode {
+  if (!isOptimizationMode(value)) {
+    fail(`${flag} requires the optimization mode "lean".`);
+  }
+  return value;
+}
+
 /** Coerce a top-level value strictly according to its documented schema. */
 function coerceValue(key: string, spec: KeySpec, raw: string): unknown {
+  if (key === "optimizationMode") return parseOptimizationMode(raw, "-c optimizationMode");
   let value: unknown;
   switch (spec.type) {
     case "number": {
@@ -189,6 +202,9 @@ export function parseConfigOverride(raw: string | undefined): ConfigOverride {
     fail(`-c key path ${JSON.stringify(keyPart)} may not use the prototype property ${JSON.stringify(reserved)}.`);
   }
   const top = path[0]!;
+  if (top === "optimizationSource") {
+    fail("optimizationSource is derived from the selected mode and cannot be set from the command line.");
+  }
   if (BLOCKED_KEY_SET.has(top)) {
     fail(`-c ${top} is managed by organization policy and cannot be set from the command line.`);
   }
@@ -218,11 +234,20 @@ export function parseConfigOverride(raw: string | undefined): ConfigOverride {
  * objects and replaces the leaf — no merge semantics. Repeated paths: last wins.
  */
 export function applyConfigOverrides(config: AgavConfig, overrides: readonly ConfigOverride[]): void {
-  for (const { path, value } of overrides) {
+  for (const { path, value, optimizationSource } of overrides) {
     const keyPath = path.join(".");
     const reserved = path.find((segment) => PROTOTYPE_SEGMENTS.has(segment));
     if (reserved !== undefined) {
       fail(`-c key path ${JSON.stringify(keyPath)} may not use the prototype property ${JSON.stringify(reserved)}.`);
+    }
+    if (path[0] === "optimizationSource") {
+      fail("optimizationSource is derived from the selected mode and cannot be overridden.");
+    }
+    if (path[0] === "optimizationMode") {
+      if (path.length !== 1) fail("optimizationMode must be set as a single value: lean.");
+      config.optimizationMode = parseOptimizationMode(value, optimizationSource ?? "-c optimizationMode");
+      config.optimizationSource = optimizationSource === "--cost-efficient" ? "--cost-efficient" : "-c";
+      continue;
     }
     let target = config as unknown as Record<string, unknown>;
     for (let i = 0; i < path.length - 1; i++) {

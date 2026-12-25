@@ -19,6 +19,7 @@ import { platform } from "node:os";
 import { execFile, spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { grepSearchTool } from "../tools/grep-search.js";
+import type { ToolContext } from "../tools/types.js";
 
 function mockSpawnOnce(setup: (child: EventEmitter & { stdout: PassThrough; stderr: PassThrough; kill: ReturnType<typeof vi.fn> }) => void) {
   vi.mocked(spawn).mockImplementationOnce((() => {
@@ -874,4 +875,139 @@ it.each([null, false, "", "src/*.ts", "[a-z].ts", "a\nb", "a\\b"])("rejects excl
   expect(result.isError).toBe(true);
   expect(result.output).toContain("exclude");
   expect(platform).not.toHaveBeenCalled();
+});
+
+describe("C02/F08 Lean smaller first pages in grep_search", () => {
+  const leanCtx: ToolContext = { optimizationPolicy: { version: 1, mode: "lean", source: "session" } };
+  const unsetCtx: ToolContext = { optimizationPolicy: { version: 1, source: "unset" } };
+  const searchDisabledCtx: ToolContext = {
+    optimizationPolicy: { ...leanCtx.optimizationPolicy!, disabledLeanFeatures: ["search"] },
+  };
+  const leanHint = "(results incomplete; narrow path/pattern or increase max_results before concluding absence)";
+
+  for (const backend of ["native", "fallback"] as const) {
+    describe.skipIf(backend === "native" && !nativeAvailable)(`backend: ${backend}`, () => {
+      beforeEach(() => {
+        vi.mocked(platform).mockReturnValue(backend === "fallback" ? "win32" : "darwin");
+      });
+
+      it("caps broad directory searches at 30 matches in Lean with an incomplete notice and keeps exact-30 clean", async () => {
+        const target = await file("src/exact.ts", "needle\n".repeat(30));
+        const exact = await grepSearchTool.execute({ pattern: "needle", path: directory }, leanCtx);
+        expect(exact.isError).toBe(false);
+        expect(exact.output.split("\n")).toHaveLength(30);
+        expect(exact.output).not.toContain("truncated");
+        expect(exact.output).not.toContain("incomplete");
+
+        await file("src/extra.ts", "needle\n".repeat(5));
+        const capped = await grepSearchTool.execute({ pattern: "needle", path: directory }, leanCtx);
+        expect(capped.isError).toBe(false);
+        const lines = capped.output.split("\n");
+        expect(lines).toHaveLength(31);
+        expect(lines.at(-1)).toBe(`... results truncated at 30 matches ${leanHint}`);
+
+        // Explicit single-file grep is preserved (not capped at 30)
+        await writeFile(target, "needle\n".repeat(40));
+        const single = await grepSearchTool.execute({ pattern: "needle", path: target }, leanCtx);
+        expect(single.isError).toBe(false);
+        expect(single.output.split("\n")).toHaveLength(40);
+        expect(single.output).not.toContain("truncated");
+      });
+
+      it("honors explicit max_results, explicit include/exclude filters, and preserves baseline with search disabled or outside Lean", async () => {
+        await file("src/many.ts", "needle\n".repeat(40));
+
+        for (const ctx of [undefined, unsetCtx, searchDisabledCtx]) {
+          const res = await grepSearchTool.execute({ pattern: "needle", path: directory }, ctx);
+          expect(res.isError).toBe(false);
+          expect(res.output.split("\n")).toHaveLength(40);
+          expect(res.output).not.toContain("truncated");
+        }
+
+        const explicitHigh = await grepSearchTool.execute({ pattern: "needle", path: directory, max_results: 40 }, leanCtx);
+        expect(explicitHigh.isError).toBe(false);
+        expect(explicitHigh.output.split("\n")).toHaveLength(40);
+        expect(explicitHigh.output).not.toContain("truncated");
+
+        const explicitLow = await grepSearchTool.execute({ pattern: "needle", path: directory, max_results: 15 }, leanCtx);
+        expect(explicitLow.isError).toBe(false);
+        expect(explicitLow.output.split("\n")).toHaveLength(16);
+        expect(explicitLow.output.split("\n").at(-1)).toBe("... results truncated at requested limit of 15 matches");
+
+        const withInclude = await grepSearchTool.execute({ pattern: "needle", path: directory, include: "*.ts" }, leanCtx);
+        expect(withInclude.isError).toBe(false);
+        expect(withInclude.output.split("\n")).toHaveLength(40);
+        expect(withInclude.output).not.toContain("truncated");
+
+        const withExclude = await grepSearchTool.execute({ pattern: "needle", path: directory, exclude: "*.txt" }, leanCtx);
+        expect(withExclude.isError).toBe(false);
+        expect(withExclude.output.split("\n")).toHaveLength(40);
+        expect(withExclude.output).not.toContain("truncated");
+      });
+
+      it("caps broad files_only and context searches in Lean and keeps errors visible", async () => {
+        for (let i = 0; i < 31; i++) {
+          await file(`src/f-${String(i).padStart(2, "0")}.ts`, "before\nneedle\n");
+        }
+        const filesOnly = await grepSearchTool.execute({ pattern: "needle", path: directory, files_only: true }, leanCtx);
+        expect(filesOnly.isError).toBe(false);
+        const fileLines = filesOnly.output.split("\n");
+        expect(fileLines).toHaveLength(31);
+        expect(fileLines.at(-1)).toBe(`... results truncated at 30 files ${leanHint}`);
+
+        const withContext = await grepSearchTool.execute({ pattern: "needle", path: directory, context_before: 1 }, leanCtx);
+        expect(withContext.isError).toBe(false);
+        expect(withContext.output.split("\n").at(-1)).toContain(leanHint);
+
+        const missing = await grepSearchTool.execute({ pattern: "needle", path: join(directory, "missing"), files_only: true }, leanCtx);
+        expect(missing.isError).toBe(true);
+        expect(missing.output).not.toContain(leanHint);
+
+        const invalid = await grepSearchTool.execute({ pattern: "[", path: directory, files_only: true }, leanCtx);
+        expect(invalid.isError).toBe(true);
+        expect(invalid.output).not.toContain(leanHint);
+      });
+    });
+  }
+
+  it("reports native partial-stdout errors in Lean, succeeds on maxBuffer with enough complete matches, and preserves other modes", async () => {
+    vi.mocked(platform).mockReturnValue("linux");
+    const line = `${directory}/one.ts:1:needle`;
+
+    // Non-maxBuffer native error with partial stdout in Lean must fail with Search incomplete
+    mockSpawnComplete(`${line}\npartial`, "permission denied", 2);
+    expect(await grepSearchTool.execute({ pattern: "needle", path: directory }, leanCtx)).toEqual({
+      output: `${line}\nSearch incomplete: permission denied`,
+      isError: true,
+    });
+
+    // maxBuffer overflow with fewer than 30 complete matches in Lean must fail with Search incomplete
+    mockSpawnOnce((child) => {
+      child.stdout.write(`${line}\n${"x".repeat(200_050)}`);
+    });
+    expect(await grepSearchTool.execute({ pattern: "needle", path: directory }, leanCtx)).toEqual({
+      output: `${line}\nSearch incomplete: grep failed`,
+      isError: true,
+    });
+
+    // maxBuffer overflow with >= 30 complete matches in Lean succeeds with leanHint
+    const enoughMatches = Array.from({ length: 30 }, (_, i) => `${directory}/f-${i}.ts:1:needle`).join("\n");
+    mockSpawnOnce((child) => {
+      child.stdout.write(`${enoughMatches}\n${"x".repeat(200_050)}`);
+    });
+    const overflow = await grepSearchTool.execute({ pattern: "needle", path: directory }, leanCtx);
+    expect(overflow.isError).toBe(false);
+    const overflowLines = overflow.output.split("\n");
+    expect(overflowLines).toHaveLength(31);
+    expect(overflowLines.at(-1)).toBe(`... results truncated at 30 matches ${leanHint}`);
+
+    // Unset mode preserve existing partial-stdout behavior when max_results is omitted
+    for (const ctx of [undefined, unsetCtx]) {
+      mockSpawnComplete(`${line}\n`, "permission denied", 2);
+      expect(await grepSearchTool.execute({ pattern: "needle", path: directory }, ctx)).toEqual({
+        output: line,
+        isError: false,
+      });
+    }
+  });
 });
