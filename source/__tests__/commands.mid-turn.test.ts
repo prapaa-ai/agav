@@ -10,7 +10,8 @@ describe("argument-aware mid-turn command policy", () => {
     ["search", "some query"], ["search-history", "some query"],
     ["memory", "list"], ["memory", "path"], ["undo", "list"],
     ["plan", ""], ["plan", "list"], ["schedule", "list"],
-    ["mcp", ""], ["mcp", "list"], ["watch", ""], ["watch", "stop"],
+    ["mcp", ""], ["mcp", "list"], ["mcp", "tools"], ["mcp", "tools server"],
+    ["watch", ""], ["watch", "stop"],
     ["workflows", "help"], ["workflows", "--help"], ["workflows", "-h"],
     ["workflows", "validate sample.yaml"], ["workflows", "inbox"], ["workflows", "inbox abcd"],
   ])("allows the inspection or intentional control /%s %s", (name, args) => {
@@ -25,6 +26,7 @@ describe("argument-aware mid-turn command policy", () => {
     ["history", ""], ["search", ""], ["search-history", ""], ["memory", ""],
     ["memory", "clear"], ["undo", ""], ["undo", "LIST"], ["plan", "clear"],
     ["plan", "1 done"], ["schedule", ""], ["schedule", "disable abc"],
+    ["mcp", "toolsX server"], ["mcp", "reconnect server"],
     ["mcp", "auth server"], ["mcp", "logout server"], ["agent", "off"],
     ["watch", "source echo hi"], ["workflows", ""], ["workflows", "list"],
     ["workflows", "status abcd"], ["workflows", "run sample.yaml"],
@@ -63,6 +65,7 @@ describe("argument-aware mid-turn command policy", () => {
     const help = formatMidTurnSafeCommands();
     expect(help).toContain("/branch (list only)");
     expect(help).toContain("/job list|poll|log|stop|capabilities");
+    expect(help).toContain("/mcp [list|tools]");
     for (const name of ["model", "effort", "permission"]) expect(help).not.toContain(`/${name}`);
   });
 });

@@ -306,9 +306,31 @@ describe("ToolConfirm diff preview", () => {
   const editInput = { path: "src/long.ts", old_string: "a", new_string: "b" };
   const diffOf = (count: number) => Array.from({ length: count }, (_, i) => ({ type: "add" as const, lineNo: i + 1, text: `LINE_${i + 1}_` }));
 
+  it("counts changes outside the visible diff and excludes context and separators", async () => {
+    const { instance, getFrame } = await mount({
+      toolName: "edit_file", input: editInput,
+      diffLines: [...diffOf(80), { type: "context", text: "same" }, { type: "separator", text: "" }, { type: "remove", text: "gone" }],
+    });
+    try {
+      expect(getFrame()).toContain("Allow Edit File? +80 −1");
+    } finally { instance.unmount(); }
+  });
+
+  it("keeps queue and server information ahead of counts on narrow terminals", async () => {
+    const { instance, getFrame } = await mount({
+      toolName: "edit_file", input: editInput, diffLines: diffOf(123),
+      queuePosition: { position: 1, total: 3 }, mcpServerName: "repo",
+    }, { columns: 40 });
+    try {
+      expect(getFrame()).toContain("Allow Edit File? (1 of 3) (MCP: repo)");
+    } finally { instance.unmount(); }
+  });
+
   it("shows a diff that fits in full, without a scroll hint", async () => {
     const { instance, getFrame } = await mount({ toolName: "edit_file", input: editInput, diffLines: diffOf(8) });
     try {
+      expect(getFrame()).toContain("Allow Edit File? +8");
+      expect(getFrame()).not.toContain("−0");
       for (let i = 1; i <= 8; i++) expect(getFrame()).toContain(`  ${i} + LINE_${i}_`);
       expect(getFrame()).not.toContain("Scroll diff");
       expect(getFrame()).not.toContain("more lines");
