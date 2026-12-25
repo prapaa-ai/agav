@@ -20,7 +20,7 @@ export async function loadPlugins(): Promise<{ tools: ToolDefinition[]; failures
 
   try {
     const files = await readdir(PLUGINS_DIR);
-    const jsFiles = files.filter((f) => f.endsWith(".js") || f.endsWith(".mjs"));
+    const jsFiles = files.filter((f) => f.endsWith(".js") || f.endsWith(".mjs")).sort();
 
     for (const file of jsFiles) {
       const loadedBefore = tools.length;
