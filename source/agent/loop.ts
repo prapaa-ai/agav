@@ -207,7 +207,7 @@ function createIdleWatchdog(options: {
 }
 
 import type { DiffLine } from "../utils/diff.js";
-import { computeEditDiffAt, computeDiff, findEditOccurrence } from "../utils/diff.js";
+import { computeEditDiffAt, computeDiff, findEditOccurrence, replaceAllMatches } from "../utils/diff.js";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
@@ -1081,7 +1081,14 @@ export async function* runAgentLoop(
             const content = await readFile(resolve(String(input.path)), "utf-8");
             const oldString = String(input.old_string);
             const occurrence = input.occurrence;
-            if (occurrence === undefined || (typeof occurrence === "number" && Number.isSafeInteger(occurrence) && occurrence > 0)) {
+            if (input.replace_all === true) {
+              if (occurrence === undefined && content.includes(oldString)) {
+                previewDiff = computeDiff(content, replaceAllMatches(content, oldString, String(input.new_string)));
+              }
+            } else if (
+              (input.replace_all === undefined || input.replace_all === false) &&
+              (occurrence === undefined || (typeof occurrence === "number" && Number.isSafeInteger(occurrence) && occurrence > 0))
+            ) {
               const { position, count } = findEditOccurrence(content, oldString, occurrence ?? 1);
               if (position !== -1 && (occurrence !== undefined || count === 1)) {
                 previewDiff = computeEditDiffAt(content, oldString, String(input.new_string), position);

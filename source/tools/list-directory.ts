@@ -1,6 +1,9 @@
 import { readdir, stat } from "node:fs/promises";
 import { resolve, join } from "node:path";
+import { mapWithConcurrency } from "../utils/concurrency.js";
 import type { ToolDefinition, ToolResult } from "./types.js";
+
+const STAT_LIMIT = 16;
 
 export const listDirectoryTool: ToolDefinition = {
   schema: {
@@ -60,37 +63,45 @@ export const listDirectoryTool: ToolDefinition = {
     const dirPath = resolve(String(input.path ?? "."));
 
     try {
-      const entries = await readdir(dirPath);
-      const lines: string[] = [];
-      const directories: string[] = [];
+      const entries = (await readdir(dirPath, { withFileTypes: true }))
+        .filter((entry) => includeHidden || !entry.name.startsWith("."))
+        .sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 
-      for (const entry of entries.sort()) {
-        if (!includeHidden && entry.startsWith(".")) continue;
+      const rows = await mapWithConcurrency(entries, STAT_LIMIT, async (entry) => {
+        const { name } = entry;
+        if (entry.isDirectory()) return filter === "files" ? undefined : { directory: true, text: `${name}/` };
+        if (entry.isFile() && filter === "directories") return;
+        // Unfiltered regular files count even when stat fails. Defer their sizes until after truncation.
+        if (entry.isFile() && !filter) return { directory: false, text: name, needsSize: true };
         try {
-          const fullPath = join(dirPath, entry);
-          const info = await stat(fullPath);
-          if (info.isDirectory()) {
-            if (filter !== "files") (directoriesFirst ? directories : lines).push(`${entry}/`);
-          } else if (!filter || (filter === "files" && info.isFile())) {
-            const size = formatSize(info.size);
-            lines.push(`${entry}  ${size}`);
+          // Follow symlinks and exclude unreadable entries from filtered results.
+          const info = await stat(join(dirPath, name));
+          if (info.isDirectory()) return filter === "files" ? undefined : { directory: true, text: `${name}/` };
+          if (!filter || (filter === "files" && info.isFile())) {
+            return { directory: false, text: `${name}  ${formatSize(info.size)}` };
           }
         } catch {
-          if (!filter) lines.push(entry);
+          if (!filter) return { directory: false, text: name };
         }
-      }
+      });
 
-      // concat, not unshift(...directories): spreading one argument per entry
-      // overflows the call stack for very large directories.
-      const output = directories.concat(lines);
-
-      if (output.length === 0) {
+      const visible = rows.filter((row) => row !== undefined);
+      if (visible.length === 0) {
         return { output: filter ? `No ${filter} found.` : "Directory is empty.", isError: false };
       }
+      if (directoriesFirst) visible.sort((a, b) => Number(b.directory) - Number(a.directory));
 
-      if (maxEntries !== undefined && output.length > maxEntries) {
-        const omitted = output.length - maxEntries;
-        output.length = maxEntries;
+      const output = await mapWithConcurrency(visible.slice(0, maxEntries), STAT_LIMIT, async (row) => {
+        if (!row.needsSize) return row.text;
+        try {
+          const info = await stat(join(dirPath, row.text));
+          return `${row.text}  ${formatSize(info.size)}`;
+        } catch {
+          return row.text;
+        }
+      });
+      const omitted = visible.length - output.length;
+      if (omitted > 0) {
         output.push(`... ${omitted} more ${omitted === 1 ? "entry" : "entries"} omitted (max_entries: ${maxEntries})`);
       }
 

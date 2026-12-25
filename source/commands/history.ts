@@ -121,7 +121,7 @@ export const resumeCommand: SlashCommand = {
 
     // Direct load by session ID prefix
     if (prefix) {
-      const sessions = await listResumableSessions();
+      const sessions = await listResumableSessions(prefix);
       const matches = sessions.filter(s => s.id.startsWith(prefix));
       const match = sessions.find(s => s.id === prefix) ?? (matches.length === 1 ? matches[0] : undefined);
       if (!match && matches.length > 1) {

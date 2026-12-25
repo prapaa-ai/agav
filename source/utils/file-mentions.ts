@@ -78,6 +78,7 @@ interface MentionMatch {
   start: number;
   end: number;
   path: string;
+  quoted: boolean;
 }
 
 function findMentions(text: string): MentionMatch[] {
@@ -88,9 +89,27 @@ function findMentions(text: string): MentionMatch[] {
     const path = match[2] ?? match[3];
     if (!path || path.startsWith("@")) continue;
     const index = match.index ?? 0;
-    matches.push({ start: index + prefix.length, end: index + full.length, path });
+    matches.push({ start: index + prefix.length, end: index + full.length, path, quoted: match[2] !== undefined });
   }
   return matches;
+}
+
+/**
+ * Resolve a mention to an absolute path. In "fix @src/app.ts." the last dot
+ * belongs to the sentence, so if no such file exists, try again without it and
+ * shorten the match so the punctuation stays in the prompt.
+ */
+async function resolveMention(match: MentionMatch, cwd: string): Promise<string> {
+  try {
+    return await resolveMentionPath(match.path, cwd);
+  } catch (error) {
+    const path = match.quoted ? match.path : match.path.replace(/[.:!?]+$/, "");
+    if (!path || path === match.path) throw error;
+    const resolved = await resolveMentionPath(path, cwd).catch(() => { throw error; });
+    match.end -= match.path.length - path.length;
+    match.path = path;
+    return resolved;
+  }
 }
 
 function replaceMentions(text: string, matches: MentionMatch[], replacements: Map<string, string>): string {
@@ -117,7 +136,8 @@ export async function expandFileMentions(
 
   const resolvedByMention = new Map<string, string>();
   for (const match of matches) {
-    resolvedByMention.set(match.path, await resolveMentionPath(match.path, options.cwd));
+    const resolved = await resolveMention(match, options.cwd);
+    resolvedByMention.set(match.path, resolved);
   }
   const uniquePaths = [...new Set(resolvedByMention.values())];
   if (uniquePaths.length > MAX_FILES_PER_PROMPT) {
@@ -195,7 +215,7 @@ export async function estimateMentionedFilesForWarning(
   const uniquePaths = new Set<string>();
   for (const match of matches) {
     try {
-      uniquePaths.add(await resolveMentionPath(match.path, options.cwd));
+      uniquePaths.add(await resolveMention(match, options.cwd));
     } catch {
       // Ignore incomplete or invalid paths while the user is typing.
     }
