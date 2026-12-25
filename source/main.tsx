@@ -1213,7 +1213,7 @@ export async function main() {
 
   if (flags.resume) {
     const { listResumableSessions, loadResumableSession } = await import("./sessions/history.js");
-    const sessions = await listResumableSessions();
+    const sessions = await listResumableSessions(flags.resume === true ? undefined : String(flags.resume));
 
     if (flags.resume === true) {
       if (sessions.length === 0) {

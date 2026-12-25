@@ -4,6 +4,16 @@ export interface DiffLine {
   text: string;
 }
 
+export function countDiffChanges(lines: readonly DiffLine[]) {
+  let added = 0;
+  let removed = 0;
+  for (const line of lines) {
+    if (line.type === "add") added++;
+    if (line.type === "remove") removed++;
+  }
+  return { added, removed };
+}
+
 export const MAX_LCS_CELLS = 4_000_000;
 
 export function computeDiff(
@@ -94,6 +104,12 @@ export function findEditOccurrence(fileContent: string, oldString: string, occur
     if (count === occurrence) position = offset;
   }
   return { position, count };
+}
+
+/** Replace the matches findEditOccurrence counts, taking newString literally. */
+export function replaceAllMatches(fileContent: string, oldString: string, newString: string): string {
+  if (!oldString) return fileContent;
+  return fileContent.split(oldString).join(newString);
 }
 
 export function computeEditDiffAt(

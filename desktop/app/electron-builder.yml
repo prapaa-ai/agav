@@ -1,0 +1,63 @@
+appId: dev.agav.desktop
+productName: Agav
+copyright: Copyright © Agav
+
+directories:
+  output: release
+  buildResources: resources
+
+files:
+  - out/**/*
+  - package.json
+
+# The compiled agav CLI binary is placed outside app.asar so the OS can execute
+# it directly as a sidecar process. Run `pnpm run stage:sidecar` first.
+extraResources:
+  - from: resources/bin
+    to: bin
+    filter:
+      - "**/*"
+  - from: ../../assets/desktop
+    to: icons
+    filter:
+      - icon.ico
+      - icon-256.png
+      - icon-512.png
+      - icon.svg
+
+asar: true
+
+mac:
+  category: public.app-category.developer-tools
+  icon: ../../assets/desktop/icon.icns
+  target:
+    - target: dmg
+      arch: [arm64]
+    - target: zip
+      arch: [arm64]
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  # Ad-hoc signing for the #1424 spike; replace with Developer ID in #1420/#1425.
+  identity: "-"
+
+win:
+  icon: ../../assets/desktop/icon.ico
+  target:
+    - target: nsis
+      arch: [x64]
+
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  installerIcon: ../../assets/desktop/icon.ico
+  uninstallerIcon: ../../assets/desktop/icon.ico
+  installerHeaderIcon: ../../assets/desktop/icon.ico
+
+linux:
+  category: Development
+  icon: ../../assets/desktop/hicolor
+  target:
+    - target: AppImage
+      arch: [x64]
+    - target: deb
+      arch: [x64]

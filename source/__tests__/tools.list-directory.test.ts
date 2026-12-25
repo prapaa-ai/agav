@@ -7,9 +7,21 @@ vi.mock("node:fs/promises", () => ({ readdir: vi.fn(), stat: vi.fn() }));
 const mockRead = vi.mocked(readdir);
 const mockStat = vi.mocked(stat);
 
+function entries(names: string[]) {
+  mockRead.mockImplementation(async (_path, options) => {
+    if (typeof options !== "object" || !options?.withFileTypes) return names as never;
+    return names.map((name) => ({
+      name,
+      isDirectory: () => name.endsWith("-dir") || /^d\d+$/.test(name),
+      isFile: () => name.endsWith("-file"),
+      isSymbolicLink: () => name.endsWith("-link") || name === "y-unclassified",
+    })) as never;
+  });
+}
+
 beforeEach(() => {
   vi.resetAllMocks();
-  mockRead.mockResolvedValue(["z-dir", "y-unclassified", "x-other", "w-file", "a-dir-link", ".hidden"] as never);
+  entries(["z-dir", "y-unclassified", "x-other", "w-file", "a-dir-link", ".hidden"]);
   mockStat.mockImplementation(async (path) => {
     const name = basename(String(path));
     if (name === "y-unclassified") throw new Error("broken link");
@@ -22,6 +34,31 @@ beforeEach(() => {
 });
 
 describe("list_directory entry type", () => {
+  it("overlaps size reads within a bound, preserving order without statting directories", async () => {
+    const names = Array.from({ length: 64 }, (_, i) => `${i}-file`);
+    entries(["z-dir", ...names]);
+    let running = 0;
+    let peak = 0;
+    mockStat.mockImplementation(async () => {
+      peak = Math.max(peak, ++running);
+      await Promise.resolve();
+      running--;
+      return { isDirectory: () => false, isFile: () => true, size: 1024 } as Awaited<ReturnType<typeof stat>>;
+    });
+    const result = await listDirectoryTool.execute({});
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThan(names.length);
+    expect(mockStat).toHaveBeenCalledTimes(names.length);
+    expect(result.output.split("\n")).toEqual([...names.sort().map((name) => `${name}  1.0K`), "z-dir/"]);
+  });
+
+  it("skips size reads for regular files beyond the display limit", async () => {
+    entries(["a-file", "b-file", "z-dir"]);
+    expect((await listDirectoryTool.execute({ directories_first: true, max_entries: 1 })).output)
+      .toBe("z-dir/\n... 2 more entries omitted (max_entries: 1)");
+    expect(mockStat).not.toHaveBeenCalled();
+  });
+
   it.each([undefined, "all"])("retains normal output for %s", async (type) => {
     const result = await listDirectoryTool.execute({ type });
     expect(result.output).toBe("a-dir-link/\nw-file  7B\nx-other  7B\ny-unclassified\nz-dir/");
@@ -40,7 +77,7 @@ describe("list_directory entry type", () => {
   });
 
   it("reports when the selected type has no matches", async () => {
-    mockRead.mockResolvedValue(["z-dir"] as never);
+    entries(["z-dir"]);
     const result = await listDirectoryTool.execute({ type: "files" });
     expect(result.isError).toBe(false);
     expect(result.output).toMatch(/no.*files/i);
@@ -52,7 +89,7 @@ describe("list_directory entry type", () => {
   });
 
   it("includes hidden entries only when requested and applies the type filter", async () => {
-    mockRead.mockResolvedValue(["z-dir", ".hidden-dir", "w-file", ".hidden-file"] as never);
+    entries(["z-dir", ".hidden-dir", "w-file", ".hidden-file"]);
     mockStat.mockImplementation(async (path) => {
       const name = basename(String(path));
       return { isDirectory: () => name.endsWith("-dir"), isFile: () => name.endsWith("-file"), size: 7 } as Awaited<ReturnType<typeof stat>>;
@@ -84,7 +121,7 @@ describe("list_directory entry type", () => {
   });
 
   it("keeps hidden directories in the directory group when both options are set", async () => {
-    mockRead.mockResolvedValue(["z-dir", ".hidden-dir", "w-file", ".hidden-file"] as never);
+    entries(["z-dir", ".hidden-dir", "w-file", ".hidden-file"]);
     mockStat.mockImplementation(async (path) => {
       const name = basename(String(path));
       return { isDirectory: () => name.endsWith("-dir"), isFile: () => name.endsWith("-file"), size: 7 } as Awaited<ReturnType<typeof stat>>;
@@ -98,7 +135,7 @@ describe("list_directory entry type", () => {
   it("lists directories first in a directory too large to spread into one call", async () => {
     const count = 250_000;
     const names = Array.from({ length: count }, (_, i) => `d${String(i).padStart(6, "0")}`);
-    mockRead.mockResolvedValue([...names, "z-file"] as never);
+    entries([...names, "z-file"]);
     mockStat.mockImplementation(async (path) => {
       const isDir = basename(String(path)) !== "z-file";
       return { isDirectory: () => isDir, isFile: () => !isDir, size: 7 } as Awaited<ReturnType<typeof stat>>;
