@@ -70,6 +70,38 @@ async function mount(overrides: Partial<ResourceAdapter> = {}, props: { refreshI
   };
 }
 
+describe("named resource lists", () => {
+  it("distinguishes a new collection from a search with no results", async () => {
+    const ui = await mount({ itemLabel: "memory", itemLabelPlural: "memories", list: async () => [], create: vi.fn() });
+    try {
+      expect(ui.frame()).toContain("0 memories total");
+      expect(ui.frame()).toContain("No memories yet · n Create");
+      await ui.key("s");
+      await ui.key("budget");
+      await ui.key("\r");
+      expect(ui.frame()).toContain('No memories match "budget" · Esc to clear');
+      await ui.key("\x1b");
+      expect(ui.frame()).toContain("No memories yet");
+    } finally { ui.instance.unmount(); }
+  });
+
+  it("uses the singular for one match and omits unsupported create hints", async () => {
+    const ui = await mount({ itemLabel: "schedule" });
+    try {
+      expect(ui.frame()).toContain("12 schedules total");
+      await ui.key("s");
+      await ui.key("Item 11");
+      await ui.key("\r");
+      expect(ui.frame()).toContain('1 schedule matching "Item 11"');
+    } finally { ui.instance.unmount(); }
+    const empty = await mount({ itemLabel: "job", list: async () => [] });
+    try {
+      expect(empty.frame()).toContain("No jobs yet");
+      expect(empty.frame()).not.toContain("n Create");
+    } finally { empty.instance.unmount(); }
+  });
+});
+
 describe("shared resource manager", () => {
   it("shares row selection between pointer and keyboard without opening anything on hover", async () => {
     const level = chalk.level;
