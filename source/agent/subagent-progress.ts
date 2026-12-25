@@ -7,6 +7,15 @@ import type { SubagentProgress } from "./subagent-types.js";
 import type { AgentEvent } from "./loop.js";
 import { subscribeToAnimationClock } from "../ink/index.js";
 
+function endsWithBrace(s: string): boolean {
+  for (let i = s.length - 1; i >= 0; i--) {
+    const c = s.charCodeAt(i);
+    if (c === 32 || c === 9 || c === 10 || c === 13) continue;
+    return c === 125;
+  }
+  return false;
+}
+
 /**
  * Creates a progress tracker for a single agent invocation.
  *
@@ -111,7 +120,7 @@ export function makeAgentProgressTracker(
           toolCalls: e.toolCalls.map((tc) => {
             if (tc.toolCallId !== event.toolCallId) return tc;
             const argsJson = (tc.argsJson ?? "") + event.argsJson;
-            if (!argsJson.trimEnd().endsWith("}")) return { ...tc, argsJson };
+            if (!endsWithBrace(argsJson)) return { ...tc, argsJson };
             try {
               return { ...tc, argsJson, input: JSON.parse(argsJson) as Record<string, unknown> };
             } catch {
@@ -140,7 +149,7 @@ export function makeAgentProgressTracker(
             toolCalls: e.toolCalls.map((tc, i) => {
               if (i !== index) return tc;
               let input = tc.input;
-              if (tc.argsJson && (!input || Object.keys(input).length === 0)) {
+              if (tc.argsJson && Object.keys(input).length === 0 && tc.argsJson.trim() !== "{}") {
                 try { input = JSON.parse(tc.argsJson) as Record<string, unknown>; } catch { }
               }
               return { ...tc, input, status: event.isError ? "error" : "done", result: event.output, diffLines: event.diffLines };
