@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Box, Text, useInput } from "../ink/index.js";
 import { wrapToWidth } from "../utils/wrap-text.js";
 import { formatKeyChoices, joinHints, keyHint } from "../utils/key-labels.js";
@@ -42,7 +42,7 @@ export default function RequestQueue({ requests, onCancel, onEdit, onMove, activ
   const [selection, setSelection] = useState<Selection>(() => ({ id: requests[0]?.id, ids: requests.map(request => request.id) }));
   const index = selectedIndex(requests, selection);
   const selectedId = requests[index]?.id;
-  const exitResolver = useRef(new KeybindingResolver(keybindings, ["exit"]));
+  const exitResolver = useMemo(() => new KeybindingResolver(keybindings, ["exit"]), [keybindings]);
   const activeIndexRef = useRef(index);
   activeIndexRef.current = index;
   useEffect(() => {
@@ -57,7 +57,7 @@ export default function RequestQueue({ requests, onCancel, onEdit, onMove, activ
   useInput((input, key) => {
     let current = activeIndexRef.current;
     const normalized = normalizeKeyEvent(input, key);
-    const exitMatch = exitResolver.current.feed(normalized.input, normalized.key);
+    const exitMatch = exitResolver.feed(normalized.input, normalized.key);
     if (key.escape || exitMatch.action) { onClose(); return; }
     if (exitMatch.pending) return;
     const delta = input === "[" || (key.shift && key.upArrow) ? -1
@@ -89,6 +89,7 @@ export default function RequestQueue({ requests, onCancel, onEdit, onMove, activ
     }
   }, { isActive: active });
   if (!requests.length) return null;
+  const manageKey = formatKeybinding(keybindings, "exit");
   const start = active ? Math.max(0, index - 3) : 0;
   const visible = requests.slice(start, start + (active ? 4 : 2));
   const summary = (text: string, width: number) => {
@@ -98,7 +99,7 @@ export default function RequestQueue({ requests, onCancel, onEdit, onMove, activ
   return <Box flexDirection="column">
     <Text color="cyan" onClick={onActivate}>Queued {requests.length} · {active
       ? joinHints([keyHint(["up", "down"], "select"), onMove && requests.length > 1 && `${formatKeyChoices(["[", "]"])} or ${keyHint(["shift+up", "shift+down"], "move")}`,onEdit && keyHint("enter", "edit"), keyHint("backspace", "cancel"), keyHint("escape", "back")])
-      : joinHints([`${formatKeybinding(keybindings, "exit")} manage`, "click × to cancel"])}</Text>
+      : joinHints([manageKey && `${manageKey} manage`, "click × to cancel"])}</Text>
     {visible.map((request, row) => <Box key={request.id} flexDirection="row">
       <Text color={active && start + row === index ? "cyan" : undefined}>{active && start + row === index ? "› " : "  "}{start + row + 1}. {summary(request.text || "Attached content", columns - 20)}{request.attachmentCount ? ` [${request.attachmentCount}]` : ""} </Text>
       <Text color="red" onClick={() => onCancel(request.id)}>×</Text>

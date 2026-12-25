@@ -408,6 +408,17 @@ describe("request queuing", () => {
     } finally { boundary.busy = false; ui.instance.unmount(); }
   });
 
+  it("leaves the manage hint out when exit has no shortcut", async () => {
+    boundary.busy = true;
+    const ui = await mount({ ...DEFAULT_KEYBINDINGS, exit: [] });
+    try {
+      await boundary.handleSubmit!("queued prompt");
+      await vi.waitFor(() => expect(ui.output()).toContain("Queued 1"));
+      expect(ui.output()).toContain("click × to cancel");
+      expect(ui.output()).not.toContain("manage");
+    } finally { boundary.busy = false; ui.instance.unmount(); }
+  });
+
   it("opens a paused queue with a rebound exit shortcut instead of exiting", async () => {
     boundary.busy = true;
     boundary.submit.mockReset().mockResolvedValue(false);
