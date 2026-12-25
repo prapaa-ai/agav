@@ -48,7 +48,7 @@ An update requires at least one of `--cron` or `--prompt`. Omit a flag to leave 
 
 Quote the cron expression. Put `--prompt` last to enter free-form text without quotes. If `--prompt` comes first, quote its text: `/schedule update <id> --prompt "summarize open TODOs by file" --cron "0 11 * * 1-5"`.
 
-Both `/schedule add` and `/schedule update` validate the complete cron expression before saving it: five fields in the order `minute hour day-of-month month day-of-week`, with valid field values, ranges, and steps. Fields support wildcards (`*`), lists (`1,2,3`), ranges (`1-5`), and steps (`*/15`). Wildcard steps in the day-of-month and month fields start at `1`, not `0`: `*/2` matches days 1, 3, 5, and so on, or months January, March, May, and so on.
+Both `/schedule add` and `/schedule update` validate the complete cron expression before saving it: five fields in the order `minute hour day-of-month month day-of-week`, with valid field values, ranges, and steps. Fields support wildcards (`*`), lists (`1,2,3`), ranges (`1-5`), and steps (`*/15`). Wildcard steps in the day-of-month and month fields start at `1`, not `0`: `*/2` matches days 1, 3, 5, and so on, or months January, March, May, and so on. If both the day-of-month and day-of-week fields are restricted, a task runs when either matches, as in cron: `0 9 13 * 5` runs on the 13th and on every Friday.
 
 The scheduler checks enabled tasks only while Agav is running in the interactive UI. It polls every 30 seconds and runs matching tasks at most once per minute. `/schedule` never installs an operating-system daemon, so Agav must be active when one of these tasks matches.
 

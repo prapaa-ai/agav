@@ -212,6 +212,14 @@ function localKeyFor(fields: LocalCalendarFields, timezone: string): string {
 
 const MAX_ITERATIONS = 4 * 366 * 24 * 60; // ~4 years of candidate minutes
 
+/** Like crontab(5): when day-of-month and day-of-week are both restricted, either one is enough. */
+function dayMatches(fields: CronFields, day: number, weekday: number): boolean {
+  const dayOfMonth = fieldMatchesValue(fields.dayOfMonth, day, DAY_OF_MONTH_MIN);
+  const dayOfWeek = fieldMatchesValue(fields.dayOfWeek, weekday, DAY_OF_WEEK_MIN);
+  const bothRestricted = !fields.dayOfMonth.startsWith("*") && !fields.dayOfWeek.startsWith("*");
+  return bothRestricted ? dayOfMonth || dayOfWeek : dayOfMonth && dayOfWeek;
+}
+
 /**
  * Next UTC instant strictly after `afterUtc` whose local time in `timezone` matches `fields`;
  * `undefined` if none within the bound (a structurally impossible expression).
@@ -259,9 +267,7 @@ export function computeNextOccurrence(
     localCandidate.weekday = new Date(naiveLocalMs).getUTCDay();
     // Date fields can be checked in local calendar space. Skip a whole
     // nonmatching day before doing any expensive timezone conversions.
-    if (!fieldMatchesValue(fields.dayOfMonth, day, DAY_OF_MONTH_MIN) ||
-        !fieldMatchesValue(fields.month, month, MONTH_MIN) ||
-        !fieldMatchesValue(fields.dayOfWeek, localCandidate.weekday, DAY_OF_WEEK_MIN)) {
+    if (!fieldMatchesValue(fields.month, month, MONTH_MIN) || !dayMatches(fields, day, localCandidate.weekday)) {
       localCandidate.hour = 23;
       localCandidate.minute = 59;
       continue;
@@ -287,9 +293,8 @@ export function computeNextOccurrence(
     if (
       fieldMatchesValue(fields.minute, realized.minute, MINUTE_MIN) &&
       fieldMatchesValue(fields.hour, realized.hour, HOUR_MIN) &&
-      fieldMatchesValue(fields.dayOfMonth, realized.day, DAY_OF_MONTH_MIN) &&
       fieldMatchesValue(fields.month, realized.month, MONTH_MIN) &&
-      fieldMatchesValue(fields.dayOfWeek, realized.weekday, DAY_OF_WEEK_MIN)
+      dayMatches(fields, realized.day, realized.weekday)
     ) {
       return { utc: candidateUtc, localKey: localKeyFor(realized, timezone) };
     }
