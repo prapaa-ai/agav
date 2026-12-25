@@ -555,10 +555,10 @@ export async function pickSession(
             : above > 0
               ? `  ↑ ${above} more`
               : "";
+      const range = `  showing ${scrollStart + 1}-${scrollEnd} of ${items.length}${hint}`;
+      const jumps = "  Home/End · PgUp/PgDn";
       lines.push("");
-      lines.push(
-        `\x1b[2m  showing ${scrollStart + 1}-${scrollEnd} of ${items.length}${hint}\x1b[0m`,
-      );
+      lines.push(`\x1b[2m${range}${stringWidth(range + jumps) < cols ? jumps : ""}\x1b[0m`);
     }
 
     // Clamp every line to the terminal width BEFORE writing. A line wider than
@@ -1214,6 +1214,8 @@ export async function pickSession(
       return true;
     }
 
+    const jumpKey = /^\x1b(?:\[(?:[HF]|[145678]~)|O[HF])/;
+
     // Handle one logical keyboard token (already separated from any mouse
     // reports). Returns true if control was handed off — the picker resolved,
     // exited, or switched to the rename editor — so the caller stops draining
@@ -1240,9 +1242,22 @@ export async function pickSession(
         return true;
       }
 
+      // Apply jumps to the filtered results even while editing the search.
+      if (jumpKey.test(key)) {
+        pendingDeleteId = null;
+        switch (key.slice(2)) {
+          case "H": case "1~": case "7~": selected = 0; break;
+          case "F": case "4~": case "8~": selected = Math.max(0, items.length - 1); break;
+          case "5~": selected = Math.max(0, selected - currentPageSize()); break;
+          case "6~": selected = Math.max(0, Math.min(items.length - 1, selected + currentPageSize())); break;
+        }
+        render();
+        return false;
+      }
+
       // ── Search bar focused ──────────────────────────────────────────────
       // While the inline search bar has focus, keystrokes edit the query rather
-      // than acting as list shortcuts. Only navigation (arrows) and submit/blur
+      // than acting as list shortcuts. Only navigation and submit/blur
       // (Enter/Esc) are special; every other printable character types into the
       // query. This is what keeps "d" (and every letter) from colliding with the
       // list's delete/rename shortcuts: letters only ever reach a shortcut when
@@ -1524,7 +1539,7 @@ export async function pickSession(
         // sequence's continuation lands within a few ms; otherwise the short
         // timer fires and we dispatch the prefix as a keypress (a lone Esc then
         // cancels; a bare CSI is a no-op in handleKey).
-        if (ambiguousEscPrefix.test(input)) {
+        if (ambiguousEscPrefix.test(input) || /^\x1b(?:O|\[[145678])$/.test(input)) {
           if (mouseChanged) render(keepWindow);
           pendingSeq = input;
           pendingTimer = setTimeout(() => {
@@ -1540,7 +1555,10 @@ export async function pickSession(
         // bare ESC or CSI remainder to the editor for disambiguation.
         const nextEscape = input.indexOf("\x1b", input.startsWith("\x1b") ? 1 : 0);
         let key = nextEscape === -1 ? input : input.slice(0, nextEscape);
-        if (searchActive || searchCRDeadline > 0) {
+        const navigation = jumpKey.exec(input);
+        if (navigation) {
+          key = navigation[0];
+        } else if (searchActive || searchCRDeadline > 0) {
           // Text may arrive pasted/coalesced, with controls in the same chunk.
           // Consume complete CSI sequences atomically so their bytes never type.
           key = /^(?:\x1b\[[0-?]*[ -/]*[@-~]|\r\n|[^\x00-\x1f\x7f-\x9f]+|[\s\S])/u.exec(input)![0];
