@@ -165,9 +165,9 @@ async function runtimeSession(
 }
 
 /** Merge saved history with live executions without requiring a transcript save first. */
-export async function listResumableSessions(): Promise<SessionRecord[]> {
+export async function listResumableSessions(idPrefix = ""): Promise<SessionRecord[]> {
   const store = new SessionRuntimeStore();
-  const [saved, runtimes] = await Promise.all([listSessions(), store.list()]);
+  const [saved, runtimes] = await Promise.all([listSessions(idPrefix), store.list(idPrefix)]);
   const sessions = new Map(saved.map(record => [record.id, record]));
   // Resolve every runtime concurrently rather than serially: the picker blocks
   // on this call, and each entry is independent disk work. A failed snapshot

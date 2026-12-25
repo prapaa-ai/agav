@@ -102,6 +102,51 @@ describe("commands/model-routing", () => {
   });
 });
 
+describe("fastModel and deepModel", () => {
+  const run = async (command: typeof fastCommand, provider: AgavConfig["provider"], settings: Record<string, unknown>) => {
+    const context = createContext(provider);
+    Object.assign(context.config, settings);
+    const result = await command.execute("", context);
+    return {
+      model: (context.setModel as ReturnType<typeof vi.fn>).mock.calls[0]?.[0],
+      text: (result as { text: string }).text,
+    };
+  };
+
+  it.each([
+    ["one model ID", "llama3.2:3b"],
+    ["a map with the active provider", { ollama: "llama3.2:3b", openai: "gpt-5.4-mini" }],
+  ])("uses %s and names the setting", async (_name, choice) => {
+    expect(await run(fastCommand, "ollama", { fastModel: choice, deepModel: "other" })).toEqual({
+      model: "llama3.2:3b",
+      text: "Switched to fast model: llama3.2:3b (fastModel in your config)",
+    });
+    expect(await run(deepCommand, "ollama", { deepModel: choice, fastModel: "other" })).toEqual({
+      model: "llama3.2:3b",
+      text: "Switched to deep model: llama3.2:3b (deepModel in your config)",
+    });
+  });
+
+  it.each([
+    ["no value", undefined],
+    ["a map without the active provider", { openai: "gpt-5.4-mini" }],
+    ["an empty model ID", " "],
+    ["values of another type", { ollama: 3 }],
+    ["null", null],
+  ])("falls back to the built-in default for %s", async (_name, choice) => {
+    expect(await run(fastCommand, "ollama", { fastModel: choice })).toEqual({
+      model: "gemma4:e4b",
+      text: "Switched to fast model: gemma4:e4b (built-in default)",
+    });
+    expect((await run(deepCommand, "ollama", { deepModel: choice })).model).toBe("qwen3.8:27b");
+  });
+
+  it("asks for another Vertex location only for the default deep model", async () => {
+    const settings = { vertexAILocation: "us-east5", deepModel: "vertex/gemini-3.8-flash" };
+    expect((await run(deepCommand, "vertex-ai", settings)).model).toBe("vertex/gemini-3.8-flash");
+  });
+});
+
 describe("Vertex deep location compatibility", () => {
   it("rejects a regional switch without changing model or location", async () => {
     const context = createContext("vertex-ai");
@@ -140,7 +185,7 @@ describe("context window warning after a switch", () => {
     const result = await fastCommand.execute("", context);
     expect(context.setModel).toHaveBeenCalledWith("claude-haiku-5-5");
     expect((result as { text: string }).text).toBe(
-      "Switched to fast model: claude-haiku-5-5\n\nConversation uses ~180k tokens; claude-haiku-5-5 has 128k. Run /compact before continuing.",
+      "Switched to fast model: claude-haiku-5-5 (built-in default)\n\nConversation uses ~180k tokens; claude-haiku-5-5 has 128k. Run /compact before continuing.",
     );
     expect(context.provider!.getContextWindow).toHaveBeenCalledWith("claude-haiku-5-5");
   });
@@ -152,11 +197,11 @@ describe("context window warning after a switch", () => {
 
   it("does not warn when the conversation fits comfortably", async () => {
     const result = await fastCommand.execute("", withConversation(50_000, 128_000));
-    expect((result as { text: string }).text).toBe("Switched to fast model: claude-haiku-5-5");
+    expect((result as { text: string }).text).toBe("Switched to fast model: claude-haiku-5-5 (built-in default)");
   });
 
   it("does not warn when the new model's window is unknown", async () => {
     const result = await fastCommand.execute("", withConversation(5_000_000, undefined));
-    expect((result as { text: string }).text).toBe("Switched to fast model: claude-haiku-5-5");
+    expect((result as { text: string }).text).toBe("Switched to fast model: claude-haiku-5-5 (built-in default)");
   });
 });

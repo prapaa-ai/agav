@@ -19,7 +19,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   };
 });
 
-import { getUndoStack, hasUndo, performUndo, performUndoAt, pushUndo } from "../utils/undo.js";
+import { getUndoStack, hasUndo, performUndo, performUndoAt, previewUndoAt, pushUndo } from "../utils/undo.js";
 
 describe("utils/undo", () => {
   /** Directories created by these tests, removed after each one. */
@@ -50,6 +50,19 @@ describe("utils/undo", () => {
     tempDirs.push(dir);
     return dir;
   }
+
+  it("restores the bytes of a file that is not UTF-8", async () => {
+    const file = join(await tempDir("agav-undo-"), "note.txt");
+    const bytes = Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a]);
+    await writeFile(file, bytes);
+
+    await pushUndo(file, "write_file");
+    await writeFile(file, "after", "utf8");
+    expect(await previewUndoAt(0)).toMatchObject({ restore: "caf\xe9\n", current: "after" });
+    await performUndo();
+
+    expect(await readFile(file)).toEqual(bytes);
+  });
 
   it("captures file contents and restores them on undo", async () => {
     const dir = await tempDir("agav-undo-");

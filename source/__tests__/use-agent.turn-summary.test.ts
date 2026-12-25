@@ -1,6 +1,8 @@
 import { EventEmitter } from "node:events";
 import { createElement } from "react";
 import { describe, expect, it, vi } from "vitest";
+import { saveSession } from "../config/history.js";
+import { saveSessionState } from "../config/session-state.js";
 import render from "../ink/render.js";
 import { useAgent } from "../hooks/use-agent.js";
 import type { LLMProvider, StreamEvent, StreamParams } from "../providers/types.js";
@@ -63,6 +65,14 @@ async function runTurn(provider: LLMProvider) {
     ui.instance.unmount();
   }
 }
+
+it("saves messages to history but only the dirty marker to session state", async () => {
+  vi.mocked(saveSession).mockClear();
+  vi.mocked(saveSessionState).mockClear();
+  await runTurn(scripted([() => reply("All done.")]));
+  expect(vi.mocked(saveSession).mock.calls.at(-1)?.[0].length).toBeGreaterThan(1);
+  expect(saveSessionState).toHaveBeenLastCalledWith(false);
+});
 
 describe("useAgent turn summary", () => {
   it("adds a summary line below the reply of a turn that used tools", async () => {

@@ -156,6 +156,38 @@ describe("/mcp listing", () => {
     expect(await registry.execute("/mcp list", context)).toEqual(await registry.execute("/mcp", context));
   });
 
+  it("lists only the selected server's allowlist names and first description lines", async () => {
+    const context = {
+      getMCPServerStatuses: () => [{ name: "a__b", state: "connected", toolCount: 2 }],
+      getMCPTools: () => [
+        { serverName: "a", name: "a__b__other", description: "wrong server" },
+        { serverName: "a__b", name: "a__b__find__id", description: "Look up an id\r\nlong detail" },
+        { serverName: "a__b", name: "a__b__list", description: "" },
+      ],
+    } as unknown as CommandContext;
+    expect(await registry.execute("/mcp tools a__b", context)).toEqual({
+      type: "message", text: "Tools for a__b (2):\n  find__id — Look up an id\n  list",
+    });
+  });
+
+  it("explains unavailable catalogs without starting a server", async () => {
+    const getMCPTools = vi.fn(() => []);
+    const context = {
+      getMCPServerStatuses: () => [
+        { name: "empty", state: "connected", toolCount: 0 },
+        { name: "linear", state: "authentication-required" },
+        { name: "offline", state: "not-started" },
+      ],
+      getMCPTools,
+    } as unknown as CommandContext;
+    const message = async (name: string) => (await registry.execute(`/mcp tools ${name}`, context) as { text: string }).text;
+    expect(await message("unknown")).toContain("Unknown MCP server");
+    expect(await message("linear")).toContain("/mcp auth linear");
+    expect(await message("offline")).toContain("not connected");
+    expect(getMCPTools).not.toHaveBeenCalled();
+    expect(await message("empty")).toContain("no tools");
+  });
+
   it("says when no server is configured", async () => {
     const context = { getDebugState: () => ({ mcpServers: [] }), getMCPServerStatuses: () => [] } as unknown as CommandContext;
     expect(await registry.execute("/mcp", context)).toEqual({ type: "message", text: "No MCP servers are configured." });

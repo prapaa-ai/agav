@@ -75,6 +75,8 @@ function endsRetry(event: AgentEvent): boolean {
     case "tool_confirmation_request":
     // Live shell output only arrives while tools run, after the response streamed.
     case "tool_output":
+    case "hook_start":
+    case "hook_end":
     case "tool_result":
     case "assistant_message_complete":
     case "turn_complete":
@@ -277,6 +279,7 @@ interface UseAgentReturn {
   mcpServers: string[];
   getMCPAuthenticationRequired: () => string[];
   getMCPServerStatuses: () => MCPServerStatus[];
+  getMCPTools: () => import("../mcp/types.js").MCPTool[];
   logoutMCPServer: (name: string) => Promise<void>;
   authenticateMCPServer: (name: string) => Promise<void>;
   reconnectMCPServer: (name: string) => Promise<number>;
@@ -370,6 +373,15 @@ function clockPaced<T>(apply: (value: T) => void) {
   return Object.assign(set, { queue, cancel });
 }
 
+function endsWithBrace(s: string): boolean {
+  for (let i = s.length - 1; i >= 0; i--) {
+    const c = s.charCodeAt(i);
+    if (c === 32 || c === 9 || c === 10 || c === 13) continue;
+    return c === 125;
+  }
+  return false;
+}
+
 /** Own the agent lifecycle, conversation state, tool events, persistence, and confirmations. */
 export function useAgent(
   provider: LLMProvider | null,
@@ -428,6 +440,8 @@ export function useAgent(
   const activeToolCallsRef = useRef<Array<{
     toolName: string;
     toolCallId?: string;
+    argsJson: string;
+    input?: Record<string, unknown>;
     startedAt: number;
     pausedTotal: number;
     pausedAt?: number;
@@ -478,8 +492,32 @@ export function useAgent(
       return [...prev.filter((message) => !message.plan), { id: nextId(), role: "system", content: "", plan }];
     });
   }, []);
-  const subagentDisplayNamesRef = useRef(new Map<string, string>());
-  const toolInputsRef = useRef(new Map<string, Record<string, unknown>>());
+  const [flushToolArgUpdates] = useState(() => {
+    let dirty = false;
+    let unsub: (() => void) | undefined;
+    const cancel = () => { unsub?.(); unsub = undefined; dirty = false; };
+    const flush = () => {
+      cancel();
+      const active = activeToolCallsRef.current;
+      setToolCalls((prev) => {
+        let changed = false;
+        const next = prev.map((tc) => {
+          const p = tc.toolCallId ? active.find((a) => a.toolCallId === tc.toolCallId) : undefined;
+          if (!p || (p.argsJson === (tc.argsJson ?? "") && p.input === tc.input)) return tc;
+          changed = true;
+          return { ...tc, argsJson: p.argsJson, input: p.input ?? tc.input };
+        });
+        return changed ? next : prev;
+      });
+    };
+    const queue = () => {
+      if (dirty) return;
+      dirty = true;
+      unsub ??= subscribeToAnimationClock(flush);
+    };
+    return { queue, cancel, flush };
+  });
+  useEffect(() => flushToolArgUpdates.cancel, [flushToolArgUpdates]);
   const turnCountRef = useRef(0);
   const sessionTurnCountRef = useRef(0);
   const sessionRunStartedAtRef = useRef(Date.now());
@@ -940,6 +978,8 @@ export function useAgent(
   /** Reset visible chat state and the underlying conversation history for a fresh session. */
   const clearMessages = useCallback(() => {
     cancel(false);
+    activeToolCallsRef.current = [];
+    flushToolArgUpdates.cancel();
     attachment.detach();
     invalidateContinuation();
     sessionRevisionRef.current++;
@@ -1175,6 +1215,8 @@ export function useAgent(
 
   const loadSession = useCallback((session: SessionRecord) => {
     cancel(false);
+    activeToolCallsRef.current = [];
+    flushToolArgUpdates.cancel();
     attachment.detach();
     invalidateContinuation();
     sessionRevisionRef.current++;
@@ -1225,6 +1267,8 @@ export function useAgent(
 
   const activateSession = useCallback((id: string, name?: string) => {
     cancel(false);
+    activeToolCallsRef.current = [];
+    flushToolArgUpdates.cancel();
     attachment.detach();
     invalidateContinuation();
     sessionRevisionRef.current++;
@@ -1361,6 +1405,7 @@ export function useAgent(
       setOutputSpeed(null);
       setStreamingText("");
       activeToolCallsRef.current = [];
+      flushToolArgUpdates.cancel();
       setToolCalls([]);
       setRetryStatus(null);
 
@@ -1417,6 +1462,7 @@ export function useAgent(
           setStreamingText("");
           setThinkingText("");
           activeToolCallsRef.current = [];
+          flushToolArgUpdates.cancel();
           setToolCalls([]);
           if (partialText && sessionRevision === sessionRevisionRef.current) {
             setMessages((prev) => [
@@ -1759,6 +1805,7 @@ export function useAgent(
                 activeToolCallsRef.current.push({
                   toolName: event.toolName,
                   toolCallId: event.toolCallId,
+                  argsJson: "",
                   startedAt,
                   pausedTotal: 0,
                   pausedAt: paused ? startedAt : undefined,
@@ -1777,25 +1824,20 @@ export function useAgent(
                 break;
               }
 
-              case "tool_call_input_delta":
-                setToolCalls((prev) =>
-                  prev.map((tc) => {
-                    if (tc.toolCallId !== event.toolCallId) return tc;
-                    const json = (tc.argsJson ?? "") + event.argsJson;
-                    let parsed = tc.input;
-                    try {
-                      parsed = JSON.parse(json);
-                      if (tc.toolName === "subagent" && parsed.title && tc.toolCallId) {
-                        subagentDisplayNamesRef.current.set(tc.toolCallId, String(parsed.title));
-                      }
-                      if (tc.toolCallId) {
-                        toolInputsRef.current.set(tc.toolCallId, parsed);
-                      }
-                    } catch { }
-                    return { ...tc, argsJson: json, input: parsed };
-                  }),
-                );
+              case "tool_call_input_delta": {
+                const id = event.toolCallId;
+                if (!id) break;
+                const call = activeToolCallsRef.current.find((tc) => tc.toolCallId === id);
+                if (!call) break;
+                call.argsJson += event.argsJson;
+                if (endsWithBrace(call.argsJson)) {
+                  try {
+                    call.input = JSON.parse(call.argsJson) as Record<string, unknown>;
+                  } catch { }
+                }
+                flushToolArgUpdates.queue();
                 break;
+              }
 
               case "tool_output":
                 setToolCalls((prev) =>
@@ -1824,16 +1866,20 @@ export function useAgent(
                 const matchIdx = activeToolCallsRef.current.findIndex((tc) =>
                   resultToolCallId ? tc.toolCallId === resultToolCallId : tc.toolName === resultToolName,
                 );
+                let resolvedInput: Record<string, unknown> | undefined;
                 let toolDurationMs: number | undefined;
                 if (matchIdx !== -1) {
                   const [timing] = activeToolCallsRef.current.splice(matchIdx, 1);
+                  resolvedInput = timing!.input;
+                  if (resolvedInput === undefined && timing!.argsJson.trim()) {
+                    try { resolvedInput = JSON.parse(timing!.argsJson) as Record<string, unknown>; } catch { }
+                  }
                   const activePaused = timing!.pausedAt !== undefined ? finishedAt - timing!.pausedAt : 0;
                   const elapsedMs = Math.max(0, finishedAt - timing!.startedAt - timing!.pausedTotal - activePaused);
                   if (elapsedMs >= ELAPSED_SHOW_AFTER_MS) {
                     toolDurationMs = elapsedMs;
                   }
                 }
-                const resolvedInput = resultToolCallId ? toolInputsRef.current.get(resultToolCallId) : undefined;
                 turnActivity.recordToolResult(resultToolName, resolvedInput, resultIsError);
                 // The transcript shows the finished call from here on (the message added
                 // below); keeping its row too would show it twice until the next response ends.
@@ -1850,8 +1896,8 @@ export function useAgent(
                     role: "tool",
                     content: resultOutput,
                     toolName: resultToolName,
-                    toolDisplayName: resultToolName === "subagent"
-                      ? subagentDisplayNamesRef.current.get(resultToolCallId ?? "") ?? undefined
+                    toolDisplayName: resultToolName === "subagent" && resolvedInput?.title
+                      ? String(resolvedInput.title)
                       : undefined,
                     toolInput: resolvedInput,
                     ...(toolDurationMs !== undefined ? { toolDurationMs } : {}),
@@ -1942,12 +1988,7 @@ export function useAgent(
                   saveCompletedWorkerUsage();
                   return currentUsage;
                 });
-                saveSessionState(
-                  turnConversation.getMessages(),
-                  config.model,
-                  config.provider,
-                  false,
-                ).catch(() => { });
+                saveSessionState(false).catch(() => { });
                 turnCountRef.current++;
                 maybeRunBackgroundImprovement(turnCountRef.current, getCachedSkills(), (msg) => {
                   setMessages((prev) => [...prev, { id: nextId(), role: "system", content: msg }]);
@@ -2098,6 +2139,7 @@ export function useAgent(
         setStreamingText("");
         setRetryStatus(null);
         activeToolCallsRef.current = [];
+        flushToolArgUpdates.cancel();
         setToolCalls([]);
         updatePendingConfirmation(null);
         abortRef.current = null;
@@ -2173,6 +2215,7 @@ export function useAgent(
       setLastTurnDurationMs(null);
       setStreamingText("");
       activeToolCallsRef.current = [];
+      flushToolArgUpdates.cancel();
       setToolCalls([]);
 
       const confirmToolCallback = fullAccess
@@ -2252,6 +2295,7 @@ export function useAgent(
           setSubagentStates([]);
           setStreamingText("");
           activeToolCallsRef.current = [];
+          flushToolArgUpdates.cancel();
           setToolCalls([]);
           updatePendingConfirmation(null);
           abortRef.current = null;
@@ -2364,6 +2408,7 @@ export function useAgent(
     pluginFailures,
     mcpServers,
     getMCPAuthenticationRequired: () => mcpManagerRef.current.getAuthenticationRequired(),
+    getMCPTools: () => mcpManagerRef.current.getAllTools(),
     getMCPServerStatuses: () => Object.entries(configRef.current.mcpServers ?? {})
       .filter(([, serverConfig]) => isMCPServerConfig(serverConfig))
       .map(([name]) => mcpManagerRef.current.getServerStatus(name)),

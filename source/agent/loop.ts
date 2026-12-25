@@ -42,6 +42,8 @@ export type AgentEvent =
   | { type: "tool_output"; toolCallId: string; output: string }
   | { type: "tool_confirmation_request"; toolName: string; toolCallId: string; input: Record<string, unknown>; diffLines?: import("../utils/diff.js").DiffLine[]; warning?: string }
   | { type: "tool_result"; toolName: string; toolCallId?: string; output: string; isError: boolean; diffLines?: import("../utils/diff.js").DiffLine[] }
+  | { type: "hook_start"; hook: string; toolName: string; toolCallId: string }
+  | { type: "hook_end"; hook: string; toolName: string; toolCallId: string; hasOutput: boolean; output?: string }
   | { type: "assistant_message_complete"; text: string }
   | { type: "turn_complete"; stepLimit?: number }
   | { type: "steer_applied"; directives: string[] }
@@ -207,7 +209,8 @@ function createIdleWatchdog(options: {
 }
 
 import type { DiffLine } from "../utils/diff.js";
-import { computeEditDiffAt, computeDiff, findEditOccurrence } from "../utils/diff.js";
+import { computeEditDiffAt, computeDiff, findEditOccurrence, replaceAllMatches } from "../utils/diff.js";
+import { canEncode, decodeEditableText } from "../utils/editable-text.js";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
@@ -1078,10 +1081,19 @@ export async function* runAgentLoop(
         let previewDiff: DiffLine[] | undefined;
         try {
           if (call.name === "edit_file" && input.path && input.old_string && input.new_string !== undefined) {
-            const content = await readFile(resolve(String(input.path)), "utf-8");
+            const { text: content, encoding } = decodeEditableText(await readFile(resolve(String(input.path))));
             const oldString = String(input.old_string);
             const occurrence = input.occurrence;
-            if (occurrence === undefined || (typeof occurrence === "number" && Number.isSafeInteger(occurrence) && occurrence > 0)) {
+            if (!canEncode(String(input.new_string), encoding)) {
+              // edit_file refuses this edit, so there is no change to preview
+            } else if (input.replace_all === true) {
+              if (occurrence === undefined && content.includes(oldString)) {
+                previewDiff = computeDiff(content, replaceAllMatches(content, oldString, String(input.new_string)));
+              }
+            } else if (
+              (input.replace_all === undefined || input.replace_all === false) &&
+              (occurrence === undefined || (typeof occurrence === "number" && Number.isSafeInteger(occurrence) && occurrence > 0))
+            ) {
               const { position, count } = findEditOccurrence(content, oldString, occurrence ?? 1);
               if (position !== -1 && (occurrence !== undefined || count === 1)) {
                 previewDiff = computeEditDiffAt(content, oldString, String(input.new_string), position);
@@ -1265,7 +1277,16 @@ export async function* runAgentLoop(
         }
         const hookDef = getHookForTool(name, input, params.hooks);
         if (hookDef && !result.isError && !signal?.aborted) {
+          yield { type: "hook_start", hook: hookDef.hook, toolName: name, toolCallId: id };
           const hookOutput = await runHook(hookDef.hook, hookDef.vars, signal);
+          yield {
+            type: "hook_end",
+            hook: hookDef.hook,
+            toolName: name,
+            toolCallId: id,
+            hasOutput: Boolean(hookOutput),
+            ...(hookOutput ? { output: hookOutput } : {}),
+          };
           if (hookOutput) {
             const hookText = `\n\n[Hook output]: ${hookOutput}`;
             result = await boundToolResult({
