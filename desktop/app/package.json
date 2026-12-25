@@ -1,0 +1,40 @@
+{
+  "name": "@agav/desktop",
+  "version": "0.1.0-beta.1",
+  "private": true,
+  "description": "Agav Desktop shell (Electron prototype for #1424)",
+  "author": "Agav",
+  "packageManager": "pnpm@10.34.10",
+  "main": "out/main/index.cjs",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build:main": "esbuild src/main/index.ts --bundle --platform=node --target=node22 --format=cjs --outfile=out/main/index.cjs --external:electron --sourcemap",
+    "build:preload": "esbuild src/preload/index.ts --bundle --platform=node --target=node22 --format=cjs --outfile=out/preload/index.cjs --external:electron --sourcemap",
+    "build:renderer": "vite build",
+    "build": "pnpm run build:main && pnpm run build:preload && pnpm run build:renderer",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json",
+    "start": "pnpm run build && electron .",
+    "stage:sidecar": "node scripts/stage-sidecar.mjs",
+    "package:dir": "node scripts/check-sidecar.mjs && pnpm run build && electron-builder --dir",
+    "package:win": "node scripts/check-sidecar.mjs win32 && pnpm run build && electron-builder --win --x64",
+    "package:mac": "node scripts/check-sidecar.mjs darwin && pnpm run build && electron-builder --mac --arm64",
+    "package:linux": "node scripts/check-sidecar.mjs linux && pnpm run build && electron-builder --linux --x64"
+  },
+  "dependencies": {
+    "dompurify": "^3.2.5",
+    "marked": "^15.0.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.0.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.0",
+    "vite": "^6.2.0"
+  }
+}

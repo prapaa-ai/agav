@@ -4,6 +4,16 @@ export interface DiffLine {
   text: string;
 }
 
+export function countDiffChanges(lines: readonly DiffLine[]) {
+  let added = 0;
+  let removed = 0;
+  for (const line of lines) {
+    if (line.type === "add") added++;
+    if (line.type === "remove") removed++;
+  }
+  return { added, removed };
+}
+
 export const MAX_LCS_CELLS = 4_000_000;
 
 export function computeDiff(
