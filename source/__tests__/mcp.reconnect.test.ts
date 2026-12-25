@@ -62,7 +62,7 @@ describe("/mcp reconnect", () => {
   });
 
   it("completes the subcommand", () => {
-    expect(mcpCommand.argumentChoices).toEqual(["list", "reconnect", "auth", "logout"]);
+    expect(mcpCommand.argumentChoices).toEqual(["list", "tools", "reconnect", "auth", "logout"]);
   });
 
   it("restarts a server that failed at startup and refreshes the live tool list", async () => {
