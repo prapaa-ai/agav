@@ -136,6 +136,7 @@ time, binary size and any native code needed. These are proposed measurements,
 not completed benchmarks. Revisit the recommendation if a gating requirement
 fails or the desktop decision changes the reuse economics.
 
+
 ## References
 
 - [Agav Cloud client](../../source/cloud/client.ts), [voice documentation](../docs/features/voice-input.md), [desktop decision record](../deploy/desktop-framework.md)
