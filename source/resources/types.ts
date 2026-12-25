@@ -22,6 +22,8 @@ export interface ResourceField {
 }
 
 export interface ResourceAdapter {
+  itemLabel?: string;
+  itemLabelPlural?: string;
   title: string;
   list(): Promise<ResourceItem[]>;
   get(id: string): Promise<ResourceItem | undefined>;

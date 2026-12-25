@@ -2,6 +2,8 @@ import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { MAX_TOOL_OUTPUT_BYTES, MAX_TOOL_OUTPUT_LINES } from "../utils/tool-output.js";
 import type { ToolDefinition, ToolResult } from "./types.js";
+import { pushUndo } from "../utils/undo.js";
+import { withFileMutationLock } from "../utils/file-mutation-lock.js";
 
 function isCellBound(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
@@ -294,39 +296,48 @@ export const editNotebookTool: ToolDefinition = {
     },
   },
 
-  async execute(input): Promise<ToolResult> {
+  async execute(input, context): Promise<ToolResult> {
     const filePath = resolve(String(input.path));
     const cellIdx = Number(input.cell) - 1;
     const newSource = String(input.source);
 
+    if (!Number.isSafeInteger(cellIdx)) {
+      return { output: "cell must be a whole number, starting at 1", isError: true };
+    }
+
     try {
-      const raw = await readFile(filePath, "utf-8");
-      const nb = JSON.parse(raw) as Notebook;
+      return await withFileMutationLock(filePath, async (): Promise<ToolResult> => {
+        const raw = await readFile(filePath, "utf-8");
+        const nb = JSON.parse(raw) as Notebook;
 
-      if (cellIdx < 0 || cellIdx >= nb.cells.length) {
-        return { output: `Cell index out of range. Notebook has ${nb.cells.length} cells.`, isError: true };
-      }
+        if (cellIdx < 0 || cellIdx >= nb.cells.length) {
+          return { output: `Cell index out of range. Notebook has ${nb.cells.length} cells.`, isError: true };
+        }
 
-      const cell = nb.cells[cellIdx]!;
-      cell.source = newSource.split("\n").map((line, i, arr) =>
-        i < arr.length - 1 ? line + "\n" : line
-      );
+        const cell = nb.cells[cellIdx]!;
+        cell.source = newSource.split("\n").map((line, i, arr) =>
+          i < arr.length - 1 ? line + "\n" : line
+        );
 
-      if (input.cell_type) {
-        cell.cell_type = String(input.cell_type);
-      }
+        if (input.cell_type) {
+          cell.cell_type = String(input.cell_type);
+        }
 
-      // Reset execution state on edited code cells and remove code-only fields from markdown cells and cells converted to raw.
-      if (cell.cell_type === "code") {
-        cell.outputs = [];
-        cell.execution_count = null;
-      } else if (cell.cell_type === "markdown" || input.cell_type === "raw") {
-        delete cell.outputs;
-        delete cell.execution_count;
-      }
+        // Reset execution state on edited code cells and remove code-only fields from markdown cells and cells converted to raw.
+        if (cell.cell_type === "code") {
+          cell.outputs = [];
+          cell.execution_count = null;
+        } else if (cell.cell_type === "markdown" || input.cell_type === "raw") {
+          delete cell.outputs;
+          delete cell.execution_count;
+        }
 
-      await writeFile(filePath, JSON.stringify(nb, null, 1), "utf-8");
-      return { output: `Updated cell ${cellIdx + 1} in ${filePath}`, isError: false };
+        // Jupyter ends the file with a newline; keep it, so that an edit does not change the last line too.
+        const updated = JSON.stringify(nb, null, 1) + (raw.endsWith("\n") ? "\n" : "");
+        await pushUndo(filePath, "edit_notebook");
+        await writeFile(filePath, updated, "utf-8");
+        return { output: `Updated cell ${cellIdx + 1} in ${filePath}`, isError: false };
+      }, context?.signal);
     } catch (err) {
       return { output: `Failed to edit notebook: ${err instanceof Error ? err.message : String(err)}`, isError: true };
     }

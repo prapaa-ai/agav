@@ -569,7 +569,7 @@ function deepFreeze<T>(value: T): T {
  * Callers receive shallow copies; nested fields such as `messages` are shared
  * with the cache and must not be mutated (they are frozen under Vitest).
  */
-export async function listSessions(): Promise<SessionRecord[]> {
+export async function listSessions(idPrefix = ""): Promise<SessionRecord[]> {
   const dir = getHistoryDir();
   try {
     await ensureDir(dir);
@@ -580,7 +580,9 @@ export async function listSessions(): Promise<SessionRecord[]> {
       if (dirname(path) === dir && !paths.has(path)) deleteCachedSession(path);
     }
 
-    const sessions = await mapWithConcurrency(jsonFiles, LIST_CONCURRENCY, async (file) => {
+    // Keep the full path set for cache eviction, but only stat and parse candidate IDs.
+    const candidates = idPrefix ? jsonFiles.filter(file => file.slice(0, -5).startsWith(idPrefix)) : jsonFiles;
+    const sessions = await mapWithConcurrency(candidates, LIST_CONCURRENCY, async (file) => {
       const path = join(dir, file);
       try {
         const { mtimeMs, size } = await stat(path);
