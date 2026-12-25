@@ -569,9 +569,18 @@ describe("runAgentLoop", () => {
     [{ replace_all: true, occurrence: 1 }, undefined],
     [{ replace_all: false }, undefined],
     [{ replace_all: "true", old_string: "between" }, undefined],
-  ])("previews an edit of repeated text with %o", async (extra, expectedDiff) => {
+    // In a Latin-1 file, edit_file refuses text that Latin-1 does not have.
+    [{ old_string: "between", new_string: "caf\u00e9" }, [
+      { type: "context", lineNo: 1, text: "value" },
+      { type: "remove", lineNo: 2, text: "between" },
+      { type: "add", lineNo: 2, text: "caf\u00e9" },
+      { type: "context", lineNo: 3, text: "value \u00e9" },
+    ], " \xe9"],
+    [{ old_string: "between", new_string: "5 \u20ac" }, undefined, " \xe9"],
+    [{ replace_all: true, new_string: "5 \u20ac" }, undefined, " \xe9"],
+  ])("previews an edit of repeated text with %o", async (extra, expectedDiff, end = "") => {
     const targetFile = join(cwd, "note.txt");
-    await writeFile(targetFile, "value\nbetween\nvalue", "utf8");
+    await writeFile(targetFile, `value\nbetween\nvalue${end}`, "latin1");
     const provider = new MockProvider([
       [
         { type: "tool_call_start", toolCallId: "edit-1", toolName: "edit_file" },

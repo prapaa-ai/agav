@@ -38,7 +38,7 @@ Agav loads defaults, then `~/.agav/keybindings.json`, then `./.agav/keybindings.
 | Suspend Agav to the shell (`suspend`; macOS and Linux, while idle) | `Ctrl+Z` |
 | Detach a worker-owned session, including at approval prompts (`detachSession`) | `Ctrl+D` |
 | Cut the selected text in an approval prompt's feedback field | `Ctrl+X` |
-| Open the request queue when requests are queued; otherwise exit while idle with an empty prompt | `Ctrl+Q` |
+| Open the request queue when requests are queued; otherwise exit while idle with an empty prompt (`exit`) | `Ctrl+Q` |
 
 Run `/keys`, or press `Ctrl+K Ctrl+S`, to list the configurable actions with the keys currently in effect, grouped by area, with the ones you changed marked. `/keys <text>` filters the list by action name, description, or key.
 

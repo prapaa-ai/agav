@@ -367,3 +367,56 @@ for (const backend of ["native", "fallback"] as const) {
     });
   });
 }
+
+describe("find_files with a path or a list in the pattern", () => {
+  const files = ["app.ts", "src/app.ts", "src/view.tsx", "src/lib/deep/util.ts", "src/lib/README.md", "app/[id]/page.tsx", "node_modules/pkg/index.ts"];
+  const find = async (input: Record<string, unknown>) => {
+    const result = await findFilesTool.execute({ path: directory, relative_paths: true, ...input });
+    expect(result.isError).toBe(false);
+    return result.output.split("\n").map((path) => path.replaceAll("\\", "/")).sort();
+  };
+  beforeEach(async () => { for (const name of files) await file(name); });
+
+  it.each([
+    ["**/*.ts", ["app.ts", "src/app.ts", "src/lib/deep/util.ts"]],
+    ["src/**/*.ts", ["src/app.ts", "src/lib/deep/util.ts"]],
+    ["src/*.ts", ["src/app.ts"]],
+    ["./src/*.ts", ["src/app.ts"]],
+    [".//src//*.ts", ["src/app.ts"]],
+    ["src/app.ts", ["src/app.ts"]],
+    ["src/**", ["src/app.ts", "src/lib/README.md", "src/lib/deep/util.ts", "src/view.tsx"]],
+    ["**/lib/**/*.ts", ["src/lib/deep/util.ts"]],
+    ["src/?pp.ts", ["src/app.ts"]],
+    ["app/[id]/*.tsx", ["app/[id]/page.tsx"]],
+    ["src/**/*.{tsx,md}", ["src/lib/README.md", "src/view.tsx"]],
+    ["*.{tsx,md}", ["app/[id]/page.tsx", "src/lib/README.md", "src/view.tsx"]],
+    ["{app,util}.ts", ["app.ts", "src/app.ts", "src/lib/deep/util.ts"]],
+    ["lib/*.md", ["No files found."]],
+    ["src/*/util.ts", ["No files found."]],
+    ["**/pkg/*.ts", ["No files found."]],
+  ])("finds %s", async (pattern, expected) => {
+    expect(await find({ pattern })).toEqual(expected);
+    expect(await find({ pattern, ignore_case: true })).toEqual(expected);
+  });
+
+  it.skipIf(hostPlatform === "win32")("keeps the Unix default for letter case", async () => {
+    expect(await find({ pattern: "src/**/readme.md" })).toEqual(["No files found."]);
+    expect(await find({ pattern: "src/**/readme.md", ignore_case: true })).toEqual(["src/lib/README.md"]);
+  });
+
+  it("accepts backslashes and ignores letter case on Windows", async () => {
+    vi.mocked(platform).mockReturnValue("win32");
+    expect(await find({ pattern: "SRC\\**\\*.TS" })).toEqual(["src/app.ts", "src/lib/deep/util.ts"]);
+  });
+
+  it("matches a file given as the path, and caps the results", async () => {
+    expect(await find({ pattern: "**/*.ts", path: join(directory, "app.ts") })).toEqual(["app.ts"]);
+    expect((await findFilesTool.execute({ pattern: "**/*.ts", path: directory, max_results: 1 })).output)
+      .toMatch(/\n\.\.\. results truncated at 1 file$/);
+  });
+
+  it("reports a search directory that does not exist", async () => {
+    const result = await findFilesTool.execute({ pattern: "**/*.ts", path: join(directory, "missing") });
+    expect(result).toEqual({ output: expect.stringContaining("ENOENT"), isError: true });
+  });
+});
