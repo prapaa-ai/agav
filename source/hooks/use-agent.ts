@@ -1939,12 +1939,7 @@ export function useAgent(
                   saveCompletedWorkerUsage();
                   return currentUsage;
                 });
-                saveSessionState(
-                  turnConversation.getMessages(),
-                  config.model,
-                  config.provider,
-                  false,
-                ).catch(() => { });
+                saveSessionState(false).catch(() => { });
                 turnCountRef.current++;
                 maybeRunBackgroundImprovement(turnCountRef.current, getCachedSkills(), (msg) => {
                   setMessages((prev) => [...prev, { id: nextId(), role: "system", content: msg }]);
