@@ -40,7 +40,7 @@ export interface ResourceAction {
   run(item: ResourceItem | undefined): void | string | ResourceActionView | Promise<void | string | ResourceActionView>;
 }
 
-export function ResourceManager({ adapter, onExit, actions = [], onBusyChange, height, prompt, promptDetails, refreshIntervalMs, emptyText = "No resources found." }: {
+export function ResourceManager({ adapter, onExit, actions = [], onBusyChange, height, prompt, promptDetails, refreshIntervalMs, emptyText }: {
   adapter: ResourceAdapter;
   onExit(): void;
   actions?: ResourceAction[];
@@ -84,6 +84,10 @@ export function ResourceManager({ adapter, onExit, actions = [], onBusyChange, h
   const scrollSlotRef = useRef<DOMElement | null>(null);
   const [scrollHeight, setScrollHeight] = useState(Math.max(2, availableRows - 8));
   const filtered = filterResources(items, searchQuery);
+  const plural = adapter.itemLabelPlural ?? `${adapter.itemLabel ?? "resource"}s`;
+  const emptyMessage = !adapter.itemLabel ? emptyText ?? "No resources found."
+    : searchQuery ? `No ${plural} match "${searchQuery}" · ${keyHint("escape", "to clear")}`
+    : emptyText ?? joinHints([`No ${plural} yet`, !searching && adapter.create && keyHint("n", "Create")]);
   const actionApplies = (a: ResourceAction, target: ResourceItem | undefined) => !a.when || (target !== undefined && a.when(target));
   const actionHint = (a: ResourceAction) => a.hint ?? keyHint(a.key, a.label);
   const inspectLabel = keyHint(["enter", "i"], adapter.inspectLabel ?? "Inspect");
@@ -381,7 +385,7 @@ export function ResourceManager({ adapter, onExit, actions = [], onBusyChange, h
     if (!busyRef.current && view === "list" && !searching) setIndex((i) => stepIndex(i, delta, filtered.length));
   })}>
     <Text bold color="cyan">{adapter.title} · {view === "list" ? "List" : view === "detail" ? "Inspect" : view}</Text>
-    {view === "list" && <SearchBar query={searchQuery} searching={searching} resultCount={filtered.length} itemLabel="resource" />}
+    {view === "list" && <SearchBar query={searchQuery} searching={searching} resultCount={filtered.length} itemLabel={adapter.itemLabel ?? "resource"} itemLabelPlural={plural} />}
     <Box ref={scrollSlotRef} flexGrow={view === "detail" ? 0 : 1} flexShrink={1} flexDirection="column">
       <ScrollBox key={view} height={Math.max(2, Math.min(scrollHeight, view === "detail" ? detailContentRows : scrollHeight))} controls={scroll} scrollOffset={scrollOffset} onScrollChange={(offset) => {
         // A fresh viewport first measures zero rows. Keep the top sentinel until
@@ -392,7 +396,7 @@ export function ResourceManager({ adapter, onExit, actions = [], onBusyChange, h
           onMouseMove={busy || searching ? undefined : pointerSelect(() => { if (!busyRef.current) setIndex(page * pageSize + i); })}>
           <Text onClick={busy || searching ? undefined : () => { if (!busyRef.current) setIndex(page * pageSize + i); }} color={page * pageSize + i === selected ? "cyan" : undefined} inverse={page * pageSize + i === selected}>{page * pageSize + i === selected ? "→ " : "  "}{entry.title}{entry.enabled === undefined ? "" : entry.enabled ? " [enabled]" : " [disabled]"}</Text>
           <Text dimColor>  {firstRow(entry.description.replace(/\s+/g, " "), Math.max(20, columns - 6))}</Text>
-        </Box>) : <Text dimColor>{emptyText}</Text>)}
+        </Box>) : <Text dimColor>{emptyMessage}</Text>)}
         {view === "detail" && <Text>{detail?.detail}</Text>}
         {view === "delete" && <Text color="yellow">{pendingConfirm?.label}{detail ? ` "${detail.title}"` : ""}? {pendingConfirm?.text} {joinHints([keyHint("y", "Confirm"), keyHint(["n", "escape"], "Cancel")])}</Text>}
         {form && fields.map((f, i) => <Box key={f.name} flexDirection="column" alignItems="flex-start">

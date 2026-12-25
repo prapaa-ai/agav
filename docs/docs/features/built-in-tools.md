@@ -12,7 +12,7 @@ Agav exposes these tools to its agent loop.
 | --- | --- |
 | `read_file` | Read text ranges and preview images, PDFs, and Office documents |
 | `write_file` | Create or replace a file |
-| `edit_file` | Replace an exact string in a file; use the optional one-based `occurrence` to select a match when text repeats |
+| `edit_file` | Replace an exact string in a file; use the optional one-based `occurrence` to select a match when text repeats, or `replace_all` to replace every match |
 | `find_files` | Find files by glob. A pattern without `/` matches the file name (`*.ts`), one with `/` matches the path below the search directory (`src/**/*.{ts,tsx}`). Use `relative_paths: true` for paths relative to the search directory. A matching file searched directly is shown by its basename in relative mode. Set `max_results` to a positive safe integer to change the default cap of 200 files. |
 | `grep_search` | Search file contents with regular expressions |
 | `list_directory` | List a directory; optionally set `type` to `files` or `directories` |
@@ -175,7 +175,7 @@ Agav combines language-server results with file reads and repository search. If 
 
 Writes, edits, and sensitive commands can display a confirmation prompt. Edit confirmations include a diff. Choosing the session-wide approval option releases ordinary queued confirmations as well, but does not approve `fetch_url` mutations that require explicit per-call consent.
 
-Agav records prior content for tracked file edits in an in-memory undo stack:
+Agav records the prior content of files changed with `write_file`, `edit_file` and `edit_notebook` in an in-memory undo stack:
 
 ```text
 /undo list

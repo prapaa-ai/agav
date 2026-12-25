@@ -63,7 +63,7 @@ export function isCommandAllowedMidTurn(name: string, args?: string): boolean {
     case "schedule":
       return action === "list"
     case "mcp":
-      return input === "" || input === "list"
+      return input === "" || input === "list" || /^tools(?:\s+\S.*)?$/.test(input)
     case "watch":
       return input === "" || input === "stop"
     case "workflows":
@@ -98,7 +98,7 @@ export function formatMidTurnSafeCommands(): string {
     "/branch (list only)", "/job list|poll|log|stop|capabilities", "/job schedule list",
     "/agents list", "/skills list|info", "/history list", "/search <query>",
     "/search-history <query>", "/memory list|path", "/undo list", "/plan [list]",
-    "/schedule list", "/mcp [list]", "/agent (status only)", "/watch [stop]",
+    "/schedule list", "/mcp [list|tools]", "/agent (status only)", "/watch [stop]",
     "/workflows help|validate|inbox",
   ].join(", ")
 }

@@ -86,6 +86,7 @@ export interface CommandContext {
   getMCPAuthenticationRequired?: () => string[]
   /** Every configured MCP server with its state, from what startup already found out. */
   getMCPServerStatuses?: () => import("../mcp/manager.js").MCPServerStatus[]
+  getMCPTools?: () => import("../mcp/types.js").MCPTool[]
   logoutMCPServer?: (name: string) => Promise<void>
   authenticateMCPServer?: (name: string) => Promise<void>
   /** Restart a configured MCP server from the configuration Agav started with and return its tool count. */
