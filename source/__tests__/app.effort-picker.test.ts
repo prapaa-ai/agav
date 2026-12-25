@@ -160,7 +160,7 @@ describe("/cost-efficient in App", () => {
       expect(policy()?.source).toBe("unset");
       await ui.type("/cost-efficient on\r");
       await vi.waitFor(() => expect(policy()).toMatchObject({ mode: "lean", source: "session" }));
-      expect(ui.shown("effort: low · ⚡ Lean")).toBe(true);
+      await vi.waitFor(() => expect(ui.shown("effort: low · ⚡ Lean")).toBe(true));
       await ui.type("/cost-efficient off\r");
       await vi.waitFor(() => expect(policy()?.mode).toBeUndefined());
       expect(ui.effort()).toBe("low");
