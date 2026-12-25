@@ -110,22 +110,44 @@ function formatMemoryFile(entry: { name: string; description: string; type: Memo
   ].join("\n");
 }
 
-export async function saveMemory(entry: {
-  name: string;
-  description: string;
-  type: MemoryType;
-  content: string;
-}): Promise<string> {
+type MemoryInput = Pick<MemoryEntry, "name" | "description" | "type" | "content">;
+
+export async function saveMemory(entry: MemoryInput): Promise<string> {
+  return (await writeMemory(entry, "replace")).id;
+}
+
+export async function writeMemory(entry: MemoryInput, mode: "add" | "replace") {
   const dir = await getProjectMemoryDir();
   await ensureDir(dir);
 
   const slug = slugify(entry.name);
-  const filePath = join(dir, `${slug}.md`);
-  await writeFile(filePath, formatMemoryFile(entry));
-
-  invalidateMemoriesCache();
-  await updateMemoryIndex();
-  return slug;
+  // MEMORY.md is the index, including on case-insensitive filesystems.
+  const generated = !slug || slug === "memory";
+  const base = !generated
+    ? slug
+    : `memory-${new Date().toISOString().slice(0, 19).replace(/[-:]/g, "").replace("T", "-")}`;
+  for (let n = 1; ; n++) {
+    const id = n === 1 ? base : `${base}-${n}`;
+    const filePath = join(dir, `${id}.md`);
+    const name = mode === "add" || generated ? id : entry.name;
+    const text = formatMemoryFile({ ...entry, name });
+    let updated = false;
+    try {
+      await writeFile(filePath, text, { flag: "wx" });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      if (mode === "add" || generated) {
+        const existing = parseMemoryFile(await readFile(filePath, "utf8"), filePath);
+        if (existing?.content === entry.content.trim()) return { id, updated: false };
+        continue;
+      }
+      await writeFile(filePath, text);
+      updated = true;
+    }
+    invalidateMemoriesCache();
+    await updateMemoryIndex();
+    return { id, updated };
+  }
 }
 
 export async function loadMemories(refresh = false): Promise<MemoryEntry[]> {

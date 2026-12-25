@@ -225,3 +225,48 @@ it.each(["0.2.4-beta.1", "v0.2.4-beta.1"])("explicit manual %s opts stable into 
   expectDiscovery("/tags/v0.2.4-beta.1");
   expectInstalled("manual", "0.2.4-beta.1");
 });
+
+describe("backoff after an unreachable update check", () => {
+  const minutes = (count: number) => count * 60 * 1000;
+  async function launch(after: number) {
+    now += after;
+    vi.mocked(fetch).mockClear();
+    await checkAndUpdate();
+    return vi.mocked(fetch).mock.calls.length;
+  }
+
+  it("skips the network for 15 minutes, then checks again", async () => {
+    vi.mocked(fetch).mockRejectedValue(new Error("timeout"));
+    expect(await launch(0)).toBe(1);
+    expect(await launch(minutes(15) - 1)).toBe(0);
+    expect(await launch(1)).toBe(1);
+    expect(await launch(minutes(14))).toBe(0);
+  });
+
+  it("keeps the cached release notes, and a later success restores the 1-hour interval", async () => {
+    const cached = { lastCheck: now - minutes(61), latestVersion: "v0.2.4", releaseNotes: "- Notes", updatedFrom: "0.2.3" };
+    savedState = JSON.stringify(cached);
+    vi.mocked(fetch).mockRejectedValueOnce(new Error("timeout"));
+    await launch(0);
+    expect(JSON.parse(savedState)).toEqual({ ...cached, lastFailedCheck: now });
+
+    expect(await launch(minutes(15))).toBe(1);
+    expect(JSON.parse(savedState)).toEqual({ lastCheck: now, latestVersion: "v0.2.4", releaseNotes: "- Notes for 0.2.4" });
+    expect(await launch(minutes(59))).toBe(0);
+    expect(await launch(minutes(1))).toBe(1);
+  });
+
+  it("does not hold back a manual update", async () => {
+    vi.mocked(fetch).mockRejectedValueOnce(new Error("timeout"));
+    await launch(0);
+    vi.mocked(fetch).mockClear();
+    expect(await forceUpdate()).toBe(true);
+    expectDiscovery("/latest");
+  });
+
+  it("starts normally when the failure can't be saved", async () => {
+    vi.mocked(fetch).mockRejectedValue(new Error("timeout"));
+    vi.mocked(writeFile).mockRejectedValue(new Error("read-only"));
+    await expect(checkAndUpdate()).resolves.toBeUndefined();
+  });
+});
