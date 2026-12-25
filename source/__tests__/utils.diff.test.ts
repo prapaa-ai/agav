@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 
-import { computeDiff, computeEditDiff, MAX_LCS_CELLS } from "../utils/diff.js";
+import { computeDiff, computeEditDiff, MAX_LCS_CELLS, replaceAllMatches } from "../utils/diff.js";
 
 describe("utils/diff", () => {
   it("returns no diff for identical text", () => {
@@ -224,5 +224,12 @@ describe("repeated lines in a small edit", () => {
       "-13 }",
       "-14 ",
     ]);
+  });
+});
+
+describe("replaceAllMatches", () => {
+  it("replaces every match and leaves the text alone when there is nothing to search for", () => {
+    expect(replaceAllMatches("a-b-a", "a", "$&")).toBe("$&-b-$&");
+    expect(replaceAllMatches("a-b-a", "", "x")).toBe("a-b-a");
   });
 });

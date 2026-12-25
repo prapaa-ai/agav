@@ -1085,7 +1085,10 @@ export async function* runAgentLoop(
               if (occurrence === undefined && content.includes(oldString)) {
                 previewDiff = computeDiff(content, replaceAllMatches(content, oldString, String(input.new_string)));
               }
-            } else if (occurrence === undefined || (typeof occurrence === "number" && Number.isSafeInteger(occurrence) && occurrence > 0)) {
+            } else if (
+              (input.replace_all === undefined || input.replace_all === false) &&
+              (occurrence === undefined || (typeof occurrence === "number" && Number.isSafeInteger(occurrence) && occurrence > 0))
+            ) {
               const { position, count } = findEditOccurrence(content, oldString, occurrence ?? 1);
               if (position !== -1 && (occurrence !== undefined || count === 1)) {
                 previewDiff = computeEditDiffAt(content, oldString, String(input.new_string), position);

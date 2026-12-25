@@ -568,6 +568,7 @@ describe("runAgentLoop", () => {
     ]],
     [{ replace_all: true, occurrence: 1 }, undefined],
     [{ replace_all: false }, undefined],
+    [{ replace_all: "true", old_string: "between" }, undefined],
   ])("previews an edit of repeated text with %o", async (extra, expectedDiff) => {
     const targetFile = join(cwd, "note.txt");
     await writeFile(targetFile, "value\nbetween\nvalue", "utf8");
