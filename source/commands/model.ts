@@ -492,7 +492,18 @@ function pickModel(
       lines.push(isSel ? `\x1b[46;30m${rowText}\x1b[0m` : `\x1b[2m${rowText}\x1b[0m`);
     }
 
-    for (let i = scrollEnd - scrollStart; i < pageSize; i++) {
+    // A filter that excludes every model would otherwise leave only blank rows.
+    // The message takes list rows, so the frame keeps its height.
+    const emptyState: string[] = [];
+    if (filter && filtered.length === 0) {
+      const message = `No models match "${filter}"`;
+      const hint = joinHints([`${formatKeys("backspace")} to edit`, refresh && `${formatKeys("ctrl+r")} to refresh`, `${formatKeys("escape")} to cancel`]);
+      const text = pageSize > 1 ? [message, hint] : [joinHints([message, hint])];
+      emptyState.push(...text.map((line) => `\x1b[2m  ${line}\x1b[0m`));
+    }
+    lines.push(...emptyState);
+
+    for (let i = scrollEnd - scrollStart + emptyState.length; i < pageSize; i++) {
       lines.push("");
     }
 

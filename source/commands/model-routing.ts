@@ -1,5 +1,6 @@
 import type { SlashCommand, CommandResult, CommandContext } from "./types.js"
 import { contextWindowSwitchWarning } from "./context-usage.js"
+import type { AgavConfig, ModelChoice } from "../config/config.js"
 import { recordRecentModel } from "../config/recent-models.js"
 
 /** Default fast-model choices keyed by provider name. */
@@ -26,19 +27,34 @@ const DEEP_MODELS: Record<string, string> = {
   ollama: "qwen3.8:27b",
 }
 
+/** The configured model for the active provider, or its built-in default. */
+function chooseModel(
+  key: "fastModel" | "deepModel",
+  config: AgavConfig,
+  defaults: Record<string, string>,
+): { model: string; source: string } {
+  const choice: ModelChoice | null | undefined = config[key]
+  const configured: unknown = typeof choice === "string" ? choice : choice?.[config.provider]
+  // A config file is edited by hand, so the value can be anything.
+  if (typeof configured === "string" && configured.trim()) {
+    return { model: configured.trim(), source: `${key} in your config` }
+  }
+  return { model: defaults[config.provider] ?? defaults.openai!, source: "built-in default" }
+}
+
 /** Switch to the configured fast model for the active provider. */
 export const fastCommand: SlashCommand = {
   name: "fast",
   description: "Switch to a fast, lightweight model",
   autoSubmit: true,
-  usage: "Usage: /fast\n\nSwitches to the fastest model for the current provider.\nUse for simple questions, quick lookups, or when speed matters more than depth.",
+  usage: "Usage: /fast\n\nSwitches to the fastest model for the current provider.\nSet fastModel in config.json to choose the model yourself.\nUse for simple questions, quick lookups, or when speed matters more than depth.",
   async execute(_args: string, context: CommandContext): Promise<CommandResult> {
-    const model = FAST_MODELS[context.config.provider] ?? FAST_MODELS.openai!
+    const { model, source } = chooseModel("fastModel", context.config, FAST_MODELS)
     const error = context.setModel(model)
     if (error) return { type: "message", text: error }
     await recordRecentModel(context.config.provider, model)
     const warning = await contextWindowSwitchWarning(context, model)
-    return { type: "message", text: `Switched to fast model: ${model}${warning ? `\n\n${warning}` : ""}` }
+    return { type: "message", text: `Switched to fast model: ${model} (${source})${warning ? `\n\n${warning}` : ""}` }
   },
 }
 
@@ -47,17 +63,17 @@ export const deepCommand: SlashCommand = {
   name: "deep",
   description: "Switch to a powerful model for complex tasks",
   autoSubmit: true,
-  usage: "Usage: /deep\n\nSwitches to the most capable model for the current provider.\nUse for complex reasoning, large refactors, or architecture decisions.",
+  usage: "Usage: /deep\n\nSwitches to the most capable model for the current provider.\nSet deepModel in config.json to choose the model yourself.\nUse for complex reasoning, large refactors, or architecture decisions.",
   async execute(_args: string, context: CommandContext): Promise<CommandResult> {
-    const model = DEEP_MODELS[context.config.provider] ?? DEEP_MODELS.openai!
+    const { model, source } = chooseModel("deepModel", context.config, DEEP_MODELS)
     const location = context.config.vertexAILocation || "global"
-    if (context.config.provider === "vertex-ai" && !["global", "us", "eu"].includes(location)) {
+    if (context.config.provider === "vertex-ai" && model === DEEP_MODELS["vertex-ai"] && !["global", "us", "eu"].includes(location)) {
       return { type: "message", text: `Cannot select ${model} with vertexAILocation "${location}". Opus 5.5 requires a global or multi-region endpoint. Set vertexAILocation to "global", "us", or "eu", or select a regional model with /model. Your location has not been changed.` }
     }
     const error = context.setModel(model)
     if (error) return { type: "message", text: error }
     await recordRecentModel(context.config.provider, model)
     const warning = await contextWindowSwitchWarning(context, model)
-    return { type: "message", text: `Switched to deep model: ${model}${warning ? `\n\n${warning}` : ""}` }
+    return { type: "message", text: `Switched to deep model: ${model} (${source})${warning ? `\n\n${warning}` : ""}` }
   },
 }

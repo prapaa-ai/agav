@@ -203,6 +203,9 @@ Bundled skills are compiled into the binary and cannot be removed, but `disable`
 ## Session subcommands
 
 ```bash
+agav sessions list                     # List saved sessions, most recent first
+agav sessions list -n 5                # Only the 5 most recent (also --max-count 5)
+agav sessions list --json              # Print the list as a JSON array (also --format json)
 agav sessions show <id-or-prefix>      # Show saved session metadata
 agav sessions show <id-or-prefix> --json  # Print the metadata as a JSON object
 agav sessions delete <id>              # Delete a saved session by ID or unique prefix
@@ -210,7 +213,9 @@ agav sessions rm <id>                  # Alias for delete
 agav sessions delete <id> --dry-run    # Show which session would be deleted without deleting it
 ```
 
-`show` displays the ID, title, provider, model, creation time, and message count without resuming the session or printing its transcript. With `--json`, it writes a single JSON object (`id`, `title`, `provider`, `model`, `createdAt`, and a numeric `messageCount`) to stdout instead. It accepts an exact ID (which takes precedence) or a unique ID prefix. `delete` (and its `rm` alias) also accept an ID or unique prefix. An unknown ID returns an error; an ambiguous prefix that matches more than one session is rejected rather than guessing. Add `--dry-run` to `delete` or `rm` to print the resolved full ID and title and confirm that nothing was removed. List session IDs with `--resume` or the `/resume` slash command.
+`list` prints one line per saved session with a short ID, the last activity time (UTC), the model and the title. The short ID works anywhere a unique ID prefix is accepted. With `--json`, it writes a JSON array of the same objects that `show --json` prints.
+
+`show` displays the ID, title, provider, model, creation time, and message count without resuming the session or printing its transcript. With `--json`, it writes a single JSON object (`id`, `title`, `provider`, `model`, `createdAt`, and a numeric `messageCount`) to stdout instead. It accepts an exact ID (which takes precedence) or a unique ID prefix. `delete` (and its `rm` alias) also accept an ID or unique prefix. An unknown ID returns an error; an ambiguous prefix that matches more than one session is rejected rather than guessing. Add `--dry-run` to `delete` or `rm` to print the resolved full ID and title and confirm that nothing was removed. List session IDs with `agav sessions list`, `--resume` or the `/resume` slash command.
 
 ## Enterprise login subcommands
 

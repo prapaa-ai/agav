@@ -104,6 +104,7 @@ export interface CommandContext {
   getMCPAuthenticationRequired?: () => string[]
   /** Every configured MCP server with its state, from what startup already found out. */
   getMCPServerStatuses?: () => import("../mcp/manager.js").MCPServerStatus[]
+  getMCPTools?: () => import("../mcp/types.js").MCPTool[]
   logoutMCPServer?: (name: string) => Promise<void>
   authenticateMCPServer?: (name: string) => Promise<void>
   /** Restart a configured MCP server from the configuration Agav started with and return its tool count. */
@@ -114,6 +115,7 @@ export interface CommandContext {
    * Resolves true when the invocation was accepted, false when it was rejected.
    */
   submit: (text: string, extraBlocks?: ContentBlock[], displayText?: string, followUpMessages?: DisplayMessage[], invocationReason?: InvocationReason) => Promise<boolean>
+  isLoopPending?: () => boolean
   handleSubmit: (text: string, invocationReason?: InvocationReason) => void
   toolRegistry: ToolRegistry
   addTokenUsage: (usage: TokenUsage) => void

@@ -117,8 +117,9 @@ export async function executeNativeAgent(
   const mcpServersDecl = agent.manifest["mcp-servers"] ?? [];
   if (mcpServersDecl.length > 0) {
     const { MCPManager } = await import("../mcp/manager.js");
-    agentMCPManager = new MCPManager();
-    for (const srv of mcpServersDecl) {
+    const manager = new MCPManager();
+    agentMCPManager = manager;
+    await Promise.all(mcpServersDecl.map(async (srv) => {
       const serverConfig = {
         command: srv.command,
         args: srv.args ?? [],
@@ -128,11 +129,11 @@ export async function executeNativeAgent(
         ...(srv.tools ? { tools: srv.tools } : {}),
       };
       try {
-        await agentMCPManager.startServer(srv.key, serverConfig);
+        await manager.startServer(srv.key, serverConfig);
       } catch (err) {
         console.warn(`[agent:${agent.manifest.name}] Failed to start MCP server "${srv.key}":`, err);
       }
-    }
+    }));
   }
 
   let finalText = "";
@@ -167,8 +168,12 @@ export async function executeNativeAgent(
     }
 
     if (agentMCPManager) {
-      for (const tool of agentMCPManager.getToolDefinitions()) {
-        childRegistry.register(tool);
+      // The manager lists servers as they finish starting; keep manifest order.
+      const mcpTools = agentMCPManager.getToolDefinitions();
+      for (const srv of mcpServersDecl) {
+        for (const tool of mcpTools) {
+          if (tool.mcpServerName === srv.key) childRegistry.register(tool);
+        }
       }
     }
 

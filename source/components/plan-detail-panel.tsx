@@ -24,6 +24,26 @@ const STEP_COLOR: Record<Plan["steps"][number]["status"], string | undefined> = 
   pending: undefined,
 };
 
+function planProgress(plan: Plan) {
+  const done = plan.steps.filter((step) => step.status === "done").length;
+  const failed = plan.steps.filter((step) => step.status === "failed").length;
+  return { done, failed, finished: done + failed, total: plan.steps.length };
+}
+
+export function PlanSummary({ plan }: { plan: Plan }) {
+  const { done, failed, finished, total } = planProgress(plan);
+  if (done === total) return <Text color="green">{`  ✓ All ${total} steps complete`}</Text>;
+  if (finished === total) {
+    return <Text color="red">{`  ✗ Finished: ${done} done, ${failed} failed`}</Text>;
+  }
+  return (
+    <Text>
+      <Text dimColor>{`  ${done}/${total} complete`}</Text>
+      {failed > 0 && <Text color="red">{` · ${failed} failed`}</Text>}
+    </Text>
+  );
+}
+
 /**
  * The full plan — descriptions and verify commands included — so the steps can
  * be read without leaving the session for `.agav/plans`. Purely a view over the
@@ -31,17 +51,21 @@ const STEP_COLOR: Record<Plan["steps"][number]["status"], string | undefined> = 
  * agent loop, so opening it mid-run cannot disturb the run.
  */
 export default function PlanDetailPanel({ plan, closeKey }: Props) {
-  const done = plan.steps.filter((step) => step.status === "done").length;
-  const total = plan.steps.length;
-  const filled = total === 0 ? 0 : Math.round((done / total) * BAR_LENGTH);
-  const pct = total === 0 ? 0 : Math.round((done / total) * 100);
+  const { done, failed, finished, total } = planProgress(plan);
+  let counts = `${done}/${total}`;
+  if (failed > 0) {
+    const breakdown = `${done} done, ${failed} failed`;
+    counts = finished < total ? `${finished}/${total}: ${breakdown}` : breakdown;
+  }
+  const filled = total === 0 ? 0 : Math.round((finished / total) * BAR_LENGTH);
+  const pct = total === 0 ? 0 : Math.round((finished / total) * 100);
 
   return (
     <Box flexDirection="column" borderStyle="single" borderColor="gray" paddingX={1} marginBottom={1}>
       <Text bold dimColor>Plan Details <Text>({closeKey} to close)</Text></Text>
       <Text bold>{terminalRelativePaths(plan.goal)}</Text>
       <Text dimColor>
-        {`[${"█".repeat(filled)}${"░".repeat(BAR_LENGTH - filled)}] ${pct}% (${done}/${total})`}
+        {`[${"█".repeat(filled)}${"░".repeat(BAR_LENGTH - filled)}] ${pct}% (${counts})`}
       </Text>
 
       {plan.steps.map((step) => {

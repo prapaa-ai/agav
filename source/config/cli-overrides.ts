@@ -21,7 +21,7 @@ export interface ConfigOverride {
   optimizationSource?: "--cost-efficient";
 }
 
-type KeySpecType = "string" | "number" | "boolean" | "array" | "object";
+type KeySpecType = "string" | "number" | "boolean" | "array" | "object" | "string | object";
 interface KeySpec {
   type: KeySpecType;
   enum?: readonly string[];
@@ -94,6 +94,18 @@ export function parseOptimizationMode(value: unknown, flag: "--cost-efficient" |
   return value;
 }
 
+/** Check a `fastModel`/`deepModel` map, or one entry of it, so a typo doesn't fall back to the default unnoticed. */
+function checkModelMap(keyPath: string, value: unknown): void {
+  for (const [provider, model] of Object.entries(value as Record<string, unknown>)) {
+    if (!PROVIDERS.includes(provider as AgavConfig["provider"])) {
+      fail(`-c ${keyPath} has an unknown provider ${JSON.stringify(provider)}; use one of ${PROVIDERS.join(", ")}.`);
+    }
+    if (typeof model !== "string" || !model.trim()) {
+      fail(`-c ${keyPath} expects a model ID for ${provider}, got ${JSON.stringify(model)}.`);
+    }
+  }
+}
+
 /** Coerce a top-level value strictly according to its documented schema. */
 function coerceValue(key: string, spec: KeySpec, raw: string): unknown {
   if (key === "optimizationMode") return parseOptimizationMode(raw, "-c optimizationMode");
@@ -148,6 +160,20 @@ function coerceValue(key: string, spec: KeySpec, raw: string): unknown {
       if (!valid) {
         fail(`-c ${key} expects a JSON ${spec.type}, e.g. -c ${key}='${JSON_EXAMPLES[spec.type]}'.`);
       }
+      break;
+    }
+    case "string | object": {
+      if (!raw) fail(`-c ${key} expects a model ID or a JSON object, e.g. -c ${key}='{"ollama": "llama3.2:3b"}'.`);
+      if (!raw.startsWith("{")) {
+        value = raw;
+        break;
+      }
+      try {
+        value = JSON.parse(raw);
+      } catch {
+        fail(`-c ${key} has malformed JSON, e.g. -c ${key}='{"ollama": "llama3.2:3b"}'.`);
+      }
+      checkModelMap(key, value);
       break;
     }
     case "string":
@@ -218,11 +244,18 @@ export function parseConfigOverride(raw: string | undefined): ConfigOverride {
     if (spec.type === "array" && !ARRAY_INDEX_RE.test(path[1]!)) {
       fail(`-c ${top} is an array; edit elements by index (e.g. -c ${top}.0=...) or set it whole with -c ${top}='[...]'`);
     }
-    if (spec.type !== "object" && spec.type !== "array") {
+    if (spec.type === "string | object" && path.length > 2) {
+      fail(`-c ${top} maps a provider to a model ID, e.g. -c ${top}.ollama=llama3.2:3b.`);
+    }
+    if (spec.type !== "object" && spec.type !== "array" && spec.type !== "string | object") {
       fail(`-c ${top} is a ${spec.type}; set it whole with -c ${top}=<value>.`);
     }
   }
   const rawValue = raw.slice(eq + 1).trim();
+  if (path.length > 1 && spec.type === "string | object") {
+    checkModelMap(top, { [path[1]!]: rawValue });
+    return { path, value: rawValue };
+  }
   const value = path.length === 1
     ? coerceValue(top, spec, rawValue)
     : coerceNestedValue(path.join("."), rawValue);

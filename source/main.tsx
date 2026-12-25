@@ -1,4 +1,4 @@
-import { EFFORT_LEVELS, expandHome, isEffortLevel, loadConfig, validateProviderIdleTimeout, setSessionConfigOverrides, type AgavConfig } from "./config/config.js";
+import { EFFORT_LEVELS, expandHome, formatConfigFileWarning, getConfigFileProblems, isEffortLevel, loadConfig, validateProviderIdleTimeout, setSessionConfigOverrides, type AgavConfig } from "./config/config.js";
 import { applyConfigOverrides, describeConfigOverrides, parseConfigOverride, type ConfigOverride } from "./config/cli-overrides.js";
 import { findClosest } from "./utils/suggestions.js";
 import { parseMaxTurns, parseOllamaPort } from "./utils/cli-args.js";
@@ -777,6 +777,7 @@ export async function main() {
     $ agav update                  Update to the latest version
     $ agav agents [command]        Manage service agents
     $ agav skills [command]        Manage skills
+    $ agav sessions list [--json] [-n N]  List saved sessions, most recent first
     $ agav sessions show <id-or-prefix> [--json]  Show saved session metadata
     $ agav sessions export <id|--all> [-o path] [--sanitize] [--format jsonl|openai]  Export training JSONL
     $ agav sessions delete <id> [--dry-run]  Delete a saved session (alias: rm)
@@ -1082,6 +1083,23 @@ export async function main() {
 
   const keybindings = await loadKeybindings();
 
+  // Interactive sessions show startup warnings in the notice row; other modes
+  // have no UI for them, so they go to stderr straight away.
+  let startupWarning: string | undefined;
+  const warnAtStartup = (message: string) => {
+    if (flags.print || flags.run || !process.stdin.isTTY) process.stderr.write(message);
+    else startupWarning = (startupWarning ?? "") + message;
+  };
+  // If startup exits before the UI renders (for example no credentials because
+  // config.json was ignored), the held warnings would be lost: print them then.
+  const flushStartupWarning = () => {
+    if (startupWarning) process.stderr.write(startupWarning);
+  };
+  process.once("exit", flushStartupWarning);
+  // A config file that exists but does not parse is ignored, never silently.
+  const configFileWarning = formatConfigFileWarning(getConfigFileProblems());
+  if (configFileWarning) warnAtStartup(`Warning: ${configFileWarning}\n`);
+
   // -c/--config: session-only overlays over config files/env. Provider/model overrides
   // also pin against the last-session restore (but skip --model's catalog routing).
   const configOverrides = flags.configOverrides as ConfigOverride[] | undefined;
@@ -1185,7 +1203,6 @@ export async function main() {
     config.permissionMode = "deny-writes";
   }
 
-  let startupWarning: string | undefined;
   if (flags.sandboxRequired) {
     config.sandboxRequired = true;
   }
@@ -1203,10 +1220,7 @@ export async function main() {
       configValue: config.sandboxRequired,
       detectBackend: detectSandboxBackend,
       setRequired: setSandboxRequired,
-      warn: (message) => {
-        if (flags.print || flags.run || !process.stdin.isTTY) process.stderr.write(message);
-        else startupWarning = message;
-      },
+      warn: warnAtStartup,
     });
     setSandboxNetwork(config.sandboxNetwork === "deny" ? "deny" : "allow");
   }
@@ -1227,7 +1241,7 @@ export async function main() {
 
   if (flags.resume) {
     const { listResumableSessions, loadResumableSession } = await import("./sessions/history.js");
-    const sessions = await listResumableSessions();
+    const sessions = await listResumableSessions(flags.resume === true ? undefined : String(flags.resume));
 
     if (flags.resume === true) {
       if (sessions.length === 0) {
@@ -1561,6 +1575,8 @@ export async function main() {
     // Never block startup on changelog/launch-state failures.
   }
 
+  // From here the notice row owns the startup warnings.
+  process.off("exit", flushStartupWarning);
   const [{ render }, { default: App }] = await Promise.all([
     import("./ink/index.js"),
     import("./app.js"),

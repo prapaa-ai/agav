@@ -281,6 +281,7 @@ interface UseAgentReturn {
   mcpServers: string[];
   getMCPAuthenticationRequired: () => string[];
   getMCPServerStatuses: () => MCPServerStatus[];
+  getMCPTools: () => import("../mcp/types.js").MCPTool[];
   logoutMCPServer: (name: string) => Promise<void>;
   authenticateMCPServer: (name: string) => Promise<void>;
   reconnectMCPServer: (name: string) => Promise<number>;
@@ -440,6 +441,8 @@ export function useAgent(
   const activeToolCallsRef = useRef<Array<{
     toolName: string;
     toolCallId?: string;
+    argsJson: string;
+    input?: Record<string, unknown>;
     startedAt: number;
     pausedTotal: number;
     pausedAt?: number;
@@ -495,8 +498,6 @@ export function useAgent(
       return [...prev.filter((message) => !message.plan), { id: nextId(), role: "system", content: "", plan }];
     });
   }, []);
-  const subagentDisplayNamesRef = useRef(new Map<string, string>());
-  const toolInputsRef = useRef(new Map<string, Record<string, unknown>>());
   const turnCountRef = useRef(0);
   const sessionTurnCountRef = useRef(0);
   const sessionRunStartedAtRef = useRef(Date.now());
@@ -968,6 +969,7 @@ export function useAgent(
   /** Reset visible chat state and the underlying conversation history for a fresh session. */
   const clearMessages = useCallback(() => {
     cancel(false);
+    activeToolCallsRef.current = [];
     attachment.detach();
     attachmentRef.current = { ...attachmentRef.current, attached: false, live: false };
     invalidateContinuation();
@@ -1205,6 +1207,7 @@ export function useAgent(
 
   const loadSession = useCallback((session: SessionRecord) => {
     cancel(false);
+    activeToolCallsRef.current = [];
     attachment.detach();
     attachmentRef.current = { ...attachmentRef.current, attached: false, live: false };
     invalidateContinuation();
@@ -1257,6 +1260,7 @@ export function useAgent(
 
   const activateSession = useCallback((id: string, name?: string) => {
     cancel(false);
+    activeToolCallsRef.current = [];
     attachment.detach();
     attachmentRef.current = { ...attachmentRef.current, attached: false, live: false };
     invalidateContinuation();
@@ -1866,6 +1870,7 @@ export function useAgent(
                 activeToolCallsRef.current.push({
                   toolName: event.toolName,
                   toolCallId: event.toolCallId,
+                  argsJson: "",
                   startedAt,
                   pausedTotal: 0,
                   pausedAt: paused ? startedAt : undefined,
@@ -1884,25 +1889,22 @@ export function useAgent(
                 break;
               }
 
-              case "tool_call_input_delta":
+              case "tool_call_input_delta": {
+                const call = activeToolCallsRef.current.find((tc) => tc.toolCallId === event.toolCallId);
+                if (!call) break;
+                // A result can arrive before React runs the pending row updater.
+                call.argsJson += event.argsJson;
+                try {
+                  call.input = JSON.parse(call.argsJson);
+                } catch { }
+                const { argsJson, input } = call;
                 setToolCalls((prev) =>
-                  prev.map((tc) => {
-                    if (tc.toolCallId !== event.toolCallId) return tc;
-                    const json = (tc.argsJson ?? "") + event.argsJson;
-                    let parsed = tc.input;
-                    try {
-                      parsed = JSON.parse(json);
-                      if (tc.toolName === "subagent" && parsed.title && tc.toolCallId) {
-                        subagentDisplayNamesRef.current.set(tc.toolCallId, String(parsed.title));
-                      }
-                      if (tc.toolCallId) {
-                        toolInputsRef.current.set(tc.toolCallId, parsed);
-                      }
-                    } catch { }
-                    return { ...tc, argsJson: json, input: parsed };
-                  }),
+                  prev.map((tc) => tc.toolCallId === event.toolCallId
+                    ? { ...tc, argsJson, input: input ?? tc.input }
+                    : tc),
                 );
                 break;
+              }
 
               case "tool_output":
                 setToolCalls((prev) =>
@@ -1931,16 +1933,17 @@ export function useAgent(
                 const matchIdx = activeToolCallsRef.current.findIndex((tc) =>
                   resultToolCallId ? tc.toolCallId === resultToolCallId : tc.toolName === resultToolName,
                 );
+                let resolvedInput: Record<string, unknown> | undefined;
                 let toolDurationMs: number | undefined;
                 if (matchIdx !== -1) {
                   const [timing] = activeToolCallsRef.current.splice(matchIdx, 1);
+                  resolvedInput = timing!.input;
                   const activePaused = timing!.pausedAt !== undefined ? finishedAt - timing!.pausedAt : 0;
                   const elapsedMs = Math.max(0, finishedAt - timing!.startedAt - timing!.pausedTotal - activePaused);
                   if (elapsedMs >= ELAPSED_SHOW_AFTER_MS) {
                     toolDurationMs = elapsedMs;
                   }
                 }
-                const resolvedInput = resultToolCallId ? toolInputsRef.current.get(resultToolCallId) : undefined;
                 turnActivity.recordToolResult(resultToolName, resolvedInput, resultIsError);
                 // The transcript shows the finished call from here on (the message added
                 // below); keeping its row too would show it twice until the next response ends.
@@ -1957,8 +1960,8 @@ export function useAgent(
                     role: "tool",
                     content: resultOutput,
                     toolName: resultToolName,
-                    toolDisplayName: resultToolName === "subagent"
-                      ? subagentDisplayNamesRef.current.get(resultToolCallId ?? "") ?? undefined
+                    toolDisplayName: resultToolName === "subagent" && resolvedInput?.title
+                      ? String(resolvedInput.title)
                       : undefined,
                     toolInput: resolvedInput,
                     ...(toolDurationMs !== undefined ? { toolDurationMs } : {}),
@@ -2049,12 +2052,7 @@ export function useAgent(
                   saveCompletedWorkerUsage();
                   return currentUsage;
                 });
-                saveSessionState(
-                  turnConversation.getMessages(),
-                  config.model,
-                  config.provider,
-                  false,
-                ).catch(() => { });
+                saveSessionState(false).catch(() => { });
                 turnCountRef.current++;
                 maybeRunBackgroundImprovement(turnCountRef.current, getCachedSkills(), (msg) => {
                   setMessages((prev) => [...prev, { id: nextId(), role: "system", content: msg }]);
@@ -2472,6 +2470,7 @@ export function useAgent(
     loadedPlugins,
     mcpServers,
     getMCPAuthenticationRequired: () => mcpManagerRef.current.getAuthenticationRequired(),
+    getMCPTools: () => mcpManagerRef.current.getAllTools(),
     getMCPServerStatuses: () => Object.entries(configRef.current.mcpServers ?? {})
       .filter(([, serverConfig]) => isMCPServerConfig(serverConfig))
       .map(([name]) => mcpManagerRef.current.getServerStatus(name)),
