@@ -38,6 +38,16 @@ const workerJob = (record: { id: string; generation: string }, state: JobSummary
   ({ jobId: `job-${record.id}`, requestId: sessionWorkerRequestId(record), state, stopState: "none" });
 
 describe("resumable history", () => {
+  it("limits both saved and runtime discovery to the requested prefix", async () => {
+    await create("match-live");
+    await create("unrelated");
+    vi.mocked(listSessions).mockResolvedValue([]);
+    const read = vi.spyOn(SessionRuntimeStore.prototype, "read");
+    expect((await listResumableSessions("match")).map(s => s.id)).toEqual(["match-live"]);
+    expect(listSessions).toHaveBeenCalledWith("match");
+    expect(read).not.toHaveBeenCalledWith("unrelated");
+  });
+
   it("reloads signed and redacted thinking without losing opaque replay state", async () => {
     const runtime = await create("thinking-history");
     const blocks = [

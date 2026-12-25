@@ -196,6 +196,7 @@ function logSection(label: string, tail: { text: string; truncated: boolean } | 
 export function createJobsAdapter(includeAbandoned = false): ResourceAdapter {
   return {
     title: "Background jobs",
+    itemLabel: "job",
     inspectLabel: "Details & logs",
     removeLabel: "Delete",
     removedLabel: "Deleted",
@@ -343,6 +344,7 @@ export function createJobSchedulesAdapter(session: SessionPolicySnapshot): Resou
   });
   return {
     title: "Background job schedules",
+    itemLabel: "schedule",
     list,
     get: async (id) => (await list()).find((item) => item.id === id),
     notice: "Disable pauses a schedule; Revoke (x) is permanent. Neither stops jobs already launched.",

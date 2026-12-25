@@ -3,7 +3,7 @@ import { Box, Text, ScrollBox, useInput, usePaste, useStdout, type DOMElement, t
 import type { ScrollBoxControls } from "../ink/index.js";
 import wrapText from "../ink/wrap-text.js";
 import { getToolLabel, getToolSummary, getMcpServerName } from "../utils/tool-labels.js";
-import type { DiffLine } from "../utils/diff.js";
+import { countDiffChanges, type DiffLine } from "../utils/diff.js";
 import type { QueuePosition } from "../agent/confirmation-queue.js";
 import { getTheme } from "../config/theme.js";
 import { KeybindingResolver, normalizeKeyEvent, type Keybindings } from "../config/keybindings.js";
@@ -567,6 +567,7 @@ export default function ToolConfirm({ toolName, input, diffLines, mcpServerName,
   const commandRows = commandExpanded ? wrapText(commandText, detailWidth, "hard").split("\n").length : 0;
   const mcpServer = mcpServerName ?? getMcpServerName(toolName);
   const theme = getTheme();
+  const { added, removed } = countDiffChanges(diffLines ?? []);
 
   const shellDir = shellCommand !== undefined && typeof input.cwd === "string" ? resolveShellCwd(input.cwd) : undefined;
   /** Formats non-edit arguments into a compact confirmation preview. */
@@ -632,9 +633,11 @@ export default function ToolConfirm({ toolName, input, diffLines, mcpServerName,
       )}
       <Text bold color="yellow" wrap="truncate-end">
         Allow {label}?
-        {/* Before the MCP server name, so a header cut to one row drops the server name first. */}
+        {/* Preserve queue position and server identity before the counts when space runs out. */}
         {queuePosition && queuePosition.total > 1 ? <Text dimColor bold={false}>{` (${queuePosition.position} of ${queuePosition.total})`}</Text> : null}
         {mcpServer ? <Text dimColor bold={false}>{` (MCP: ${mcpServer})`}</Text> : null}
+        {added > 0 ? <>{" "}<Text backgroundColor={theme.diffAddBg} color={theme.diffAddFg}>{`+${added}`}</Text></> : null}
+        {removed > 0 ? <>{" "}<Text backgroundColor={theme.diffRemoveBg} color={theme.diffRemoveFg}>{`−${removed}`}</Text></> : null}
       </Text>
       {summary && <Text dimColor>  {summary}</Text>}
       {shellCommand === undefined ? (
