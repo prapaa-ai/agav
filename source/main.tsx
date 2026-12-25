@@ -558,7 +558,18 @@ export async function runPipeMode(
   const emitEvent = (event: StreamOutputEvent) => {
     process.stdout.write(formatJsonLine(event));
   };
-  const failStructured = (message: string, reason?: string): number => {
+  const flushStdout = async (): Promise<boolean> => {
+    if (!isStructuredOut) return true;
+    try {
+      const { writeStdout } = await import("./cli/sessions-cli.js");
+      await writeStdout("");
+      return true;
+    } catch (error) {
+      process.stderr.write(`Error: Failed to write output: ${error instanceof Error ? error.message : String(error)}\n`);
+      return false;
+    }
+  };
+  const failStructured = async (message: string, reason?: string): Promise<number> => {
     const err = serializeError(message, reason);
     if (isStreamJsonOut) emitEvent(createErrorEvent(err.message, err.reason));
     if (isStructuredOut) {
@@ -569,6 +580,7 @@ export async function runPipeMode(
         durationMs: Date.now() - startedAtMs,
         error: err,
       }));
+      await flushStdout();
     } else {
       process.stderr.write(`Error: ${message}\n`);
     }
@@ -583,7 +595,7 @@ export async function runPipeMode(
     try {
       expansion = await expandFileMentions(prompt, { cwd: process.cwd() });
     } catch (err) {
-      return failStructured(err instanceof Error ? err.message : String(err));
+      return await failStructured(err instanceof Error ? err.message : String(err));
     }
     for (const warning of expansion.warnings) process.stderr.write(`Warning: ${warning}\n`);
   }
@@ -595,7 +607,7 @@ export async function runPipeMode(
   }
 
   if (!fullPrompt && !isStreamJsonIn) {
-    return failStructured("No prompt provided. Usage: agav run \"your prompt\" or agav -P \"your prompt\"");
+    return await failStructured("No prompt provided. Usage: agav run \"your prompt\" or agav -P \"your prompt\"");
   }
 
   const [
@@ -973,10 +985,14 @@ export async function runPipeMode(
   try {
     exitCode = await execute();
   } catch (error) {
-    if (!options.trajectoryPath && !options.exportJsonlPath) throw error;
+    if (!options.trajectoryPath && !options.exportJsonlPath) {
+      await flushStdout();
+      throw error;
+    }
     process.stderr.write(`Error: ${error instanceof Error ? error.message : String(error)}\n`);
     exitCode = 1;
   }
+  if (!(await flushStdout())) exitCode = 1;
   if (options.trajectoryPath) {
     try {
       await writeAgavTrajectory(options.trajectoryPath, {

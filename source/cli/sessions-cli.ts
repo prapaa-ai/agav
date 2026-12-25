@@ -142,7 +142,7 @@ async function runSessionsExport(args: string[]): Promise<number> {
 }
 
 /** main exits explicitly, so wait for the entire payload (including pipe backpressure). */
-async function writeStdout(text: string): Promise<void> {
+export async function writeStdout(text: string): Promise<void> {
   const stdout = process.stdout;
   // Node also emits an error event for a failed write; the write callback reports the failure.
   const onError = () => {};

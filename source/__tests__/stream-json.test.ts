@@ -160,8 +160,10 @@ describe("runPipeMode structured formats", () => {
   const captureOutput = () => {
     const stdout: string[] = [];
     const stderr: string[] = [];
-    vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk, encodingOrCb, maybeCb) => {
       stdout.push(String(chunk));
+      const cb = typeof encodingOrCb === "function" ? encodingOrCb : maybeCb;
+      cb?.();
       return true;
     });
     vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
@@ -363,5 +365,43 @@ describe("runPipeMode structured formats", () => {
     expect(results).toHaveLength(2);
     expect(results[0].status).toBe("error");
     expect(results[1]).toMatchObject({ status: "success", text: "after-abort" });
+  });
+
+  it("waits for backpressured stdout writes to flush before resolving", async () => {
+    const flushed: string[] = [];
+    const pending: Array<() => void> = [];
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk, encodingOrCb, maybeCb) => {
+      const cb = typeof encodingOrCb === "function" ? encodingOrCb : maybeCb;
+      pending.push(() => {
+        flushed.push(String(chunk));
+        cb?.();
+      });
+      return false;
+    });
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+
+    const provider = makeProvider([
+      { type: "text_delta", text: "x".repeat(100_000) },
+      { type: "message_end", stopReason: "end_turn" },
+    ]);
+
+    let resolved = false;
+    const runPromise = runPipeMode("big", baseConfig, provider, {
+      outputFormat: "json",
+      stdinContent: "",
+    }).then((code) => {
+      resolved = true;
+      return code;
+    });
+
+    await new Promise((r) => setTimeout(r, 20));
+    expect(pending.length).toBeGreaterThan(0);
+    expect(resolved).toBe(false);
+
+    while (pending.length > 0) pending.shift()!();
+
+    expect(await runPromise).toBe(0);
+    expect(flushed.filter(Boolean)).toHaveLength(1);
+    expect(JSON.parse(flushed.join("")).text).toHaveLength(100_000);
   });
 });
