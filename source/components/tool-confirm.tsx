@@ -118,7 +118,7 @@ export default function ToolConfirm({ toolName, input, diffLines, mcpServerName,
   const feedbackModeRef = React.useRef(false);
   const [, bumpCursor] = React.useState(0);
 
-  const liveRef = React.useRef({ value: "", cursor: 0 });
+  const liveRef = React.useRef({ value: "", cursor: 0, truncated: false });
   const selAnchorRef = React.useRef<number | null>(null);
   const selFocusRef = React.useRef<number | null>(null);
   const lineRef = React.useRef<DOMElement | null>(null);
@@ -139,8 +139,8 @@ export default function ToolConfirm({ toolName, input, diffLines, mcpServerName,
     draggingRef.current = false;
   };
 
-  const applyEdit = (nextValue: string, nextCursor: number) => {
-    liveRef.current = { value: nextValue, cursor: nextCursor };
+  const applyEdit = (nextValue: string, nextCursor: number, truncated = false) => {
+    liveRef.current = { value: nextValue, cursor: nextCursor, truncated };
     bumpCursor((n) => n + 1);
   };
 
@@ -177,27 +177,20 @@ export default function ToolConfirm({ toolName, input, diffLines, mcpServerName,
     return () => { stdout.off("resize", resize); };
   }, [stdout]);
 
-  usePaste((text) => {
-    if (feedbackModeRef.current && text) {
-      const normalized = text.replace(/[\r\n]+/g, " ");
-      const range = getSelectionRange();
-      const val = liveRef.current.value;
-      const cur = Math.min(liveRef.current.cursor, val.length);
-      const selStart = range ? range[0] : cur;
-      const selEnd = range ? range[1] : cur;
+  const insertFeedback = (text: string) => {
+    const { value, cursor } = liveRef.current;
+    const pos = Math.min(cursor, value.length);
+    const [start, end] = getSelectionRange() ?? [pos, pos];
+    const before = value.slice(0, start);
+    const after = value.slice(end);
+    const remaining = MAX_FEEDBACK_LENGTH - countGraphemes(before) - countGraphemes(after);
+    const inserted = truncateGraphemes(text, remaining);
+    clearSelection();
+    applyEdit(before + inserted + after, start + inserted.length, inserted.length < text.length);
+  };
 
-      const before = val.slice(0, selStart);
-      const after = val.slice(selEnd);
-      const retainedGraphemes = countGraphemes(before) + countGraphemes(after);
-      const availableGraphemes = Math.max(0, MAX_FEEDBACK_LENGTH - retainedGraphemes);
-      if (availableGraphemes > 0) {
-        const toInsert = truncateGraphemes(normalized, availableGraphemes);
-        if (toInsert.length > 0) {
-          clearSelection();
-          applyEdit(before + toInsert + after, selStart + toInsert.length);
-        }
-      }
-    }
+  usePaste((text) => {
+    if (feedbackModeRef.current && text) insertFeedback(text.replace(/[\r\n]+/g, " "));
   });
 
   // Background approval is reusable and runs unsandboxed, so show the spec in full.
@@ -405,21 +398,7 @@ export default function ToolConfirm({ toolName, input, diffLines, mcpServerName,
 
       // Character typing
       if (char && !key.ctrl && !key.meta && !key.super && !isEscapeResidue(char)) {
-        const range = getSelectionRange();
-        const selStart = range ? range[0] : cursorPos;
-        const selEnd = range ? range[1] : cursorPos;
-
-        const before = val.slice(0, selStart);
-        const after = val.slice(selEnd);
-        const retainedGraphemes = countGraphemes(before) + countGraphemes(after);
-        const availableGraphemes = Math.max(0, MAX_FEEDBACK_LENGTH - retainedGraphemes);
-        if (availableGraphemes > 0) {
-          const toInsert = truncateGraphemes(char, availableGraphemes);
-          if (toInsert.length > 0) {
-            clearSelection();
-            applyEdit(before + toInsert + after, selStart + toInsert.length);
-          }
-        }
+        insertFeedback(char);
         return;
       }
       return;
@@ -612,8 +591,11 @@ export default function ToolConfirm({ toolName, input, diffLines, mcpServerName,
     : `${line.lineNo != null ? String(line.lineNo).padStart(diffPad(line)) : " ".repeat(diffPad(line))} ${line.type === "remove" ? "- " : line.type === "add" ? "+ " : "  "}${line.text}`;
   const diffRowCounts = (diffLines ?? []).map((line) => detailViewport([diffText(line)], detailWidth, 1).contentRows);
   const wrappedRows = (text: string) => detailViewport([text], detailWidth, 1).contentRows;
+  const count = isFeedbackMode ? countGraphemes(liveRef.current.value) : 0;
+  const countColor = count >= MAX_FEEDBACK_LENGTH ? "red" : count >= MAX_FEEDBACK_LENGTH * 0.9 ? "yellow" : undefined;
+  const feedbackStatus = ` ${count}/${MAX_FEEDBACK_LENGTH}${liveRef.current.truncated ? " · Feedback limit reached" : ""}`;
   const buttonRows = isFeedbackMode
-    ? wrappedRows(`Feedback for agent: ${liveRef.current.value} `) + wrappedRows(` [${formatKeys("enter")}] Submit denial  [${formatKeys("escape")}] Cancel  max ${MAX_FEEDBACK_LENGTH} characters`)
+    ? wrappedRows(`Feedback for agent: ${liveRef.current.value} `) + wrappedRows(` [${formatKeys("enter")}] Submit denial  [${formatKeys("escape")}] Cancel ${feedbackStatus}`)
     : wrappedRows(` [Y]es  [N]o  [D]eny with feedback ${explicitApprovalOnly ? "" : alwaysApprovesOnce ? " [A]lways (this call only: org policy) " : " [A]lways (auto-accept this session) "}`);
   const chromeRows = (subagentTask ? 1 : 0) + 1 + (summary ? wrappedRows(`  ${summary}`) : 0) +
     detailViewport(details.map(({ text }) => text), detailWidth, 1).contentRows +
@@ -731,7 +713,7 @@ export default function ToolConfirm({ toolName, input, diffLines, mcpServerName,
             <Box flexWrap="wrap" key={surface.revision}>
               <ConfirmControl label={`[${formatKeys("enter")}] Submit denial`} color="red" surface={surface} onActivate={submitFeedback} />
               <ConfirmControl label={`[${formatKeys("escape")}] Cancel`} color="gray" surface={surface} onActivate={cancelFeedback} />
-              <Text dimColor> max {MAX_FEEDBACK_LENGTH} characters</Text>
+              <Text color={countColor} dimColor={!countColor}>{feedbackStatus}</Text>
             </Box>
           </Box>
         ) : (

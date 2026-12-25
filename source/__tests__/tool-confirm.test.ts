@@ -511,12 +511,29 @@ describe("ToolConfirm UI", () => {
     }
   });
 
-  it("displays the max length hint in feedback mode", async () => {
+  it("counts graphemes and warns only when feedback is truncated", async () => {
     const { instance, stdin, getFrame } = await mount();
     try {
       stdin.emit("data", "d");
       await new Promise((resolve) => setTimeout(resolve, 30));
-      expect(getFrame()).toContain("max 500 characters");
+      expect(getFrame()).toContain("0/500");
+      const enter = async (data: string) => {
+        stdin.emit("data", data);
+        await instance.waitUntilRenderFlush();
+      };
+      await enter("👋🏽e\u0301");
+      expect(getFrame()).toContain("2/500");
+      await enter("a".repeat(498));
+      expect(getFrame()).toContain("500/500");
+      expect(getFrame()).not.toContain("Feedback limit reached");
+      await enter("!");
+      expect(getFrame()).toContain("Feedback limit reached");
+      await enter("\x7f");
+      expect(getFrame()).toContain("499/500");
+      expect(getFrame()).not.toContain("Feedback limit reached");
+      await enter("\x1b[200~xy\x1b[201~");
+      expect(getFrame()).toContain("500/500");
+      expect(getFrame()).toContain("Feedback limit reached");
     } finally {
       instance.unmount();
     }
