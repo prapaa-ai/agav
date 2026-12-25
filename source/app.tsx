@@ -403,6 +403,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     mcpServers,
     getMCPAuthenticationRequired,
     getMCPServerStatuses,
+    getMCPTools,
     authenticateMCPServer,
     logoutMCPServer,
     reconnectMCPServer,
@@ -1982,6 +1983,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
             steerTargetId: focusedSubagent?.id,
             getMCPAuthenticationRequired,
             getMCPServerStatuses,
+            getMCPTools,
             authenticateMCPServer,
             logoutMCPServer,
             reconnectMCPServer,
@@ -2185,7 +2187,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
         }
       }
     },
-    [steer, focusedSubagent, detachCurrentSession, config, conversation, clearMessages, refreshPlan, exit, submit, addDisplayMessage, updateAttachments, isLoading, isWorkerAttached, pendingConfirmation, isGenerationPaused, interveneWhilePaused, tokenUsage, loadedPlugins, mcpServers, getMCPAuthenticationRequired, getMCPServerStatuses, authenticateMCPServer, logoutMCPServer, reconnectMCPServer, mcpResourceCount, mcpPromptCount, runPsQuery, refreshDisplay, loadSession, activateSession, renameSession, sessionId, updateQueue, showStatusLine, reportNotice, notices, showQueuedCommandNotice, voice.start, voice.isActive, stdout.isTTY, stdin.isTTY, createWorkflowJobDeps],
+    [steer, focusedSubagent, detachCurrentSession, config, conversation, clearMessages, refreshPlan, exit, submit, addDisplayMessage, updateAttachments, isLoading, isWorkerAttached, pendingConfirmation, isGenerationPaused, interveneWhilePaused, tokenUsage, loadedPlugins, mcpServers, getMCPAuthenticationRequired, getMCPServerStatuses, getMCPTools, authenticateMCPServer, logoutMCPServer, reconnectMCPServer, mcpResourceCount, mcpPromptCount, runPsQuery, refreshDisplay, loadSession, activateSession, renameSession, sessionId, updateQueue, showStatusLine, reportNotice, notices, showQueuedCommandNotice, voice.start, voice.isActive, stdout.isTTY, stdin.isTTY, createWorkflowJobDeps],
   );
 
   loopSubmitRef.current = handleSubmit;

@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from "node:util";
 import type { MCPServerStatus } from "../mcp/manager.js";
 import { MCPAuthenticationRequiredError } from "../mcp/oauth.js";
 import type { SlashCommand } from "./types.js";
@@ -20,11 +21,12 @@ function describeStatus(status: MCPServerStatus): string {
 export const mcpCommand: SlashCommand = {
   name: "mcp",
   description: "View MCP connections, reconnect a server, or sign in or out of a server",
-  argumentHint: "[list|reconnect|auth|logout] [name]",
-  argumentChoices: ["list", "reconnect", "auth", "logout"],
+  argumentHint: "[list|tools|reconnect|auth|logout] [name]",
+  argumentChoices: ["list", "tools", "reconnect", "auth", "logout"],
   usage: "Usage: /mcp [action]\n\n"
     + "  /mcp                   List configured MCP servers and their state\n"
     + "  /mcp list              Same as /mcp\n"
+    + "  /mcp tools <name>      Show tool names and descriptions for a connected server\n"
     + "  /mcp reconnect <name>  Restart a server from the configuration Agav started with\n"
     + "  /mcp auth <name>       Sign in to a remote server in your browser\n"
     + "  /mcp logout <name>     Sign out of a remote server\n\n"
@@ -50,6 +52,23 @@ export const mcpCommand: SlashCommand = {
         `Authentication required: ${pending.length ? pending.join(", ") : "none"}`,
         hint,
       ].join("\n") };
+    }
+    const tools = /^tools(?:\s+(.+))?$/.exec(input);
+    if (tools) {
+      const name = tools[1];
+      if (!name) return { type: "message", text: "Usage: /mcp tools <name>" };
+      const server = context.getMCPServerStatuses?.().find((status) => status.name === name);
+      if (!server) return { type: "message", text: `Unknown MCP server "${name}". Run /mcp to list servers.` };
+      if (server.state === "authentication-required") return { type: "message", text: describeStatus(server).trim() };
+      if (server.state !== "connected") return { type: "message", text: `MCP server "${name}" is not connected.` };
+      const catalog = (context.getMCPTools?.() ?? []).filter((tool) => tool.serverName === name);
+      if (!catalog.length) return { type: "message", text: `MCP server "${name}" has no tools.` };
+      const lines = catalog.map((tool) => {
+        const localName = stripVTControlCharacters(tool.name.slice(name.length + 2)).replace(/[\r\n]/g, " ");
+        const description = stripVTControlCharacters(tool.description).split(/\r?\n|\r/, 1)[0]!.trim();
+        return description ? `  ${localName} — ${description}` : `  ${localName}`;
+      });
+      return { type: "message", text: [`Tools for ${name} (${lines.length}):`, ...lines].join("\n") };
     }
     const reconnect = /^reconnect\s+(.+)$/.exec(input);
     if (reconnect && context.reconnectMCPServer) {
@@ -77,7 +96,7 @@ export const mcpCommand: SlashCommand = {
       }
     }
     const match = /^auth\s+(.+)$/.exec(input);
-    if (!match || !context.authenticateMCPServer) return { type: "message", text: "Usage: /mcp [list | reconnect <name> | auth <name> | logout <name>]" };
+    if (!match || !context.authenticateMCPServer) return { type: "message", text: "Usage: /mcp [list | tools <name> | reconnect <name> | auth <name> | logout <name>]" };
     const name = match[1]!;
     context.showStatus(`Signing in to MCP server "${name}"...`);
     try {

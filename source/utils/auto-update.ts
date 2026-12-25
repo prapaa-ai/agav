@@ -14,6 +14,7 @@ import { reinstallHint } from "./shell-hints.js";
 const AGAV_DIR = join(homedir(), ".agav");
 const UPDATE_STATE_FILE = join(AGAV_DIR, "update-state.json");
 const CHECK_INTERVAL_MS = 60 * 60 * 1000; // 1 hour
+const FAILED_CHECK_BACKOFF_MS = 15 * 60 * 1000; // 15 minutes
 const REPO = "prapaa-ai/agav";
 /**
  * Release assets are fetched from the Cloudflare mirror first and GitHub second,
@@ -54,6 +55,7 @@ const STALE_DOWNLOAD_MS = 24 * 60 * 60 * 1000;
 
 interface UpdateState {
   lastCheck: number;
+  lastFailedCheck?: number;
   latestVersion: string;
   releaseNotes?: string;
   updatedFrom?: string;
@@ -943,6 +945,9 @@ export async function checkAndUpdate(startupCwd = process.cwd()): Promise<void> 
   if (state && Date.now() - state.lastCheck < CHECK_INTERVAL_MS) {
     return;
   }
+  if (state?.lastFailedCheck && Date.now() - state.lastFailedCheck < FAILED_CHECK_BACKOFF_MS) {
+    return;
+  }
 
   // Check latest version — fail silently on any error
   let latestTag: string;
@@ -956,7 +961,9 @@ export async function checkAndUpdate(startupCwd = process.cwd()): Promise<void> 
     latestTag = release.tag_name ?? "";
     releaseBody = release.body ?? "";
   } catch {
-    // Network unreachable — silently skip, don't cache failure
+    // Network unreachable — silently skip, and back off so that a firewall or
+    // captive portal that drops requests doesn't stall every launch.
+    await saveState({ lastCheck: 0, latestVersion: local, ...state, lastFailedCheck: Date.now() }).catch(() => {});
     return;
   }
 

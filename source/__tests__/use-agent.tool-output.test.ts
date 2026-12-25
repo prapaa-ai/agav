@@ -57,6 +57,50 @@ function mount(provider: LLMProvider) {
 }
 
 describe("useAgent live tool output", () => {
+  it("keeps the finished subagent title and input without leaking them to a reused call id", async () => {
+    let release!: () => void;
+    const firstResult = new Promise<void>((resolve) => { release = resolve; });
+    const input = { title: "Review files", task: "check changes" };
+    const ui = mount(scripted([
+      async function* () {
+        yield { type: "tool_call_start", toolCallId: "same", toolName: "subagent" };
+        yield { type: "tool_call_delta", toolCallId: "same", argsJson: JSON.stringify(input) };
+        yield { type: "message_end", stopReason: "tool_use" };
+      },
+      async function* () {
+        yield { type: "tool_call_start", toolCallId: "same", toolName: "subagent" };
+        yield { type: "message_end", stopReason: "tool_use" };
+      },
+      async function* () {
+        yield { type: "text_delta", text: "Done" };
+        yield { type: "message_end", stopReason: "end_turn" };
+      },
+    ]));
+    try {
+      await ui.instance.waitUntilRenderFlush();
+      ui.agent().toolRegistry.registerBuiltin({
+        schema: { name: "subagent", description: "delegate", inputSchema: { type: "object", properties: {} } },
+        execute: async () => {
+          await firstResult;
+          return { output: "finished", isError: false };
+        },
+      });
+      await ui.agent().submit("review");
+      await vi.waitFor(() => expect(ui.agent().toolCalls[0]?.input).toEqual(input));
+      release();
+      await vi.waitFor(() => {
+        const rows = ui.agent().messages.filter((m) => m.role === "tool");
+        expect(rows).toHaveLength(2);
+        expect(rows[0]).toMatchObject({ toolDisplayName: input.title, toolInput: input });
+        expect(rows[1]?.toolDisplayName).toBeUndefined();
+        expect(rows[1]?.toolInput).toBeUndefined();
+      });
+    } finally {
+      release();
+      ui.instance.unmount();
+    }
+  });
+
   it("tracks latestOutput while run_command runs and keeps the finished transcript unchanged", async () => {
     let releaseCommand!: () => void;
     const commandGate = new Promise<void>((resolve) => { releaseCommand = resolve; });

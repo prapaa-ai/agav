@@ -2,10 +2,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
   <title>Agav Desktop Icon</title>
   <desc>Square full-bleed master icon derived from the Agav nautilus shell logo.</desc>
-  <!-- Full-bleed grey square background; platform framing (e.g. macOS squircle + margins) is applied by scripts/gen-desktop-icons.mjs -->
-  <rect width="1024" height="1024" fill="#b8bec4"/>
+  <!-- Full-bleed white square background; platform framing (e.g. macOS squircle + margins) is applied by scripts/gen-desktop-icons.mjs -->
+  <rect width="1024" height="1024" fill="#ffffff"/>
 
-  <!-- Agav nautilus shell mark, traced from docs/public/logo.png (bbox center: 159.8, 132.3, deepened to #0f6f8f for contrast on #b8bec4) -->
+  <!-- Agav nautilus shell mark, traced from docs/public/logo.png (bbox center: 159.8, 132.3, deepened to #0f6f8f for contrast on #ffffff) -->
   <!-- Scaled 3.45× and optically centered in 1024×1024 with balanced padding and bold strokes for 16 px legibility -->
   <g
     transform="translate(512 512) scale(3.45) translate(-159.8 -132.3)"
