@@ -190,7 +190,7 @@ describe("agents resource manager parent synchronization", () => {
       expect(ui.output()).toContain("refresh failed");
       state.agents = [];
       await ui.key("r");
-      expect(ui.output()).toContain("No resources found");
+      expect(ui.output()).toContain("No agents yet");
       await ui.key("2");
       expect(state.marketplace.size).toBe(0);
     } finally { ui.instance.unmount(); }

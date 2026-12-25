@@ -47,9 +47,16 @@ export interface AgavHooks {
   preCommit?: string;
 }
 
+/** One model ID for every provider, or a map from provider to model ID. */
+export type ModelChoice = string | Partial<Record<AgavConfig["provider"], string>>;
+
 export interface AgavConfig {
   provider: "anthropic" | "openai" | "openrouter" | "nvidia" | "deepseek" | "ollama" | "gemini" | "vertex-ai";
   model: string;
+  /** Model that `/fast` switches to instead of the provider's built-in default. */
+  fastModel?: ModelChoice;
+  /** Model that `/deep` switches to instead of the provider's built-in default. */
+  deepModel?: ModelChoice;
   anthropicApiKey?: string;
   openaiApiKey?: string;
   openrouterApiKey?: string;
@@ -345,6 +352,16 @@ export const PROJECT_CONFIG_TEMPLATE = {
     description: "Model identifier sent to the selected provider.",
     type: "string",
     eg: "gpt-5.4-mini",
+  },
+  fastModel: {
+    description: "Model that /fast switches to: a model identifier, or an object that maps providers to model identifiers. Providers without an entry use Agav's default.",
+    type: "string | object",
+    eg: { ollama: "llama3.2:3b" },
+  },
+  deepModel: {
+    description: "Model that /deep switches to: a model identifier, or an object that maps providers to model identifiers. Providers without an entry use Agav's default.",
+    type: "string | object",
+    eg: { ollama: "qwen3.8:27b" },
   },
   effort: {
     description: "Reasoning effort requested from models that support it.",
