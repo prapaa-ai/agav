@@ -16,6 +16,7 @@ import { runAgentLoop } from "../agent/loop.js";
 import { executeNativeAgent } from "../agents/executor.js";
 import { agentToTool } from "../agents/registry-factory.js";
 import { executeTargetedAgent } from "../agents/targeting.js";
+import { MCPClient } from "../mcp/client.js";
 import { MCPManager } from "../mcp/manager.js";
 
 const agent: AgentDefinition = {
@@ -62,6 +63,39 @@ describe("named-agent final output", () => {
     expect(startServer).toHaveBeenCalledWith("all", expect.not.objectContaining({ tools: expect.anything() }));
     startServer.mockRestore();
     getToolDefinitions.mockRestore();
+  });
+
+  it("starts per-agent MCP servers together and registers their tools in manifest order", async () => {
+    setEvents([{ type: "turn_complete" }]);
+    const pending = new Map<string, { resolve: () => void; reject: (error: Error) => void }>();
+    const start = vi.spyOn(MCPClient.prototype, "start").mockImplementation(function (this: MCPClient) {
+      return new Promise<void>((resolve, reject) => { pending.set(this.serverName, { resolve, reject }); });
+    });
+    const getTools = vi.spyOn(MCPClient.prototype, "getTools").mockImplementation(function (this: MCPClient) {
+      return [{ name: `${this.serverName}__tool`, description: "", inputSchema: {}, serverName: this.serverName }];
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const run = executeNativeAgent({ ...agent, manifest: {
+        ...agent.manifest,
+        "mcp-servers": ["first", "broken", "last"].map((key) => ({ key, command: "fixture" })),
+      } }, "task", deps);
+      await vi.waitFor(() => expect([...pending.keys()]).toEqual(["first", "broken", "last"]));
+      pending.get("last")!.resolve();
+      pending.get("broken")!.reject(new Error("no such command"));
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(runAgentLoop).not.toHaveBeenCalled();
+      pending.get("first")!.resolve();
+      await run;
+      expect(vi.mocked(runAgentLoop).mock.calls[0]![0].toolRegistry.getSchemas().map((tool) => tool.name))
+        .toEqual(["first__tool", "last__tool"]);
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        '[agent:demo] Failed to start MCP server "broken":', expect.objectContaining({ message: "no such command" }));
+    } finally {
+      start.mockRestore();
+      getTools.mockRestore();
+      warn.mockRestore();
+    }
   });
 
   it("returns only the last completed answer and forwards every progress event unchanged", async () => {
