@@ -774,6 +774,7 @@ export async function runPipeMode(
           process.stderr.write(`  ${icons.warning} Iteration budget exhausted (--max-turns=${config.maxIterations}); skipping no-edit retry.\n`);
         }
         lastError = { message: `Iteration budget exhausted (--max-turns=${config.maxIterations}).`, reason: "iterations_exhausted" };
+        if (isStreamJsonOut) emitEvent(createErrorEvent(lastError.message, lastError.reason));
         exitCode = 1;
         break;
       }
@@ -880,7 +881,11 @@ export async function runPipeMode(
       crlfDelay: Infinity,
     });
 
-    const messageQueue: string[] = [];
+    const messageQueue: Array<{
+      rawPrompt: string;
+      messageText: string;
+      contentBlocks?: import("./providers/types.js").ContentBlock[];
+    }> = [];
     let shutdownRequested = false;
     let runningTurn = false;
     let activeTurnPromise: Promise<void> | null = null;
@@ -913,9 +918,9 @@ export async function runPipeMode(
       activeTurnPromise = (async () => {
         try {
           while (messageQueue.length > 0 && !shutdownRequested) {
-            const text = messageQueue.shift()!;
+            const next = messageQueue.shift()!;
             iterationsBudget = { remaining: config.maxIterations, total: config.maxIterations };
-            const turn = await executeSingleTurn(text, text, undefined, isStreamJsonOut);
+            const turn = await executeSingleTurn(next.rawPrompt, next.messageText, next.contentBlocks, isStreamJsonOut);
             lastResultText = turn.text;
             lastResultError = turn.error;
             if (turn.exitCode !== 0) lastExitCode = turn.exitCode;
@@ -928,7 +933,7 @@ export async function runPipeMode(
     };
 
     if (fullPrompt) {
-      messageQueue.push(fullPrompt);
+      messageQueue.push({ rawPrompt: prompt, messageText: fullPrompt, contentBlocks: expansion.contentBlocks });
       startDrain();
     }
 
@@ -939,6 +944,7 @@ export async function runPipeMode(
       const parsed = parseStreamInputLine(line);
       if (!parsed.ok) {
         lastExitCode = 1;
+        lastResultError = serializeError(parsed.error);
         if (isStreamJsonOut) emitEvent(createErrorEvent(parsed.error));
         else if (!isJsonOut) process.stderr.write(`Error: ${parsed.error}\n`);
         continue;
@@ -967,7 +973,7 @@ export async function runPipeMode(
         pendingSteers.push(input.text);
         if (isStreamJsonOut && replayUserMessages) emitEvent(createUserMessageEvent(input.text));
       } else {
-        messageQueue.push(input.text);
+        messageQueue.push({ rawPrompt: input.text, messageText: input.text });
         startDrain();
       }
     }

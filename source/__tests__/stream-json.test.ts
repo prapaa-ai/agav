@@ -426,4 +426,99 @@ describe("runPipeMode structured formats", () => {
       }),
     ]);
   });
+
+  it("emits an error event before result when no-edit retry budget is exhausted", async () => {
+    const out = captureOutput();
+    const provider = makeProvider([
+      { type: "text_delta", text: "analyzed only" },
+      { type: "message_end", stopReason: "end_turn" },
+    ]);
+
+    const code = await runPipeMode("fix the bug", { ...baseConfig, maxIterations: 1 }, provider, {
+      outputFormat: "stream-json",
+      stdinContent: "",
+    });
+
+    expect(code).toBe(1);
+    const ev = out.events();
+    expect(ev.at(-2)).toEqual({
+      v: 1,
+      type: "error",
+      error: { message: "Iteration budget exhausted (--max-turns=1).", reason: "iterations_exhausted" },
+    });
+    expect(ev.at(-1)).toMatchObject({
+      v: 1,
+      type: "result",
+      status: "error",
+      error: { message: "Iteration budget exhausted (--max-turns=1).", reason: "iterations_exhausted" },
+    });
+  });
+
+  it("preserves rawPrompt for the initial CLI prompt in stream-json stdin mode", async () => {
+    const { mkdtemp, writeFile, rm } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const dir = await mkdtemp(join(tmpdir(), "agav-stream-json-"));
+    const prevCwd = process.cwd();
+    const seenMessages: string[] = [];
+
+    try {
+      await writeFile(join(dir, "note.txt"), "please fix everything inside this file", "utf8");
+      process.chdir(dir);
+
+      const out = captureOutput();
+      const provider: LLMProvider = {
+        name: "mock",
+        stream: (params) => {
+          seenMessages.push(JSON.stringify(params.messages));
+          return (async function* (): AsyncGenerator<StreamEvent> {
+            yield { type: "text_delta", text: "summary" };
+            yield { type: "message_end", stopReason: "end_turn" };
+          })();
+        },
+      };
+
+      const code = await runPipeMode("summarize @note.txt", { ...baseConfig, maxIterations: 1 }, provider, {
+        outputFormat: "stream-json",
+        inputFormat: "stream-json",
+        replayUserMessages: true,
+        inputStream: Readable.from([]),
+      });
+
+      expect(code).toBe(0);
+      expect(seenMessages).toHaveLength(1);
+      expect(seenMessages[0]).toContain("please fix everything inside this file");
+      const ev = out.events();
+      expect(ev.find((e) => e.type === "message" && e.role === "user")).toEqual({
+        v: 1,
+        type: "message",
+        role: "user",
+        text: "summarize @note.txt",
+      });
+    } finally {
+      process.chdir(prevCwd);
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reports malformed JSON stdin lines as errors in json output mode", async () => {
+    const out = captureOutput();
+    const provider = makeProvider([]);
+    const inputStream = Readable.from(["not-json\n"]);
+
+    const code = await runPipeMode("", baseConfig, provider, {
+      outputFormat: "json",
+      inputFormat: "stream-json",
+      inputStream,
+    });
+
+    expect(code).toBe(1);
+    const [result] = out.events();
+    expect(result).toMatchObject({
+      v: 1,
+      type: "result",
+      status: "error",
+    });
+    expect(result.error?.message).toContain("Invalid JSON input");
+  });
 });
