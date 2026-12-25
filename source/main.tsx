@@ -1059,9 +1059,6 @@ export async function main() {
 
   tempOutputManager.pruneStale();
 
-  // Validate the trusted user preference before startup can make network requests.
-  const config = await loadConfig();
-
   // Auto-update check (silent on failure, skipped in CI/pipe mode)
   try {
     const { checkAndUpdate } = await import("./utils/auto-update.js");
@@ -1081,6 +1078,7 @@ export async function main() {
     }
   }
 
+  const config = await loadConfig();
   const keybindings = await loadKeybindings();
 
   // Interactive sessions show startup warnings in the notice row; other modes

@@ -501,6 +501,9 @@ export async function* runAgentLoop(
   params: LoopParams,
 ): AsyncGenerator<AgentEvent> {
   const { provider, conversation, toolRegistry, model, systemPrompt, effort, maxTokens, signal, confirmTool } = params;
+  if (!params.iterationsBudget) {
+      throw new Error("iterationsBudget is required");
+  }
   const optimizationPolicy = params.optimizationPolicy ?? resolveOptimizationPolicy({});
   // Freeze the subagent schema choice for the loop, without freezing the rest
   // of the registry. A later host change can revoke routing, not enable it.
@@ -547,9 +550,6 @@ export async function* runAgentLoop(
   let verifyReprompts = 0;
   const MAX_VERIFY_REPROMPTS = 2;
 
-  if (!params.iterationsBudget) {
-      throw new Error("iterationsBudget is required");
-  }
   const iterationsBudget = params.iterationsBudget;
   // Leave two shared steps for the parent to request a check and report its result.
   // This is a child admission floor, not a held slot or a limit on parent tools.
