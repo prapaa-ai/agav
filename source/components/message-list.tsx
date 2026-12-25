@@ -9,7 +9,7 @@ import ClickableLine from "./clickable-line.js";
 import { getMcpServerName, getToolLabel, getToolSummary, isBookkeepingTool } from "../utils/tool-labels.js";
 import { getTheme, promptAccents } from "../config/theme.js";
 import { noColorRequested } from "../utils/color.js";
-import type { DiffLine } from "../utils/diff.js";
+import { countDiffChanges, type DiffLine } from "../utils/diff.js";
 import type { InvocationReason } from "../providers/types.js";
 import { projectRelativePath, terminalRelativePaths, toolPathValues } from "../utils/display-path.js";
 import { stripAnsi, visualLen, wrapToWidth } from "../utils/wrap-text.js";
@@ -104,8 +104,7 @@ function getToolVisibleLines(message: DisplayMessage, columns: number): string[]
     return [`  └─ Image ${projectRelativePath(message.content)}${durationSuffix}`];
   }
   if (message.diffLines && message.diffLines.length > 0) {
-    const added = message.diffLines.filter((line) => line.type === "add").length;
-    const removed = message.diffLines.filter((line) => line.type === "remove").length;
+    const { added, removed } = countDiffChanges(message.diffLines);
     const header = `  └─ ${label}${mcpServer ? ` (MCP: ${mcpServer})` : ""}${added > 0 ? ` +${added}` : ""}${removed > 0 ? ` −${removed}` : ""}${summary ? ` ${summary}` : ""} ${displayContent}${durationSuffix}`;
     const visible = message.diffLines.slice(0, 40).map((line) => (line.type === "separator" ? "..." : line.text));
     return [header, ...visible];
@@ -441,8 +440,7 @@ const ToolResultLine = React.memo(function ToolResultLine({ message, diffExpandK
   if (message.diffLines && message.diffLines.length > 0) {
     const theme = getTheme();
     // Counted over the whole diff; DiffView only previews the first lines.
-    const added = message.diffLines.filter((line) => line.type === "add").length;
-    const removed = message.diffLines.filter((line) => line.type === "remove").length;
+    const { added, removed } = countDiffChanges(message.diffLines);
     return (
       <Box ref={boxRef} flexDirection="column">
         <HoverText onClick={onOpenDetail}>
