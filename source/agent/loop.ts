@@ -42,6 +42,8 @@ export type AgentEvent =
   | { type: "tool_output"; toolCallId: string; output: string }
   | { type: "tool_confirmation_request"; toolName: string; toolCallId: string; input: Record<string, unknown>; diffLines?: import("../utils/diff.js").DiffLine[]; warning?: string }
   | { type: "tool_result"; toolName: string; toolCallId?: string; output: string; isError: boolean; diffLines?: import("../utils/diff.js").DiffLine[] }
+  | { type: "hook_start"; hook: string; toolName: string; toolCallId: string }
+  | { type: "hook_end"; hook: string; toolName: string; toolCallId: string; hasOutput: boolean; output?: string }
   | { type: "assistant_message_complete"; text: string }
   | { type: "turn_complete"; stepLimit?: number }
   | { type: "steer_applied"; directives: string[] }
@@ -1265,7 +1267,16 @@ export async function* runAgentLoop(
         }
         const hookDef = getHookForTool(name, input, params.hooks);
         if (hookDef && !result.isError && !signal?.aborted) {
+          yield { type: "hook_start", hook: hookDef.hook, toolName: name, toolCallId: id };
           const hookOutput = await runHook(hookDef.hook, hookDef.vars, signal);
+          yield {
+            type: "hook_end",
+            hook: hookDef.hook,
+            toolName: name,
+            toolCallId: id,
+            hasOutput: Boolean(hookOutput),
+            ...(hookOutput ? { output: hookOutput } : {}),
+          };
           if (hookOutput) {
             const hookText = `\n\n[Hook output]: ${hookOutput}`;
             result = await boundToolResult({

@@ -8,10 +8,30 @@ import type { AgavRunUsage } from "./utils/trajectory.js";
 import type { OutputSchema } from "./utils/output-schema.js";
 import type { ProviderName } from "./config/startup.js";
 import type { SessionExitSummary } from "./utils/turn-summary.js";
+import {
+  INPUT_FORMATS,
+  OUTPUT_FORMATS,
+  STREAM_JSON_VERSION,
+  createCommandEvent,
+  createErrorEvent,
+  createResultEvent,
+  createUserMessageEvent,
+  formatJsonLine,
+  isInputFormat,
+  isOutputFormat,
+  mapAgentEvent,
+  parseStreamInputLine,
+  serializeError,
+  type InputFormat,
+  type OutputFormat,
+  type SerializedError,
+  type StreamOutputEvent,
+} from "./utils/stream-json.js";
 
 const KNOWN_FLAGS = [
   "--help", "-h", "--version", "-v", "--provider", "-p", "--model", "-m",
-  "--effort", "--auto-accept", "-y", "--stream", "--output-schema", "--deny-writes",
+  "--effort", "--auto-accept", "-y", "--stream", "--output-schema", "--output-format", "--input-format",
+  "--include-partial-messages", "--replay-user-messages", "--deny-writes",
   "--resume", "-r", "--ollama-host", "--ollama-port", "--ollama-endpoint",
   "--cwd", "--ollama-api-key", "--print", "-P", "--permission", "--openai-api", "--max-turns", "--trajectory", "--export-jsonl", "--export-openai",
   "--name", "--search","--provider-idle-timeout","--sandbox-required",
@@ -204,6 +224,24 @@ export function parseArgs(argv: string[]) {
         process.exit(1);
       }
       flags.outputSchema = schema;
+    } else if (arg === "--output-format" || arg.startsWith("--output-format=")) {
+      const val = arg === "--output-format" ? argv[++i] : arg.slice("--output-format=".length);
+      if (!val || !isOutputFormat(val)) {
+        process.stderr.write(`Error: --output-format must be one of: ${OUTPUT_FORMATS.join(", ")}.\n`);
+        process.exit(1);
+      }
+      flags.outputFormat = val;
+    } else if (arg === "--input-format" || arg.startsWith("--input-format=")) {
+      const val = arg === "--input-format" ? argv[++i] : arg.slice("--input-format=".length);
+      if (!val || !isInputFormat(val)) {
+        process.stderr.write(`Error: --input-format must be one of: ${INPUT_FORMATS.join(", ")}.\n`);
+        process.exit(1);
+      }
+      flags.inputFormat = val;
+    } else if (arg === "--include-partial-messages") {
+      flags.includePartialMessages = true;
+    } else if (arg === "--replay-user-messages") {
+      flags.replayUserMessages = true;
     } else if (arg === "--name") {
       const nextArg = argv[i + 1];
       if (nextArg !== undefined && !nextArg.startsWith("-")) {
@@ -371,6 +409,45 @@ export function parseArgs(argv: string[]) {
     process.exit(1);
   }
 
+  const nonInteractive = Boolean(flags.print || flags.run);
+  const skipModeChecks = Boolean(flags.help || flags.version);
+  if (!nonInteractive && !skipModeChecks) {
+    if (flags.outputFormat !== undefined) {
+      process.stderr.write("Error: --output-format is only supported with run or --print (-P).\n");
+      process.exit(1);
+    }
+    if (flags.inputFormat !== undefined) {
+      process.stderr.write("Error: --input-format is only supported with run or --print (-P).\n");
+      process.exit(1);
+    }
+    if (flags.includePartialMessages) {
+      process.stderr.write("Error: --include-partial-messages is only supported with run or --print (-P).\n");
+      process.exit(1);
+    }
+    if (flags.replayUserMessages) {
+      process.stderr.write("Error: --replay-user-messages is only supported with run or --print (-P).\n");
+      process.exit(1);
+    }
+  }
+  if (!skipModeChecks && flags.outputFormat === "stream-json") {
+    if (flags.stream) {
+      process.stderr.write("Error: --output-format stream-json cannot be combined with --stream.\n");
+      process.exit(1);
+    }
+    if (flags.outputSchema !== undefined) {
+      process.stderr.write("Error: --output-format stream-json cannot be combined with --output-schema.\n");
+      process.exit(1);
+    }
+  }
+  if (!skipModeChecks && flags.includePartialMessages && flags.outputFormat !== "stream-json") {
+    process.stderr.write("Error: --include-partial-messages requires --output-format stream-json.\n");
+    process.exit(1);
+  }
+  if (!skipModeChecks && flags.replayUserMessages && flags.outputFormat !== "stream-json") {
+    process.stderr.write("Error: --replay-user-messages requires --output-format stream-json.\n");
+    process.exit(1);
+  }
+
   if (flags.trajectoryPath && !flags.run && !flags.print && !flags.help && !flags.version) {
     process.stderr.write("Error: --trajectory is only supported with run or --print (-P).\n");
     process.exit(1);
@@ -440,27 +517,76 @@ async function readStdin(): Promise<string> {
   return Buffer.concat(chunks).toString("utf-8").trim();
 }
 
-/** Run a single non-interactive agent turn, optionally streaming text to stdout. */
+/** Run non-interactive agent execution in text, json, or stream-json mode. */
 export async function runPipeMode(
   prompt: string,
   config: AgavConfig,
   provider: LLMProvider,
-  options: { trajectoryPath?: string; exportJsonlPath?: string; exportFormat?: import("./utils/sft-export.js").SftExportFormat; stream?: boolean; outputSchema?: OutputSchema; stdinContent?: string; includeDynamicContext?: boolean; permissionOverride?: import("./config/config.js").PermissionMode; allowedToolsOverride?: string[]; } = {},
+  options: {
+    trajectoryPath?: string;
+    exportJsonlPath?: string;
+    exportFormat?: import("./utils/sft-export.js").SftExportFormat;
+    stream?: boolean;
+    outputSchema?: OutputSchema;
+    stdinContent?: string;
+    includeDynamicContext?: boolean;
+    permissionOverride?: import("./config/config.js").PermissionMode;
+    allowedToolsOverride?: string[];
+    outputFormat?: OutputFormat;
+    inputFormat?: InputFormat;
+    includePartialMessages?: boolean;
+    replayUserMessages?: boolean;
+    inputStream?: NodeJS.ReadableStream;
+  } = {},
 ): Promise<number> {
-  const startedAt = new Date().toISOString();
+  const startedAtMs = Date.now();
+  const startedAt = new Date(startedAtMs).toISOString();
   const usage: AgavRunUsage = { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 };
-  const { stream = false, outputSchema } = options;
-  const stdinContent = options.stdinContent ?? await readStdin();
+  const {
+    stream = false,
+    outputSchema,
+    outputFormat = "text",
+    inputFormat = "text",
+    includePartialMessages = false,
+    replayUserMessages = false,
+  } = options;
+  const isStreamJsonOut = outputFormat === "stream-json";
+  const isJsonOut = outputFormat === "json";
+  const isStructuredOut = isStreamJsonOut || isJsonOut;
+  const isStreamJsonIn = inputFormat === "stream-json";
+
+  const emitEvent = (event: StreamOutputEvent) => {
+    process.stdout.write(formatJsonLine(event));
+  };
+  const failStructured = (message: string, reason?: string): number => {
+    const err = serializeError(message, reason);
+    if (isStreamJsonOut) emitEvent(createErrorEvent(err.message, err.reason));
+    if (isStructuredOut) {
+      emitEvent(createResultEvent({
+        status: "error",
+        text: "",
+        usage,
+        durationMs: Date.now() - startedAtMs,
+        error: err,
+      }));
+    } else {
+      process.stderr.write(`Error: ${message}\n`);
+    }
+    return 1;
+  };
+
+  const stdinContent = isStreamJsonIn ? "" : (options.stdinContent ?? await readStdin());
 
   const { expandFileMentions } = await import("./utils/file-mentions.js");
-  let expansion;
-  try {
-    expansion = await expandFileMentions(prompt, { cwd: process.cwd() });
-  } catch (err) {
-    process.stderr.write(`Error: ${err instanceof Error ? err.message : String(err)}\n`);
-    return 1;
+  let expansion = { expanded: "", contentBlocks: undefined as import("./providers/types.js").ContentBlock[] | undefined, warnings: [] as string[] };
+  if (prompt || !isStreamJsonIn) {
+    try {
+      expansion = await expandFileMentions(prompt, { cwd: process.cwd() });
+    } catch (err) {
+      return failStructured(err instanceof Error ? err.message : String(err));
+    }
+    for (const warning of expansion.warnings) process.stderr.write(`Warning: ${warning}\n`);
   }
-  for (const warning of expansion.warnings) process.stderr.write(`Warning: ${warning}\n`);
 
   let fullPrompt = expansion.expanded;
   if (stdinContent) {
@@ -468,9 +594,8 @@ export async function runPipeMode(
     fullPrompt = prefix + (expansion.expanded || "Respond to the above input.");
   }
 
-  if (!fullPrompt) {
-    process.stderr.write("Error: No prompt provided. Usage: agav run \"your prompt\" or agav -P \"your prompt\"\n");
-    return 1;
+  if (!fullPrompt && !isStreamJsonIn) {
+    return failStructured("No prompt provided. Usage: agav run \"your prompt\" or agav -P \"your prompt\"");
   }
 
   const [
@@ -503,7 +628,6 @@ export async function runPipeMode(
   toolRegistry.unregister("update_plan");
   const conversation = new ConversationState(!!(options.trajectoryPath || options.exportJsonlPath));
   conversation.setModel(config.model);
-  conversation.addUserMessage(fullPrompt, expansion.contentBlocks, undefined, prompt);
 
   let effectiveSystemPrompt = config.systemPrompt ?? "";
   if (options.includeDynamicContext) {
@@ -524,16 +648,23 @@ export async function runPipeMode(
     options.permissionOverride ?? "auto-accept",
     config.orgPermissionFloor,
   );
-  const iterationsBudget = { remaining: config.maxIterations, total: config.maxIterations };
+  let iterationsBudget = { remaining: config.maxIterations, total: config.maxIterations };
+  let activeController: AbortController | null = null;
+  let pendingSteers: string[] = [];
 
-  const runTurn = async (streamText: boolean): Promise<{ finalText: string; exitCode: number; wroteStreamText: boolean }> => {
+  const runTurn = async (
+    turnPrompt: string,
+    streamText: boolean,
+  ): Promise<{ finalText: string; exitCode: number; wroteStreamText: boolean; lastError?: SerializedError }> => {
     let finalText = "";
     let wroteStreamText = false;
     let exitCode = 0;
+    let lastError: SerializedError | undefined;
     let madeEdits = false;
     const maxRetries = 3;
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       madeEdits = false;
+      activeController = new AbortController();
       const loop = runAgentLoop({
         provider,
         conversation,
@@ -549,117 +680,293 @@ export async function runPipeMode(
         headless: true,
         allowedTools: options.allowedToolsOverride,
         providerIdleTimeout: config.providerIdleTimeout,
+        ...(isStreamJsonOut ? { hooks: config.hooks, liveToolOutput: true } : {}),
+        ...(isStreamJsonIn ? {
+          signal: activeController.signal,
+          drainSteers: () => {
+            const drained = pendingSteers;
+            pendingSteers = [];
+            return drained;
+          },
+        } : {}),
       });
 
-      for await (const event of loop) {
-        switch (event.type) {
-          case "streaming_text":
-            if (streamText) {
-              process.stdout.write(event.text);
-              wroteStreamText = true;
-            }
-            break;
-          case "tool_call_start":
-            process.stderr.write(`  ${icons.pending} ${getToolLabel(event.toolName)}...\n`);
-            if (event.toolName === "edit_file" || event.toolName === "write_file") {
-              madeEdits = true;
-            }
-            break;
-          case "tool_result":
-            if (event.isError) {
-              process.stderr.write(`  ${icons.error} ${getToolLabel(event.toolName)}: ${event.output.slice(0, 100)}\n`);
-            } else {
-              process.stderr.write(`  ${icons.success} ${getToolLabel(event.toolName)}\n`);
-            }
-            break;
-          case "compacted":
-            process.stderr.write(`  ${icons.warning} Auto-compacted: ${event.droppedCount} messages summarized\n`);
-            break;
-          case "assistant_message_complete":
-            finalText = event.text;
-            break;
-          case "retry":
-            process.stderr.write(`  ${icons.warning} ${event.message}\n`);
-            break;
-          case "error":
-            process.stderr.write(`Error: ${event.error.message}\n`);
-            exitCode = 1;
-            break;
-          case "usage":
+      try {
+        for await (const event of loop) {
+          if (event.type === "usage") {
             usage.input_tokens += event.inputTokens;
             usage.output_tokens += event.outputTokens;
             usage.cache_read_tokens += event.cacheReadTokens ?? 0;
             usage.cache_write_tokens += event.cacheWriteTokens ?? 0;
-            break;
-          case "turn_complete":
-            break;
+          } else if (event.type === "assistant_message_complete") {
+            finalText = event.text;
+          } else if (event.type === "tool_call_start") {
+            if (event.toolName === "edit_file" || event.toolName === "write_file") {
+              madeEdits = true;
+            }
+          } else if (event.type === "error") {
+            lastError = serializeError(event.error, event.reason);
+            exitCode = 1;
+          }
+
+          if (isStreamJsonOut) {
+            emitEvent(mapAgentEvent(event));
+            continue;
+          }
+          if (isJsonOut) continue;
+
+          switch (event.type) {
+            case "streaming_text":
+              if (streamText) {
+                process.stdout.write(event.text);
+                wroteStreamText = true;
+              }
+              break;
+            case "tool_call_start":
+              process.stderr.write(`  ${icons.pending} ${getToolLabel(event.toolName)}...\n`);
+              break;
+            case "tool_result":
+              if (event.isError) {
+                process.stderr.write(`  ${icons.error} ${getToolLabel(event.toolName)}: ${event.output.slice(0, 100)}\n`);
+              } else {
+                process.stderr.write(`  ${icons.success} ${getToolLabel(event.toolName)}\n`);
+              }
+              break;
+            case "compacted":
+              process.stderr.write(`  ${icons.warning} Auto-compacted: ${event.droppedCount} messages summarized\n`);
+              break;
+            case "retry":
+              process.stderr.write(`  ${icons.warning} ${event.message}\n`);
+              break;
+            case "error":
+              process.stderr.write(`Error: ${event.error.message}\n`);
+              break;
+          }
         }
+      } finally {
+        activeController = null;
       }
 
       // If the agent made edits or errored out, we're done
       if (madeEdits || exitCode !== 0 || attempt >= maxRetries) break;
 
       // Only re-prompt for edits if the user's prompt (not piped content) implies a change
-      const expectsEdits = /\b(fix|patch|change|update|modify|edit|write|add|remove|delete|refactor|implement|create|replace|rewrite|migrate)\b/.test(prompt.toLowerCase());
+      const expectsEdits = /\b(fix|patch|change|update|modify|edit|write|add|remove|delete|refactor|implement|create|replace|rewrite|migrate)\b/.test(turnPrompt.toLowerCase());
       if (!expectsEdits) break;
 
       // Stop instead of queuing another agent request once the allowance is exhausted.
       if (iterationsBudget.remaining <= 0) {
-        process.stderr.write(`  ${icons.warning} Iteration budget exhausted (--max-turns=${config.maxIterations}); skipping no-edit retry.\n`);
+        if (!isStructuredOut) {
+          process.stderr.write(`  ${icons.warning} Iteration budget exhausted (--max-turns=${config.maxIterations}); skipping no-edit retry.\n`);
+        }
+        lastError = { message: `Iteration budget exhausted (--max-turns=${config.maxIterations}).`, reason: "iterations_exhausted" };
         exitCode = 1;
         break;
       }
 
       // Re-prompt: agent analyzed but didn't edit
-      process.stderr.write(`  ${icons.warning} No edits made — re-prompting (attempt ${attempt + 2}/${maxRetries + 1})...\n`);
+      if (!isStructuredOut) {
+        process.stderr.write(`  ${icons.warning} No edits made — re-prompting (attempt ${attempt + 2}/${maxRetries + 1})...\n`);
+      }
       conversation.addInternalUserMessage(NO_EDITS_PROMPT);
     }
 
-    return { finalText, exitCode, wroteStreamText };
+    return { finalText, exitCode, wroteStreamText, lastError };
   };
 
-  const execute = async (): Promise<number> => {
-    // Schema output must stay buffered so an invalid first attempt never contaminates stdout.
-    let result = await runTurn(stream && outputSchema === undefined);
-    if (result.exitCode !== 0) return result.exitCode;
+  const executeSingleTurn = async (
+    rawPrompt: string,
+    messageText: string,
+    contentBlocks?: import("./providers/types.js").ContentBlock[],
+    emitTurnResult = true,
+  ): Promise<{ exitCode: number; text: string; error?: SerializedError }> => {
+    const turnStartedAt = Date.now();
+    conversation.addUserMessage(messageText, contentBlocks, undefined, rawPrompt);
+    if (isStreamJsonOut && replayUserMessages) {
+      emitEvent(createUserMessageEvent(rawPrompt));
+    }
 
-    if (outputSchema !== undefined) {
+    // Schema output must stay buffered so an invalid first attempt never contaminates stdout.
+    let result = await runTurn(rawPrompt, !isStructuredOut && stream && outputSchema === undefined);
+    let structuredOutput: unknown;
+    let error = result.lastError;
+    let exitCode = result.exitCode;
+
+    if (exitCode === 0 && outputSchema !== undefined) {
       let validate;
       try {
         validate = createOutputValidator(outputSchema);
-      } catch (error) {
-        process.stderr.write(`Error: Invalid JSON Schema: ${error instanceof Error ? error.message : String(error)}\n`);
-        return 1;
+      } catch (err) {
+        const msg = `Invalid JSON Schema: ${err instanceof Error ? err.message : String(err)}`;
+        error = serializeError(msg);
+        exitCode = 1;
+        if (!isStructuredOut) process.stderr.write(`Error: ${msg}\n`);
       }
 
-      let validation = validateOutput(result.finalText, validate);
-      if (!validation.valid) {
-        const details = formatValidationErrors(validation);
-        if (iterationsBudget.remaining <= 0) {
-          process.stderr.write(`Error: Response failed JSON Schema validation: ${details}. Iteration budget exhausted (--max-turns=${config.maxIterations}); skipping schema-correction retry.\n`);
-          return 1;
+      if (validate) {
+        let validation = validateOutput(result.finalText, validate);
+        if (!validation.valid) {
+          const details = formatValidationErrors(validation);
+          if (iterationsBudget.remaining <= 0) {
+            const msg = `Response failed JSON Schema validation: ${details}. Iteration budget exhausted (--max-turns=${config.maxIterations}); skipping schema-correction retry.`;
+            error = serializeError(msg, "iterations_exhausted");
+            exitCode = 1;
+            if (!isStructuredOut) process.stderr.write(`Error: ${msg}\n`);
+          } else {
+            if (!isStructuredOut) process.stderr.write(`Schema validation failed; retrying once: ${details}\n`);
+            conversation.addInternalUserMessage(schemaRetryPrompt(details));
+            result = await runTurn(rawPrompt, false);
+            exitCode = result.exitCode;
+            error = result.lastError;
+            if (exitCode === 0) validation = validateOutput(result.finalText, validate);
+          }
         }
-        process.stderr.write(`Schema validation failed; retrying once: ${details}\n`);
-        conversation.addInternalUserMessage(schemaRetryPrompt(details));
-        result = await runTurn(false);
-        if (result.exitCode !== 0) return result.exitCode;
-        validation = validateOutput(result.finalText, validate);
-      }
 
-      if (!validation.valid) {
-        process.stderr.write(`Error: Response failed JSON Schema validation after retry: ${formatValidationErrors(validation)}\n`);
-        return 1;
+        if (exitCode === 0) {
+          if (!validation.valid) {
+            const msg = `Response failed JSON Schema validation after retry: ${formatValidationErrors(validation)}`;
+            error = serializeError(msg);
+            exitCode = 1;
+            if (!isStructuredOut) process.stderr.write(`Error: ${msg}\n`);
+          } else {
+            structuredOutput = validation.value;
+            if (!isStructuredOut) process.stdout.write(`${JSON.stringify(validation.value)}\n`);
+          }
+        }
       }
-      process.stdout.write(`${JSON.stringify(validation.value)}\n`);
-      return 0;
+    } else if (!isStructuredOut && exitCode === 0) {
+      if (stream && result.wroteStreamText) {
+        process.stdout.write("\n");
+      } else if (result.finalText) {
+        process.stdout.write(result.finalText + "\n");
+      }
     }
 
-    if (stream && result.wroteStreamText) {
-      process.stdout.write("\n");
-    } else if (result.finalText) {
-      process.stdout.write(result.finalText + "\n");
+    if (emitTurnResult && isStructuredOut) {
+      emitEvent(createResultEvent({
+        status: exitCode === 0 ? "success" : "error",
+        text: result.finalText,
+        usage,
+        durationMs: Date.now() - turnStartedAt,
+        error,
+        structuredOutput,
+      }));
     }
-    return result.exitCode;
+    return { exitCode, text: result.finalText, error };
+  };
+
+  const execute = async (): Promise<number> => {
+    if (!isStreamJsonIn) {
+      return (await executeSingleTurn(prompt, fullPrompt, expansion.contentBlocks)).exitCode;
+    }
+
+    const { createInterface } = await import("node:readline");
+    const rl = createInterface({
+      input: options.inputStream ?? process.stdin,
+      crlfDelay: Infinity,
+    });
+
+    const messageQueue: string[] = [];
+    let shutdownRequested = false;
+    let runningTurn = false;
+    let activeTurnPromise: Promise<void> | null = null;
+    let lastExitCode = 0;
+    let lastResultText = "";
+    let lastResultError: SerializedError | undefined;
+
+    const handleCommand = async (command: string, args?: string) => {
+      const normalized = command.replace(/^\//, "").toLowerCase();
+      if (normalized === "clear") {
+        conversation.clear();
+        if (isStreamJsonOut) emitEvent(createCommandEvent("/clear"));
+      } else if (normalized === "compact") {
+        const compacted = await conversation.compactIfNeeded(true);
+        if (isStreamJsonOut) {
+          emitEvent({ v: STREAM_JSON_VERSION, type: "compacted", droppedCount: compacted.droppedCount });
+        }
+      } else {
+        const err = `Unsupported headless command: ${command}${args ? ` ${args}` : ""}`;
+        if (isStreamJsonOut) emitEvent(createErrorEvent(err));
+        else if (!isJsonOut) process.stderr.write(`Error: ${err}\n`);
+      }
+    };
+
+    const startDrain = () => {
+      if (runningTurn || shutdownRequested) return;
+      runningTurn = true;
+      activeTurnPromise = (async () => {
+        try {
+          while (messageQueue.length > 0 && !shutdownRequested) {
+            const text = messageQueue.shift()!;
+            iterationsBudget = { remaining: config.maxIterations, total: config.maxIterations };
+            const turn = await executeSingleTurn(text, text, undefined, isStreamJsonOut);
+            lastResultText = turn.text;
+            lastResultError = turn.error;
+            if (turn.exitCode !== 0) lastExitCode = turn.exitCode;
+          }
+        } finally {
+          runningTurn = false;
+          activeTurnPromise = null;
+        }
+      })();
+    };
+
+    if (fullPrompt) {
+      messageQueue.push(fullPrompt);
+      startDrain();
+    }
+
+    for await (const rawLine of rl) {
+      const line = rawLine.trim();
+      if (!line) continue;
+
+      const parsed = parseStreamInputLine(line);
+      if (!parsed.ok) {
+        lastExitCode = 1;
+        if (isStreamJsonOut) emitEvent(createErrorEvent(parsed.error));
+        else if (!isJsonOut) process.stderr.write(`Error: ${parsed.error}\n`);
+        continue;
+      }
+
+      const input = parsed.event;
+      if (input.type === "control") {
+        if (input.action === "abort") {
+          activeController?.abort(new Error("Aborted by control message"));
+        } else if (input.action === "shutdown") {
+          shutdownRequested = true;
+          activeController?.abort(new Error("Shutdown requested"));
+          rl.close();
+          break;
+        }
+        continue;
+      }
+
+      if (input.type === "command") {
+        if (activeTurnPromise) await activeTurnPromise;
+        await handleCommand(input.command, input.args);
+        continue;
+      }
+
+      if (runningTurn) {
+        pendingSteers.push(input.text);
+        if (isStreamJsonOut && replayUserMessages) emitEvent(createUserMessageEvent(input.text));
+      } else {
+        messageQueue.push(input.text);
+        startDrain();
+      }
+    }
+
+    if (activeTurnPromise) await activeTurnPromise;
+    if (isJsonOut) {
+      emitEvent(createResultEvent({
+        status: lastExitCode === 0 ? "success" : "error",
+        text: lastResultText,
+        usage,
+        durationMs: Date.now() - startedAtMs,
+        error: lastResultError,
+      }));
+    }
+    return lastExitCode;
   };
 
   let exitCode: number;
@@ -784,6 +1091,24 @@ export async function main() {
     --ollama-api-key     API key for Ollama (sets Authorization: Bearer header)
     --print, -P          Non-interactive mode: run prompt, print result, exit
     --stream             Stream text to stdout in real time with --print
+    --output-format <f>  Headless output format: text, json, or stream-json (default: text)
+                         stream-json emits one v:1 JSON object per line on stdout (stderr for diagnostics):
+                           streaming_text {text} | thinking {text} | assistant_message_complete {text}
+                           tool_call_start {toolName, toolCallId} | tool_call_input_delta {toolCallId, argsJson}
+                           tool_output {toolCallId, output} | tool_result {toolName, toolCallId?, output, isError, diffLines?}
+                           hook_start {hook, toolName, toolCallId} | hook_end {hook, toolName, toolCallId, hasOutput, output?}
+                           usage {inputTokens, outputTokens, cacheReadTokens?, cacheWriteTokens?}
+                           retry {message, delayMs?, reason?, attempt?, maxRetries?}
+                           compacted {droppedCount} | planning {plan} | steer_applied {directives}
+                           turn_complete {stepLimit?} | error {error: {message, reason?}}
+                           result {status: "success"|"error", text, usage, durationMs, error?}
+                         Cannot be combined with --stream or --output-schema.
+    --input-format <f>   Headless stdin format: text or stream-json (default: text)
+                         stream-json accepts NDJSON: message {text} | command {command, args?} | control {action: "abort"|"shutdown"}
+    --include-partial-messages
+                         Accepted with stream-json (streaming_text/thinking are emitted directly)
+    --replay-user-messages
+                         Re-emit user inputs as {v:1, type:"message", role:"user", text} in stream-json mode
     --output-schema      Require pipe-mode output to match an inline JSON Schema or @file
     --openai-api         OpenAI API mode: responses or chat (default: responses)
     --permission         JSON tool permissions for run mode only (or set AGAV_PERMISSION
@@ -1383,6 +1708,10 @@ export async function main() {
     const exitCode = await runPipeMode(String(flags.printPrompt ?? ""), config, provider, {
       stream: flags.stream === true,
       outputSchema,
+      outputFormat: flags.outputFormat,
+      inputFormat: flags.inputFormat,
+      includePartialMessages: flags.includePartialMessages === true,
+      replayUserMessages: flags.replayUserMessages === true,
       trajectoryPath: flags.trajectoryPath,
       exportJsonlPath: flags.exportJsonlPath,
       exportFormat: flags.exportFormat,
@@ -1392,9 +1721,14 @@ export async function main() {
 
   if (flags.run) {
     const provider = createProvider(config);
+    const structured = flags.outputFormat === "json" || flags.outputFormat === "stream-json";
     const runOptions: Parameters<typeof runPipeMode>[3] = {
-      stream: true,
+      stream: !structured,
       includeDynamicContext: true,
+      outputFormat: flags.outputFormat,
+      inputFormat: flags.inputFormat,
+      includePartialMessages: flags.includePartialMessages === true,
+      replayUserMessages: flags.replayUserMessages === true,
       trajectoryPath: flags.trajectoryPath,
       exportJsonlPath: flags.exportJsonlPath,
       exportFormat: flags.exportFormat,
