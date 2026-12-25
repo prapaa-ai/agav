@@ -75,6 +75,8 @@ function endsRetry(event: AgentEvent): boolean {
     case "tool_confirmation_request":
     // Live shell output only arrives while tools run, after the response streamed.
     case "tool_output":
+    case "hook_start":
+    case "hook_end":
     case "tool_result":
     case "assistant_message_complete":
     case "turn_complete":
