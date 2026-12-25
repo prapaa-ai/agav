@@ -404,4 +404,26 @@ describe("runPipeMode structured formats", () => {
     expect(flushed.filter(Boolean)).toHaveLength(1);
     expect(JSON.parse(flushed.join("")).text).toHaveLength(100_000);
   });
+
+  it("reports unsupported commands as errors in json output mode", async () => {
+    const out = captureOutput();
+    const provider = makeProvider([]);
+    const inputStream = Readable.from(['{"type":"command","command":"/nope"}\n']);
+
+    const code = await runPipeMode("", baseConfig, provider, {
+      outputFormat: "json",
+      inputFormat: "stream-json",
+      inputStream,
+    });
+
+    expect(code).toBe(1);
+    expect(out.events()).toEqual([
+      expect.objectContaining({
+        v: 1,
+        type: "result",
+        status: "error",
+        error: { message: "Unsupported headless command: /nope" },
+      }),
+    ]);
+  });
 });

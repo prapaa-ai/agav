@@ -534,6 +534,7 @@ export async function runPipeMode(
     allowedToolsOverride?: string[];
     outputFormat?: OutputFormat;
     inputFormat?: InputFormat;
+    // Accepted as a no-op alias for #218; stream-json emits partial events by default (#1428).
     includePartialMessages?: boolean;
     replayUserMessages?: boolean;
     inputStream?: NodeJS.ReadableStream;
@@ -547,7 +548,6 @@ export async function runPipeMode(
     outputSchema,
     outputFormat = "text",
     inputFormat = "text",
-    includePartialMessages = false,
     replayUserMessages = false,
   } = options;
   const isStreamJsonOut = outputFormat === "stream-json";
@@ -692,7 +692,9 @@ export async function runPipeMode(
         headless: true,
         allowedTools: options.allowedToolsOverride,
         providerIdleTimeout: config.providerIdleTimeout,
-        ...(isStreamJsonOut ? { hooks: config.hooks, liveToolOutput: true } : {}),
+        // Keep default text mode unchanged; wire hooks consistently across structured modes.
+        ...(isStructuredOut ? { hooks: config.hooks } : {}),
+        ...(isStreamJsonOut ? { liveToolOutput: true } : {}),
         ...(isStreamJsonIn ? {
           signal: activeController.signal,
           drainSteers: () => {
@@ -898,6 +900,8 @@ export async function runPipeMode(
         }
       } else {
         const err = `Unsupported headless command: ${command}${args ? ` ${args}` : ""}`;
+        lastExitCode = 1;
+        lastResultError = serializeError(err);
         if (isStreamJsonOut) emitEvent(createErrorEvent(err));
         else if (!isJsonOut) process.stderr.write(`Error: ${err}\n`);
       }
