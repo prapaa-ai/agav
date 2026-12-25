@@ -521,4 +521,39 @@ describe("runPipeMode structured formats", () => {
     });
     expect(result.error?.message).toContain("Invalid JSON input");
   });
+
+  it("runs two consecutive message lines as separate turns without dropping the second", async () => {
+    const out = captureOutput();
+    let callCount = 0;
+    const provider: LLMProvider = {
+      name: "mock",
+      stream: () => {
+        callCount++;
+        const n = callCount;
+        return (async function* (): AsyncGenerator<StreamEvent> {
+          yield { type: "text_delta", text: `reply-${n}` };
+          yield { type: "message_end", stopReason: "end_turn" };
+        })();
+      },
+    };
+
+    const inputStream = Readable.from([
+      '{"type":"message","text":"first"}\n',
+      '{"type":"message","text":"second"}\n',
+    ]);
+
+    const code = await runPipeMode("", baseConfig, provider, {
+      outputFormat: "stream-json",
+      inputFormat: "stream-json",
+      replayUserMessages: true,
+      inputStream,
+    });
+
+    expect(code).toBe(0);
+    const ev = out.events();
+    const results = ev.filter((e) => e.type === "result");
+    expect(results).toHaveLength(2);
+    expect(results.map((r) => r.text)).toEqual(["reply-1", "reply-2"]);
+    expect(ev.filter((e) => e.type === "message" && e.role === "user").map((e) => e.text)).toEqual(["first", "second"]);
+  });
 });

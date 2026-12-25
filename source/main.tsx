@@ -662,7 +662,6 @@ export async function runPipeMode(
   );
   let iterationsBudget = { remaining: config.maxIterations, total: config.maxIterations };
   let activeController: AbortController | null = null;
-  let pendingSteers: string[] = [];
 
   const runTurn = async (
     turnPrompt: string,
@@ -695,14 +694,7 @@ export async function runPipeMode(
         // Keep default text mode unchanged; wire hooks consistently across structured modes.
         ...(isStructuredOut ? { hooks: config.hooks } : {}),
         ...(isStreamJsonOut ? { liveToolOutput: true } : {}),
-        ...(isStreamJsonIn ? {
-          signal: activeController.signal,
-          drainSteers: () => {
-            const drained = pendingSteers;
-            pendingSteers = [];
-            return drained;
-          },
-        } : {}),
+        ...(isStreamJsonIn ? { signal: activeController.signal } : {}),
       });
 
       try {
@@ -969,13 +961,9 @@ export async function runPipeMode(
         continue;
       }
 
-      if (runningTurn) {
-        pendingSteers.push(input.text);
-        if (isStreamJsonOut && replayUserMessages) emitEvent(createUserMessageEvent(input.text));
-      } else {
-        messageQueue.push({ rawPrompt: input.text, messageText: input.text });
-        startDrain();
-      }
+      // Queue all message events sequentially so back-to-back inputs never drop.
+      messageQueue.push({ rawPrompt: input.text, messageText: input.text });
+      startDrain();
     }
 
     if (activeTurnPromise) await activeTurnPromise;
