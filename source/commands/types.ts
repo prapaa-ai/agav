@@ -18,6 +18,8 @@ export interface TokenUsage {
 export interface DebugState {
   tokenUsage: TokenUsage
   loadedPlugins: string[]
+  /** One line for each plugin file or tool that is not loaded, with the reason. */
+  pluginFailures?: string[]
   mcpServers: string[]
   mcpResources: number
   mcpPrompts: number
