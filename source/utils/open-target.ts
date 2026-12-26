@@ -113,11 +113,21 @@ async function detectWsl(): Promise<boolean> {
 const INERT_EXTENSIONS = new Set([
   ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".ico", ".tif", ".tiff",
   ".pdf", ".txt", ".md", ".json", ".yaml", ".yml", ".csv", ".tsv", ".log",
-  ".html", ".htm", ".css", ".js", ".ts", ".tsx", ".jsx", ".mjs", ".cjs",
-  ".py", ".rb", ".go", ".rs", ".java", ".c", ".cc", ".cpp", ".h", ".hpp",
+  ".html", ".htm", ".css", ".py", ".rb", ".go", ".rs", ".java", ".c", ".cc", ".cpp", ".h", ".hpp",
   ".sh", ".bash", ".zsh", ".toml", ".ini", ".xml", ".doc", ".docx", ".ppt",
   ".pptx", ".xls", ".xlsx", ".mp3", ".mp4", ".mov", ".wav", ".zip", ".tar",
   ".gz",
+]);
+
+/**
+ * Source-code extensions that must open in an editor, never via the OS
+ * opener. `.ts` is the trap: the OS MIME database maps it to `video/mp2t`
+ * (MPEG Transport Stream), so `xdg-open`/`open` hand it to the media player
+ * instead of an editor. The same ambiguity applies to the other JS/TS
+ * extensions, so all of them take the editor path.
+ */
+const EDITOR_EXTENSIONS = new Set([
+  ".js", ".ts", ".tsx", ".jsx", ".mjs", ".cjs", ".mts", ".cts",
 ]);
 
 function extOf(path: string): string {
@@ -233,6 +243,18 @@ export async function openTarget(request: OpenRequest): Promise<OpenOutcome> {
     if (cli && await openWithVsCode(cli, resolvedPath, request.line, request.col)) {
       return { ok: true, message: `Opened ${resolvedPath} in VS Code.` };
     }
+  }
+
+  // Source files go to an editor, not the OS opener: the OS MIME database
+  // maps `.ts` to `video/mp2t` (MPEG Transport Stream), so `xdg-open`/`open`
+  // would hand a TypeScript file to the media player. With no editor CLI
+  // available, refuse here so the caller falls back to the in-document text
+  // preview instead of the media player.
+  if (EDITOR_EXTENSIONS.has(extOf(resolvedPath))) {
+    return {
+      ok: false,
+      message: `No editor available for ${resolvedPath} — showing it as text instead.`,
+    };
   }
 
   if (await detectWsl()) {
