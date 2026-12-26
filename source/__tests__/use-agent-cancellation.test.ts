@@ -9,7 +9,7 @@ import type { LLMProvider, StreamEvent, StreamParams } from "../providers/types.
 // Exercise the real agent loop and retry backoff; isolate only session side effects.
 vi.mock("../config/history.js", () => ({ saveSession: vi.fn() }));
 vi.mock("../config/session-state.js", () => ({ saveSessionState: vi.fn() }));
-vi.mock("../plugins/loader.js", () => ({ loadPlugins: async () => [] }));
+vi.mock("../plugins/loader.js", () => ({ loadPlugins: async () => ({ tools: [], failures: [] }) }));
 vi.mock("../skills/loader.js", () => ({ loadSkills: async () => [], getCachedSkills: () => [] }));
 vi.mock("../agents/loader.js", () => ({ loadAgents: async () => [], getCachedAgents: () => [], setCachedAgents: vi.fn() }));
 vi.mock("../utils/system-prompt.js", () => ({ refreshStableContext: async () => "", refreshVolatileContext: async () => ({ context: "" }), formatTurnContext: () => "" }));
