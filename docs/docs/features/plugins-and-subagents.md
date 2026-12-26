@@ -29,7 +29,7 @@ export default {
 }
 ```
 
-Each tool needs `schema.name`, `schema.description`, `schema.inputSchema`, and an async `execute(input)` function returning `{ output, isError }`. The `input` argument is an object with the properties defined in `inputSchema`. Broken plugin modules are skipped. Plugins execute local JavaScript with the same operating-system access as Agav, so install only code you trust and restart Agav after changes.
+Each tool needs `schema.name`, `schema.description`, `schema.inputSchema`, and an async `execute(input)` function returning `{ output, isError }`. The `input` argument is an object with the properties defined in `inputSchema`. Broken plugin modules are skipped, and `/debug` lists them with the reason. Plugins execute local JavaScript with the same operating-system access as Agav, so install only code you trust and restart Agav after changes.
 
 ## Parallel subagents
 
