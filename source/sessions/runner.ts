@@ -33,6 +33,8 @@ import { SessionRuntimeStore, type SessionRuntimeRecord } from "./store.js";
 import { readProcessStartTimePosix } from "../background-jobs/platform/posix-common.js";
 import { readProcessStartTimeWindows } from "../background-jobs/platform/windows-probe.js";
 import { drainSessionSteers } from "./client.js";
+import { resolveOptimizationPolicy, type OptimizationPolicy } from "../agent/optimization.js";
+import { takeSessionOptimizationPolicy } from "./optimization.js";
 import { restoreSessionConfigOverrides } from "./config-overrides.js";
 
 /** A worker owns one live continuation. Exiting a presentation client never aborts this handle. */
@@ -41,6 +43,7 @@ export interface SessionExecutionHandle {
   shutdown(): Promise<SessionRuntimeRecord | undefined>;
 }
 export interface SessionExecutionDeps {
+  readonly optimizationPolicy?: OptimizationPolicy;
   store: SessionRuntimeStore;
   config: AgavConfig;
   provider: LLMProvider;
@@ -51,6 +54,7 @@ export interface SessionExecutionDeps {
   onEvent?: (event: AgentEvent) => void;
 }
 export interface SessionToolContext {
+  readonly optimizationPolicy?: OptimizationPolicy;
   registry: ToolRegistry;
   config: AgavConfig;
   provider: LLMProvider;
@@ -293,6 +297,7 @@ export function startSessionExecution(id: string, deps: SessionExecutionDeps): S
     };
     try {
       const config = sessionExecutionConfig(initial, deps.config);
+      const optimizationPolicy = deps.optimizationPolicy ?? resolveOptimizationPolicy(config);
       if (config.sandboxRequired) setSandboxRequired(true);
       conversation.setModel(config.model);
       conversation.setMessages(initial.messages, initial.compacted, { ...initial,
@@ -317,7 +322,7 @@ export function startSessionExecution(id: string, deps: SessionExecutionDeps): S
         broker!.confirm({ toolName, input, diffLines, mcpServerName, warning }, controller.signal);
       const registry = deps.registry ?? createToolRegistry(config);
       cleanup = await (deps.prepareTools ?? (deps.registry ? async () => async () => {} : prepareSessionTools))({
-        registry, config, provider: deps.provider, broker, signal: controller.signal, iterationsBudget, confirmTool,
+        registry, config, provider: deps.provider, broker, signal: controller.signal, iterationsBudget, confirmTool, optimizationPolicy,
         backgroundPermissionMode: clampPermissionMode(initial.backgroundPermissionMode, config.orgPermissionFloor),
         registerSubagentCancellation: cancel => { cancelChild = cancel; },
         onTokenUsage: addTokenUsage,
@@ -340,7 +345,7 @@ export function startSessionExecution(id: string, deps: SessionExecutionDeps): S
       setPlanScope(id);
       let sequence = 0;
       for await (const event of runAgentLoop({
-        provider: deps.provider, conversation, toolRegistry: registry, model: config.model,
+        provider: deps.provider, conversation, toolRegistry: registry, model: config.model, optimizationPolicy,
         systemPrompt: config.systemPrompt, effort: config.effort, maxTokens: config.maxTokens,
         permissionMode: config.permissionMode, permissionFloor: config.orgPermissionFloor,
         backgroundPermissionMode: clampPermissionMode(initial.backgroundPermissionMode, config.orgPermissionFloor),
@@ -485,6 +490,7 @@ export async function runSessionRunner(id: string | undefined, expectedGeneratio
   process.chdir(record.cwd);
   let handle: SessionExecutionHandle;
   try {
+    const optimizationPolicy = takeSessionOptimizationPolicy(record);
     restoreSessionConfigOverrides(record);
     const local = await loadConfig();
     if (local.backgroundJobsEnabled !== true) throw new Error("Detached sessions require backgroundJobsEnabled=true.");
@@ -494,7 +500,7 @@ export async function runSessionRunner(id: string | undefined, expectedGeneratio
     applySandboxRequiredPolicy({ flagSet: record.sandboxRequired, configValue: config.sandboxRequired,
       detectBackend: detectSandboxBackend, setRequired: setSandboxRequired, warn: message => process.stderr.write(message) });
     setSandboxNetwork(config.sandboxNetwork === "deny" ? "deny" : "allow");
-    handle = startSessionExecution(id, { store, config, provider: createProvider(config), expectedGeneration });
+    handle = startSessionExecution(id, { store, config, provider: createProvider(config), expectedGeneration, optimizationPolicy });
   } catch (error) {
     await store.update(id, record.generation, current => {
       if (current.status !== "starting" || current.ownerPid !== undefined) return;

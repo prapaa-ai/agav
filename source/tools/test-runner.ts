@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
+import { leanFeatureEnabled } from "../agent/optimization.js";
 import type { ToolDefinition, ToolResult } from "./types.js";
 import { buildSandboxedCommand, executeBufferedCommand, isSandboxRequired, requireSandbox } from "../utils/sandbox.js";
 
@@ -337,10 +338,132 @@ function parseOutput(framework: Framework, output: string): TestResults {
   }
 }
 
-function formatResults(results: TestResults): string {
+interface LeanOutcome {
+  target: string;
+  skipped?: number;
+  warningCount: number;
+  warnings: string[];
+  exitCode?: number | null;
+}
+
+const PROTECTED_EVIDENCE_LINE =
+  /\b(?:warn(?:ing)?s?|deprecat\w*|exit(?:ed)?\s*(?:code|status)|skip(?:ped)?|ignored|todo|test files?|test suites?|test result:)\b/i;
+
+const WARNING_DIAGNOSTIC_LINE =
+  /(?:\b[A-Za-z]*Warning\b\s*:|\bwarning:\s|^(?:\[\w+\]\s*)?WARN(?:ING)?(?:\s|:))/i;
+
+const WARNING_SUMMARY_ONLY_LINE =
+  /^(?:=+\s*warnings summary\s*=+|warning:\s+.+\bgenerated\s+\d+\s+warnings?\b.*)$/i;
+
+const PYTEST_SUMMARY_LINE =
+  /^[ \t]*(?:=+[ \t]*)?\d+[ \t]+(?:passed|failed|errors?|skipped|deselected|warnings?|xfailed|xpassed)(?:,[ \t]*\d+[ \t]+(?:passed|failed|errors?|skipped|deselected|warnings?|xfailed|xpassed))*[ \t]+in[ \t]+\d+(?:\.\d+)?s(?:[ \t]+\([^\n]*\))?[ \t]*(?:=+)?[ \t]*$/gm;
+
+const ROUTINE_PASSING_LINE: Partial<Record<Framework, RegExp>> = {
+  pytest: /(?:\bPASSED|^\.+)(?:\s+\[\s*\d+%\])?$/,
+  vitest: /^[✓✔]\s+/,
+  jest: /^[✓✔]\s+/,
+  go: /^(?:===\s+(?:RUN|PAUSE|CONT)\s+|---\s+PASS:\s+)/,
+  cargo: /^test\s+.+\s+\.\.\.\s+ok$/,
+};
+
+function extractLeanOutcome(
+  framework: Framework,
+  cleanOutput: string,
+  results: TestResults,
+  testPath?: string,
+  exitCode?: number | null,
+): LeanOutcome {
+  let skipped = results.skipped ?? 0;
+  let summaryWarnings = 0;
+
+  if (framework === "vitest" || framework === "jest") {
+    for (const summary of cleanOutput.match(/^\s*Tests\s*:?[ \t]+.*$/gm) ?? []) {
+      const skipMatch = summary.match(/(\d+)\s+skipped/);
+      if (skipMatch) skipped += parseInt(skipMatch[1]!, 10);
+    }
+  } else if (framework === "go") {
+    for (const line of cleanOutput.split("\n")) {
+      if (line.startsWith("--- SKIP")) skipped++;
+    }
+  } else if (framework === "cargo") {
+    for (const summaryMatch of cleanOutput.matchAll(/^test result:[^\r\n]*/gm)) {
+      const ignoredMatch = summaryMatch[0].match(/(\d+)\s+ignored/);
+      if (ignoredMatch) skipped += parseInt(ignoredMatch[1]!, 10);
+    }
+    for (const warnMatch of cleanOutput.matchAll(/^warning:\s+.+\bgenerated\s+(\d+)\s+warnings?\b/gim)) {
+      summaryWarnings += parseInt(warnMatch[1]!, 10);
+    }
+  } else if (framework === "pytest") {
+    const summary = cleanOutput.match(PYTEST_SUMMARY_LINE)?.at(-1) ?? "";
+    summaryWarnings = Number(summary.match(/(\d+)\s+warnings?/)?.[1] ?? 0);
+  }
+
+  const passingRe = ROUTINE_PASSING_LINE[framework];
+  const pytestSummaries = framework === "pytest" ? new Set((cleanOutput.match(PYTEST_SUMMARY_LINE) ?? []).map((s) => s.trim())) : undefined;
+  const warnings: string[] = [];
+  const seen = new Set<string>();
+  for (const line of cleanOutput.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed || passingRe?.test(trimmed) || WARNING_SUMMARY_ONLY_LINE.test(trimmed) || pytestSummaries?.has(trimmed)) {
+      continue;
+    }
+    if (WARNING_DIAGNOSTIC_LINE.test(trimmed) && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      warnings.push(trimmed);
+    }
+  }
+
+  return {
+    target: testPath?.trim() || (framework === "go" ? "./..." : "all"),
+    skipped: skipped || undefined,
+    warningCount: Math.max(summaryWarnings, warnings.length),
+    warnings,
+    exitCode,
+  };
+}
+
+function trimLeanRawTail(framework: Framework, raw: string, results: TestResults): string {
+  const displayed = new Set<string>();
+  for (const f of results.failures.slice(0, 10)) {
+    for (const line of f.error.split("\n")) {
+      const t = line.trim();
+      if (t && t !== "Test failed") displayed.add(t);
+    }
+    for (const line of (f.traceback ?? "").split("\n").slice(0, 5)) {
+      const t = line.trim();
+      if (t) displayed.add(t);
+    }
+    for (const prefix of [`FAILED ${f.error}`, `FAILED ${f.test} - ${f.error}`, `✗ ${f.test}`, `✕ ${f.test}`, `× ${f.test}`]) {
+      displayed.add(prefix);
+    }
+  }
+  const passingRe = ROUTINE_PASSING_LINE[framework];
+  return raw
+    .replace(/\u001b\[[0-9;]*m/g, "")
+    .split("\n")
+    .filter((line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return false;
+      if (PROTECTED_EVIDENCE_LINE.test(trimmed)) return true;
+      return !(passingRe?.test(trimmed) || displayed.has(trimmed));
+    })
+    .join("\n")
+    .trim();
+}
+
+function formatResults(results: TestResults, lean?: LeanOutcome): string {
   const lines: string[] = [];
-  lines.push(`Framework: ${results.framework}`);
-  lines.push(`Passed: ${results.passed} | Failed: ${results.failed}${results.errors ? ` | Errors: ${results.errors}` : ""}${results.skipped ? ` | Skipped: ${results.skipped}` : ""}`);
+  lines.push(`Framework: ${results.framework}${lean ? ` | Target: ${lean.target}` : ""}`);
+  const skipped = lean?.skipped ?? results.skipped;
+  lines.push(
+    `Passed: ${results.passed} | Failed: ${results.failed}` +
+    `${results.errors ? ` | Errors: ${results.errors}` : ""}` +
+    `${skipped ? ` | Skipped: ${skipped}` : ""}` +
+    `${lean?.warningCount ? ` | Warnings: ${lean.warningCount}` : ""}`,
+  );
+  if (lean?.exitCode !== undefined && lean.exitCode !== null && lean.exitCode !== 0) {
+    lines.push(`Exit code: ${lean.exitCode}`);
+  }
 
   if (results.failures.length > 0) {
     lines.push("");
@@ -361,11 +484,25 @@ function formatResults(results: TestResults): string {
     }
   }
 
-  if (results.raw) {
-    const truncated = results.raw.length > 2000 ? results.raw.slice(-2000) : results.raw;
+  const truncatedRaw = results.raw
+    ? (results.raw.length > 2000 ? results.raw.slice(-2000) : results.raw)
+    : undefined;
+  const warnings = lean?.warnings.filter((w) => !truncatedRaw?.includes(w)) ?? [];
+  if (warnings.length > 0) {
+    lines.push("");
+    lines.push("Warnings:");
+    for (const warning of warnings.slice(0, 10)) {
+      lines.push(`  ${warning}`);
+    }
+    if (warnings.length > 10) {
+      lines.push(`  ... and ${warnings.length - 10} more warnings`);
+    }
+  }
+
+  if (truncatedRaw) {
     lines.push("");
     lines.push("Raw output:");
-    lines.push(truncated);
+    lines.push(truncatedRaw);
   }
 
   return lines.join("\n");
@@ -487,7 +624,8 @@ export const testRunnerTool: ToolDefinition = {
     });
 
     const combined = output.stdout + "\n" + output.stderr;
-    const results = parseOutput(framework, combined.replace(/\u001b\[[0-9;]*m/g, ""));
+    const cleanCombined = combined.replace(/\u001b\[[0-9;]*m/g, "");
+    const results = parseOutput(framework, cleanCombined);
     const isError = output.timedOut === true || output.exitCode !== 0 || !!output.diagnostic || results.failed > 0 || results.errors > 0 || results.failures.length > 0;
     const noTestEvidence = results.passed === 0 && results.failed === 0 && results.errors === 0 && results.failures.length === 0;
     // Match only the selected wrapper's complete execvp diagnostic for this
@@ -503,11 +641,20 @@ export const testRunnerTool: ToolDefinition = {
       || (framework === "pytest" && output.exitCode === 1 && !output.stdout.trim()
         && /^(?:[^\r\n]*[/\\])?python(?:\d+(?:\.\d+)*)?(?:\.exe)?: No module named (?:pytest|'pytest'|"pytest")$/.test(output.stderr.trim())));
     const status = isError ? "failed" : results.passed > 0 ? "passed" : "inconclusive";
+    const policy = context?.optimizationPolicy;
+    const lean = policy?.mode === "lean"
+      && leanFeatureEnabled(policy, "tests");
     // Keep process diagnostics even when the framework parser finds no failures.
     if (isError || status === "inconclusive") {
-      results.raw = combined;
+      const rawTail = combined.length > 2000 ? combined.slice(-2000) : combined;
+      results.raw = lean && isError && results.failures.length > 0
+        ? trimLeanRawTail(framework, rawTail, results) || undefined
+        : combined;
     }
-    const formatted = formatResults(results);
+    const leanOutcome = lean
+      ? extractLeanOutcome(framework, cleanCombined, results, testPath, isError ? output.exitCode : undefined)
+      : undefined;
+    const formatted = formatResults(results, leanOutcome);
 
     return {
       output: formatted + (runnerUnavailable

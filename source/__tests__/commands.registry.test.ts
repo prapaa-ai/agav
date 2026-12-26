@@ -140,7 +140,7 @@ describe("commands/registry mid-turn safety", () => {
 
   it("defers other commands until the agent is idle", () => {
     const deferred = [
-      "agent", "agents", "branch", "clear", "compact", "customize", "deep",
+      "agent", "agents", "branch", "clear", "compact", "cost-efficient", "customize", "deep",
       "effort", "fast", "history", "job", "login", "logout", "mcp", "memory",
       "model", "new", "permission", "plan", "resume", "schedule", "search",
       "search-history", "skills", "undo", "voice", "watch", "workflows",

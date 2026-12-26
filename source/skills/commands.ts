@@ -71,6 +71,7 @@ export function createSkillSlashCommand(skill: SkillDefinition): SlashCommand {
             systemPrompt: context.config.systemPrompt ?? "",
             permissionMode: context.config.permissionMode,
             effort: context.config.effort,
+            optimizationPolicy: context.optimization?.active,
             iterationsBudget: { remaining: context.config.maxIterations, total: context.config.maxIterations },
             providerIdleTimeout: context.config.providerIdleTimeout,
             policy: {

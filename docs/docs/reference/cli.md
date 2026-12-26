@@ -62,6 +62,7 @@ Registered overrides also propagate privately to interactive session workers, us
 | `--provider`, `-p` | `anthropic`, `openai`, `openrouter`, `nvidia`, `deepseek`, `gemini`, `vertex-ai`, or `ollama` |
 | `--model`, `-m` | Provider model identifier |
 | `--effort` | `minimal`, `low`, `medium`, `high`, or `max` |
+| `--cost-efficient` | Enable cost-efficient (Lean) mode for this invocation. Also accepted as `-c optimizationMode=lean`. Never saved. |
 | `--ollama-host` | Ollama host when no complete endpoint is set |
 | `--ollama-port` | Ollama port |
 | `--ollama-endpoint` | Complete Ollama base URL |

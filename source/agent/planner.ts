@@ -2,6 +2,7 @@ import { writeFile, readFile, readdir, stat } from "node:fs/promises";
 import { renameSync, statSync } from "node:fs";
 import { basename, dirname, join, parse as parsePath } from "node:path";
 import { ensureDir } from "../utils/fs.js";
+import type { OptimizationMode } from "./optimization.js";
 
 export interface PlanStep {
   id: number;
@@ -330,4 +331,195 @@ export function shouldAutoPlan(input: string): boolean {
   if (input.length > 200) score += 1;
 
   return score >= 2;
+}
+
+export interface LookupPlanBypassOptions {
+  optimizationMode?: OptimizationMode;
+  isAutoContinuation?: boolean;
+}
+
+export interface LeanPlanDecisionOptions {
+  optimizationMode?: OptimizationMode;
+  isAutoContinuation?: boolean;
+}
+
+export type LeanPlanAction =
+  | { kind: "bypass"; reason: "lookup" | "opt_out" }
+  | { kind: "reuse"; plan: Plan; reason: "auto_continuation" | "explicit_continuation" | "exact_goal" }
+  | { kind: "create"; reason: "explicit_plan_request" | "auto_plan" }
+  | { kind: "none" };
+
+const EXPLICIT_LOOKUP_OPENERS = [
+  /^where\s+(?:is|are|was|were)\b/i,
+  /^(?:which|what)\s+(?:file|files|module|modules|function|functions|class|classes|symbol|symbols|method|methods|line|lines|path|paths|directory|dir|folder|package)\b/i,
+  /^what\s+(?:is|are)\s+(?:the\s+)?(?:definition|declaration|signature|path|location|type|value|default|line)\s+of\b/i,
+  /^(?:find|locate|search(?:\s+for)?|grep(?:\s+for)?|look\s+up|lookup|open|read|cat)\b/i,
+  /^show(?:\s+me)?\s+(?:where\b|the\s+(?:file|path|location|definition|declaration|signature|code|contents|lines|callers|references|usages)\b)/i,
+  /^list\s+(?:all\s+)?(?:the\s+)?(?:files|directories|dirs|folders|functions|classes|exports|symbols|methods|endpoints|routes|tests|callers|references|usages|imports|tools|commands)\b/i,
+];
+
+const EXPLICIT_PLAN_OPT_OUT =
+  /\b(?:no\s+plan|don'?t\s+(?:plan|(?:make|create|write|generate|build|use)\s+(?:a\s+|the\s+)?plan)|without\s+a\s+plan|skip\s+(?:the\s+)?plan|do\s+not\b.*\bplan)\b/i;
+
+const EXPLICIT_PLAN_CREATION_REQUEST =
+  /^plan[:\-\s]|\b(?:create|make|write|generate|build)\s+(?:a\s+)?(?:new\s+)?plan\b/i;
+
+const EXPLICIT_PLAN_REQUEST =
+  /^plan(?:[:\-\s]|$)|\b(?:create|make|write|generate|build)\s+(?:a\s+)?(?:new\s+)?plan\b|\b(?:with|a|the|this|that|my|our|current|active|existing)\s+(?:a\s+)?plan\b|\bplan\s+(?:step|steps|status|progress|file)\b|\/plan\b|\bupdate_plan\b/i;
+
+const CONTINUATION_REQUEST =
+  /\b(?:continue|resume|carry\s+on|keep\s+going|next\s+step|proceed|do\s+step\s+\d+)\b/i;
+
+const EXPLICIT_PLAN_CONTINUATION_PATTERNS = [
+  /^(?:please\s+)?(?:continue|resume|proceed|carry\s+on|keep\s+going)(?:\s+(?:with\s+)?(?:the\s+|this\s+|that\s+|my\s+|our\s+)?(?:current\s+|active\s+|existing\s+)?(?:plan|step(?:\s+\d+)?|task|work|from\s+here|where\s+we\s+left\s+off))?[.!]?$/i,
+  /^(?:please\s+)?(?:do|run|start|execute|work\s+on|finish|complete)\s+(?:the\s+)?(?:next\s+step|step\s+\d+)\b/i,
+  /^(?:the\s+)?next\s+step[.!]?$/i,
+  /^step\s+\d+(?:\s+only)?(?:[:\-\s]|$)/i,
+  /^(?:please\s+)?(?:follow|work\s+on|execute|finish|complete)\s+(?:the\s+|this\s+|that\s+|my\s+|our\s+)?(?:current\s+|active\s+|existing\s+)?plan[.!]?$/i,
+  /^plan\s*[:\-]\s*(?:continue|resume|proceed|carry\s+on|keep\s+going|next\s+step|step\s+\d+)[.!]?$/i,
+];
+
+const MULTI_STEP_SIGNAL =
+  /;|\b(?:step[s ]?\d|phase|then|after\s+that|next|finally|also|as\s+well\s+as|followed\s+by)\b|\bfirst\b.*\b(?:second|next|then)\b|(?:,|\band\b)\s+(?:find|locate|search|grep|look\s+up|lookup|open|read|cat|show|list|check|inspect|explain|summarize|compare|trace|verify)\b/i;
+
+const MUTATING_CLAUSE =
+  /(?:,|\band\b|\bthen\b|\bto\b|\bplease\b)\s+(?:edit|modify|change|update|fix|patch|write|create|add|remove|delete|drop|rename|move|replace|apply|refactor|migrate|rewrite|redesign|overhaul|restructure|scaffold|bootstrap|implement|integrate|convert|upgrade|install|run|execute|deploy|commit|push|revert|reset|verify)\b/i;
+
+export function isExplicitPlanOptOut(input: string): boolean {
+  return EXPLICIT_PLAN_OPT_OUT.test(input);
+}
+
+export function isExplicitPlanRequest(input: string): boolean {
+  const trimmed = input.trim();
+  if (!trimmed || isExplicitPlanOptOut(trimmed)) return false;
+  return EXPLICIT_PLAN_CREATION_REQUEST.test(trimmed);
+}
+
+export function isExplicitPlanContinuation(input: string): boolean {
+  const trimmed = input.trim();
+  if (!trimmed || isExplicitPlanOptOut(trimmed)) return false;
+  return EXPLICIT_PLAN_CONTINUATION_PATTERNS.some((pattern) => pattern.test(trimmed));
+}
+
+function normalizeGoalText(text: string): string {
+  return text
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .replace(/[.!?]+$/, "")
+    .trim();
+}
+
+function extractRequestedPlanGoal(input: string): string {
+  const stripped = input
+    .trim()
+    .replace(/^plan\s*[:\-]\s*/i, "")
+    .replace(/^plan\s+/i, "")
+    .replace(/^(?:please\s+)?(?:create|make|write|generate|build)\s+(?:a\s+)?(?:new\s+)?plan\s+(?:to|for)\s+/i, "");
+  return normalizeGoalText(stripped);
+}
+
+/**
+ * Deterministic exact-goal comparison between a user prompt and an active plan.
+ * Deliberately avoids fuzzy lexical/token-overlap matching.
+ */
+export function isExactPlanGoalMatch(input: string, plan: Plan | null): boolean {
+  if (!plan) return false;
+  const normalizedPlanGoal = normalizeGoalText(plan.goal);
+  if (!normalizedPlanGoal) return false;
+  const normalizedInput = normalizeGoalText(input);
+  if (normalizedInput === normalizedPlanGoal) return true;
+  const normalizedRequestedGoal = extractRequestedPlanGoal(input);
+  if (normalizedRequestedGoal.length > 0 && normalizedRequestedGoal === normalizedPlanGoal) {
+    return true;
+  }
+  if (/^plan[:\-\s]/i.test(plan.goal.trim())) {
+    const normalizedStrippedPlanGoal = extractRequestedPlanGoal(plan.goal);
+    return (
+      normalizedStrippedPlanGoal.length > 0 &&
+      (normalizedInput === normalizedStrippedPlanGoal ||
+        normalizedRequestedGoal === normalizedStrippedPlanGoal)
+    );
+  }
+  return false;
+}
+
+/**
+ * Narrow detector for unambiguous single read-only lookup prompts (e.g.
+ * "Where is migrate defined?"). Rejects multi-step, mutating, explicit plan
+ * requests, and continuation prompts.
+ */
+export function isExplicitLookupPrompt(input: string): boolean {
+  const trimmed = input.trim();
+  if (!trimmed || trimmed.length > 200 || /[\r\n]/.test(trimmed)) return false;
+  if (EXPLICIT_PLAN_REQUEST.test(trimmed)) return false;
+  if (CONTINUATION_REQUEST.test(trimmed)) return false;
+  if (MULTI_STEP_SIGNAL.test(trimmed)) return false;
+  if (/[.!?]\s+\S/.test(trimmed)) return false;
+  if ((trimmed.match(/\?/g)?.length ?? 0) > 1) return false;
+  if (MUTATING_CLAUSE.test(trimmed)) return false;
+  return EXPLICIT_LOOKUP_OPENERS.some((pattern) => pattern.test(trimmed));
+}
+
+/**
+ * C05: In Lean mode only, bypass optional planning (and avoid injecting or
+ * auto-continuing unrelated plans) for unambiguous standalone lookup prompts.
+ * Never changes unset or Beast mode behavior.
+ */
+export function shouldBypassPlannerForLookup(
+  input: string,
+  options: LookupPlanBypassOptions = {},
+): boolean {
+  if (options.optimizationMode !== "lean") return false;
+  if (options.isAutoContinuation) return false;
+  return isExplicitLookupPrompt(input);
+}
+
+/**
+ * C05: In Lean mode only, decide whether to bypass planning, reuse an
+ * applicable active plan (exact same goal or explicit continuation), create a
+ * new plan, or proceed without carrying an unrelated active plan.
+ * Never changes unset or Beast mode behavior.
+ */
+export function resolveLeanPlanAction(
+  input: string,
+  existingPlan: Plan | null,
+  options: LeanPlanDecisionOptions = {},
+): LeanPlanAction {
+  if (options.optimizationMode !== "lean") {
+    return { kind: "none" };
+  }
+
+  if (options.isAutoContinuation) {
+    return isPlanActive(existingPlan)
+      ? { kind: "reuse", plan: existingPlan, reason: "auto_continuation" }
+      : { kind: "none" };
+  }
+
+  if (isExplicitPlanOptOut(input)) {
+    return { kind: "bypass", reason: "opt_out" };
+  }
+
+  if (isExplicitLookupPrompt(input)) {
+    return { kind: "bypass", reason: "lookup" };
+  }
+
+  if (isPlanActive(existingPlan)) {
+    if (isExplicitPlanContinuation(input)) {
+      return { kind: "reuse", plan: existingPlan, reason: "explicit_continuation" };
+    }
+    if (isExactPlanGoalMatch(input, existingPlan)) {
+      return { kind: "reuse", plan: existingPlan, reason: "exact_goal" };
+    }
+  }
+
+  if (isExplicitPlanRequest(input)) {
+    return { kind: "create", reason: "explicit_plan_request" };
+  }
+
+  if (shouldAutoPlan(input)) {
+    return { kind: "create", reason: "auto_plan" };
+  }
+
+  return { kind: "none" };
 }

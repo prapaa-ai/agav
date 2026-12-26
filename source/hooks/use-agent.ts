@@ -7,6 +7,8 @@ import type { RetryStatus } from "../components/streaming-response.js";
 import type { LLMProvider, ContentBlock, InvocationReason, Message, ToolSchema } from "../providers/types.js";
 import type { AgavConfig } from "../config/config.js";
 import { ConversationState, type SessionExportContext } from "../agent/conversation.js";
+import { leanFeatureEnabled, resolveOptimizationPolicy, type OptimizationPolicy } from "../agent/optimization.js";
+import { AttemptLedger, type AttemptHandle, type AttemptPhase } from "../agent/attempt-ledger.js";
 import { runAgentLoop, type AgentEvent } from "../agent/loop.js";
 import { clampPermissionMode } from "../config/org-config.js";
 import { isAuthFailure, rejectedKeyHint } from "../config/startup.js";
@@ -20,6 +22,9 @@ import { clearAttachmentRegistry } from "../utils/attachment-registry.js";
 import { addRequestAttribution, attributeRequest, hasRecordedUsage, includesRecordedUsage, offsetPromptSegments, restoreUsageAttribution, type PromptSegment, type UsageAttribution, type UsageComponents } from "../utils/usage-attribution.js";
 import {
   shouldAutoPlan,
+  shouldBypassPlannerForLookup,
+  isExplicitPlanOptOut,
+  resolveLeanPlanAction,
   savePlan,
   loadPlan,
   clearPlan,
@@ -36,7 +41,7 @@ import { formatMCPAuthenticationWarning } from "../mcp/auth-status.js";
 import { MCPManager, describeStartupFailure, isMCPServerConfig, redactMCPConfigSecrets } from "../mcp/manager.js";
 import type { MCPServerStatus } from "../mcp/manager.js";
 import { createPromptCommand } from "../mcp/prompt-command.js";
-import type { SlashCommand } from "../commands/types.js";
+import type { AttemptLedgerReport, SlashCommand } from "../commands/types.js";
 import { loadPlugins } from "../plugins/loader.js";
 import { createSubagentTool } from "../tools/subagent.js";
 import { ConfirmationQueue, type QueuePosition } from "../agent/confirmation-queue.js";
@@ -329,6 +334,8 @@ interface UseAgentReturn {
   getUsageAttribution: () => UsageAttribution | undefined;
   /** Record one request's estimate (requests made outside the agent loop, e.g. `/compact`). */
   addUsageAttribution: (components: UsageComponents) => void;
+  /** `/cost-efficient`: local Lean attempt ledger summary, or unavailable on worker handoff. */
+  getAttemptLedgerReport: () => AttemptLedgerReport;
   loadSession: (session: SessionRecord) => void;
   activateSession: (id: string, name?: string) => void;
   renameSession: (name: string) => void;
@@ -373,6 +380,11 @@ function clockPaced<T>(apply: (value: T) => void) {
   return Object.assign(set, { queue, cancel });
 }
 
+export interface UseAgentOptions {
+  /** Read the latest selection when a new turn is admitted, not at render time. */
+  getOptimizationPolicy?: () => OptimizationPolicy;
+}
+
 function endsWithBrace(s: string): boolean {
   for (let i = s.length - 1; i >= 0; i--) {
     const c = s.charCodeAt(i);
@@ -395,6 +407,7 @@ export function useAgent(
   resumePermissionMode?: AgavConfig["permissionMode"],
   resumeUsageAttribution?: UsageAttribution,
   resumeExportContext?: SessionExportContext,
+  options?: UseAgentOptions,
 ): UseAgentReturn {
   const { resetDisplay } = useApp();
   const [messages, setMessages] = useState<DisplayMessage[]>([]);
@@ -463,6 +476,12 @@ export function useAgent(
     usageAttributionRef.current = addRequestAttribution(usageAttributionRef.current, components);
   }, []);
   const getUsageAttribution = useCallback(() => usageAttributionRef.current, []);
+  const attemptLedgerRef = useRef<AttemptLedger>(new AttemptLedger());
+  const workerHandoffRef = useRef<boolean>(Boolean(resumeRuntime));
+  const resetAttemptLedger = useCallback((workerOwned = false) => {
+    attemptLedgerRef.current = new AttemptLedger();
+    workerHandoffRef.current = workerOwned;
+  }, []);
   const [loadedPlugins, setLoadedPlugins] = useState<string[]>([]);
   const [pluginFailures, setPluginFailures] = useState<string[]>([]);
   const sessionIdRef = useRef<string | null>(resumeSessionId ?? null);
@@ -569,6 +588,7 @@ export function useAgent(
   const attachment = useSessionAttachment({
     initialId: resumeSessionId, initialRuntime: resumeRuntime,
     onSnapshot: ({ record, transcriptPrefix }) => {
+      workerHandoffRef.current = true;
       // Polling observes worker policy, but must not undo a resolved CLI choice
       // or a newer /permission decision for the next turn.
       if (!localPermissionOverrideRef.current) {
@@ -626,6 +646,16 @@ export function useAgent(
   }, [attachment.live, attachment.attached, attachment.snapshot, finalizeTurnTimer]);
   const attachmentRef = useRef(attachment);
   attachmentRef.current = attachment;
+  const getAttemptLedgerReport = useCallback((): AttemptLedgerReport => {
+    if (workerHandoffRef.current || attachmentRef.current.live || attachmentRef.current.attached) {
+      return { status: "unavailable", reason: "worker_handoff" };
+    }
+    return {
+      status: "available",
+      scope: "local_lean_session",
+      summary: attemptLedgerRef.current.getSummary(),
+    };
+  }, []);
   const attachedConfirmationRef = useRef<PendingConfirmation | null>(null);
   if (attachment.approval) {
     if (attachedConfirmationRef.current?.sessionApproval !== attachment.approval) {
@@ -718,6 +748,10 @@ export function useAgent(
   const submitPendingRef = useRef(false);
   const configRef = useRef(config);
   configRef.current = config;
+  const getOptimizationPolicyRef = useRef(options?.getOptimizationPolicy);
+  getOptimizationPolicyRef.current = options?.getOptimizationPolicy;
+  const captureOptimizationPolicy = useCallback(() =>
+    getOptimizationPolicyRef.current?.() ?? resolveOptimizationPolicy(configRef.current), []);
 
   // Wire confirmation state to the UI and inject the subagent tool only when a provider exists.
   useEffect(() => {
@@ -981,6 +1015,7 @@ export function useAgent(
     activeToolCallsRef.current = [];
     flushToolArgUpdates.cancel();
     attachment.detach();
+    attachmentRef.current = { ...attachmentRef.current, attached: false, live: false };
     invalidateContinuation();
     sessionRevisionRef.current++;
     displayOnlyMessagesRef.current = [];
@@ -1002,6 +1037,7 @@ export function useAgent(
     baseTokenUsageRef.current = { inputTokens: 0, outputTokens: 0 };
     sessionEditedFilesRef.current.clear();
     usageAttributionRef.current = undefined;
+    resetAttemptLedger(false);
     resetPlanContinue();
     // Back to the draft slot, and drop whatever the last unsaved session left
     // there so the new session does not inherit a plan it never made.
@@ -1218,6 +1254,7 @@ export function useAgent(
     activeToolCallsRef.current = [];
     flushToolArgUpdates.cancel();
     attachment.detach();
+    attachmentRef.current = { ...attachmentRef.current, attached: false, live: false };
     invalidateContinuation();
     sessionRevisionRef.current++;
     displayOnlyMessagesRef.current = [];
@@ -1249,6 +1286,7 @@ export function useAgent(
     };
     sessionEditedFilesRef.current.clear();
     usageAttributionRef.current = restoreUsageAttribution(session.usageAttribution, session.tokenUsage);
+    resetAttemptLedger(Boolean(session.runtime));
     setError(null);
     // Show the plan belonging to the session being loaded — not whichever plan
     // happened to be on screen, and without deleting either one.
@@ -1270,8 +1308,10 @@ export function useAgent(
     activeToolCallsRef.current = [];
     flushToolArgUpdates.cancel();
     attachment.detach();
+    attachmentRef.current = { ...attachmentRef.current, attached: false, live: false };
     invalidateContinuation();
     sessionRevisionRef.current++;
+    resetAttemptLedger(false);
     sessionIdRef.current = id;
     previousExecutionRef.current = undefined;
     setSessionId(id);
@@ -1341,6 +1381,8 @@ export function useAgent(
 
       const trimmed = input.trim();
       if (!trimmed) return false;
+      const optimizationPolicy = captureOptimizationPolicy();
+      const turnAttemptLedger = optimizationPolicy.mode === "lean" ? attemptLedgerRef.current : undefined;
       if (!isAutoContinuation) invalidateContinuation();
       const requestEpoch = requestEpochRef.current;
       const sessionRevision = sessionRevisionRef.current;
@@ -1546,17 +1588,44 @@ export function useAgent(
             }
           }
 
-          const existingPlan = await loadPlan();
-          abortController.signal.throwIfAborted();
-          // A plan-worthy prompt at the start of a fresh conversation supersedes
-          // whatever plan is on disk; anything else carries the existing one
-          // forward. The superseded plan is only deleted once a replacement has
-          // actually been saved, so a failed re-plan does not lose it.
-          const autoPlan = !skillInvocation && shouldAutoPlan(trimmed);
-          const supersedesPlan = autoPlan && turnConversation.length <= 1;
-          const carriedPlan = !supersedesPlan && isPlanActive(existingPlan) ? existingPlan : null;
+          // C05: In Lean mode, resolve active plan relevance, explicit opt-outs,
+          // and narrow lookup bypasses without changing unset or Beast behavior.
+          let existingPlan: Plan | null = null;
+          let shouldCreatePlan = false;
+          let carriedPlan: Plan | null = null;
+          let allowPlanAutoContinue = true;
 
-          if (autoPlan && !carriedPlan) {
+          if (optimizationPolicy.mode === "lean" && leanFeatureEnabled(optimizationPolicy, "planning") && !skillInvocation) {
+            const bypassWithoutLoad =
+              !isAutoContinuation &&
+              (isExplicitPlanOptOut(trimmed) ||
+                shouldBypassPlannerForLookup(trimmed, {
+                  optimizationMode: optimizationPolicy.mode,
+                  isAutoContinuation,
+                }));
+            existingPlan = bypassWithoutLoad ? null : await loadPlan();
+            abortController.signal.throwIfAborted();
+            const leanPlanAction = resolveLeanPlanAction(trimmed, existingPlan, {
+              optimizationMode: optimizationPolicy.mode,
+              isAutoContinuation,
+            });
+            shouldCreatePlan = leanPlanAction.kind === "create";
+            carriedPlan = leanPlanAction.kind === "reuse" ? leanPlanAction.plan : null;
+            allowPlanAutoContinue = leanPlanAction.kind === "reuse";
+          } else {
+            existingPlan = await loadPlan();
+            abortController.signal.throwIfAborted();
+            // A plan-worthy prompt at the start of a fresh conversation supersedes
+            // whatever plan is on disk; anything else carries the existing one
+            // forward. The superseded plan is only deleted once a replacement has
+            // actually been saved, so a failed re-plan does not lose it.
+            const autoPlan = !skillInvocation && shouldAutoPlan(trimmed);
+            const supersedesPlan = autoPlan && turnConversation.length <= 1;
+            carriedPlan = !supersedesPlan && isPlanActive(existingPlan) ? existingPlan : null;
+            shouldCreatePlan = autoPlan && !carriedPlan;
+          }
+
+          if (shouldCreatePlan) {
             setMessages((prev) => [
               ...prev,
               { id: nextId(), role: "system", content: "Creating plan..." },
@@ -1577,24 +1646,63 @@ export function useAgent(
             const planMessages: import("../providers/types.js").Message[] = [{ role: "user", content: [{ type: "text", text: trimmed }] }];
             // The planning instruction is Agav's; the user's request is conversation.
             addUsageAttribution(attributeRequest({ systemPrompt: planPrompt, systemPromptFallback: "other", messages: planMessages }));
-            for await (const event of provider.stream({
+            const startPlanAttempt = (
+              phase: AttemptPhase,
+              retryNumber?: number,
+            ): AttemptHandle | undefined => turnAttemptLedger?.startAttempt({
+              phase,
+              ...(retryNumber !== undefined ? { originPhase: "planning" as const, retryNumber } : {}),
+              provider: provider.name,
               model: config.model,
-              messages: planMessages,
-              systemPrompt: planPrompt,
               effort: config.effort,
-              maxTokens: config.maxTokens,
-              signal: abortController.signal,
-            })) {
-              if (pausePromiseRef.current) await pausePromiseRef.current.promise;
-              abortController.signal.throwIfAborted();
-              if (event.type === "text_delta") planJson += event.text;
-              if (event.type === "usage") {
-                setTokenUsage((prev) => ({
-                  inputTokens: prev.inputTokens + event.inputTokens,
-                  outputTokens: prev.outputTokens + event.outputTokens,
-                  cacheReadTokens: prev.cacheReadTokens + (event.cacheReadTokens ?? 0),
-                  cacheWriteTokens: prev.cacheWriteTokens + (event.cacheWriteTokens ?? 0),
-                }));
+              cachedInputReportedSeparately: provider.reportsCachedInputSeparately?.(config.model) ?? false,
+              optimizationMode: optimizationPolicy.mode,
+              policyVersion: optimizationPolicy.version,
+            });
+            let planAttempt: AttemptHandle | undefined;
+            let planRetryNumber = 0;
+            let planSawError = false;
+            try {
+              planAttempt = startPlanAttempt("planning");
+              for await (const event of provider.stream({
+                model: config.model,
+                messages: planMessages,
+                optimizationPolicy,
+                systemPrompt: planPrompt,
+                effort: config.effort,
+                maxTokens: config.maxTokens,
+                signal: abortController.signal,
+              })) {
+                if (pausePromiseRef.current) await pausePromiseRef.current.promise;
+                abortController.signal.throwIfAborted();
+                if (event.type === "retry") {
+                  planAttempt?.finish("retry");
+                  planAttempt = startPlanAttempt("retry", ++planRetryNumber);
+                  continue;
+                }
+                if (event.type === "text_delta") planJson += event.text;
+                if (event.type === "error") planSawError = true;
+                if (event.type === "usage") {
+                  planAttempt?.recordUsage(event);
+                  setTokenUsage((prev) => ({
+                    inputTokens: prev.inputTokens + event.inputTokens,
+                    outputTokens: prev.outputTokens + event.outputTokens,
+                    cacheReadTokens: prev.cacheReadTokens + (event.cacheReadTokens ?? 0),
+                    cacheWriteTokens: prev.cacheWriteTokens + (event.cacheWriteTokens ?? 0),
+                  }));
+                }
+              }
+              if (abortController.signal.aborted) {
+                planAttempt?.finish("abort");
+              } else {
+                planAttempt?.finish(planSawError ? "error" : "ok");
+              }
+            } catch (err) {
+              planAttempt?.finish(abortController.signal.aborted ? "abort" : "error");
+              throw err;
+            } finally {
+              if (planAttempt && !planAttempt.isFinished()) {
+                planAttempt.finish(abortController.signal.aborted ? "abort" : "error");
               }
             }
 
@@ -1625,6 +1733,7 @@ export function useAgent(
               abortController.signal.throwIfAborted();
               resetPlanContinue();
               setActivePlan(plan);
+              allowPlanAutoContinue = true;
 
               setMessages((prev) => [
                 ...prev,
@@ -1678,7 +1787,7 @@ export function useAgent(
               const record = await startInteractiveSessionWorker({ ...config, systemPrompt: effectiveSystemPrompt }, turnConversation, {
                 id: sessionIdRef.current ?? undefined,
                 previousGeneration: previousExecutionRef.current,
-                permissionMode: getEffectivePermissionMode(), iterationsBudget, systemPromptSegments,
+                permissionMode: getEffectivePermissionMode(), iterationsBudget, systemPromptSegments, optimizationPolicy,
                 // The session's usage so far, including requests made here before launch
                 // (planning), as a pair; the worker adds its own requests to it.
                 ...(hasRecordedUsage(tokenUsageRef.current) || usageAttributionRef.current
@@ -1689,6 +1798,7 @@ export function useAgent(
                   if (requestEpoch !== requestEpochRef.current || sessionRevision !== sessionRevisionRef.current) {
                     throw new Error("Session selection changed before worker admission.");
                   }
+                  workerHandoffRef.current = true;
                   // The worker selects this scope before its first turn. Move the prepared
                   // draft before admission, not after the launch response returns.
                   adoptPlanScope(created.id);
@@ -1712,6 +1822,7 @@ export function useAgent(
               });
               if (abortRef.current !== abortController || requestEpoch !== requestEpochRef.current ||
                   sessionRevision !== sessionRevisionRef.current || abortController.signal.aborted) return;
+              workerHandoffRef.current = true;
               sessionIdRef.current = record.id;
               setSessionId(record.id);
               // Also support launch clients that return without an onCreated publication.
@@ -1733,6 +1844,8 @@ export function useAgent(
 
           const loop = runAgentLoop({
             provider,
+            optimizationPolicy,
+            ...(turnAttemptLedger ? { attemptLedger: turnAttemptLedger } : {}),
             liveToolOutput: true,
             conversation: turnConversation,
             toolRegistry: toolRegistryRef.current,
@@ -1995,7 +2108,7 @@ export function useAgent(
                 }).catch(() => { });
 
                 // Auto-continue if the active plan has pending steps
-                loadPlan().then(async (latestPlan) => {
+                if (allowPlanAutoContinue) loadPlan().then(async (latestPlan) => {
                   if (abortController.signal.aborted || requestEpoch !== requestEpochRef.current || !latestPlan) return;
                   const pendingSteps = latestPlan.steps.filter((s) => s.status === "pending" || s.status === "in_progress");
                   if (pendingSteps.length === 0) {
@@ -2154,7 +2267,7 @@ export function useAgent(
       })();
       return true;
     },
-    [provider, config, isLoading, activePlan, saveNow, invalidateContinuation, leaveFinishedAttachment],
+    [provider, config, isLoading, activePlan, saveNow, invalidateContinuation, leaveFinishedAttachment, captureOptimizationPolicy],
   );
 
   /** Submit a query directly to a named agent, bypassing the main LLM. */
@@ -2170,6 +2283,7 @@ export function useAgent(
         return false;
       }
       if (submitPendingRef.current || interventionPendingRef.current) return false;
+      const optimizationPolicy = captureOptimizationPolicy();
       invalidateContinuation();
       const requestEpoch = requestEpochRef.current;
       const sessionRevision = sessionRevisionRef.current;
@@ -2239,6 +2353,7 @@ export function useAgent(
 
           const result = await executeTargetedAgent(resolved.agent, query, {
             provider,
+            optimizationPolicy,
             config: configRef.current,
             signal: abortController.signal,
             onProgressUpdate: async (callId, event) => {
@@ -2312,7 +2427,7 @@ export function useAgent(
 
       return true;
     },
-    [provider, config, saveNow, invalidateContinuation, leaveFinishedAttachment],
+    [provider, config, saveNow, invalidateContinuation, leaveFinishedAttachment, captureOptimizationPolicy],
   );
 
   /** Reload agents from disk and rebuild the targeting slash commands. */
@@ -2495,6 +2610,7 @@ export function useAgent(
     addTokenUsage,
     getUsageAttribution,
     addUsageAttribution,
+    getAttemptLedgerReport,
     loadSession,
     activateSession,
     renameSession,

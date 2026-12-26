@@ -79,6 +79,7 @@ export async function executeTargetedAgent(
   deps: {
     provider: LLMProvider;
     config: AgavConfig;
+    readonly optimizationPolicy?: import("../agent/optimization.js").OptimizationPolicy;
     hooks?: { afterEdit?: string; afterShell?: string; preCommit?: string };
     signal?: AbortSignal;
     onProgressUpdate?: (callId: string, event: AgentEvent) => void | Promise<void>;

@@ -7,6 +7,7 @@ import { terminalRelativePaths } from "../utils/display-path.js";
 import { stripAnsi, visualLen } from "../utils/wrap-text.js";
 import type { ClipboardNotice } from "../ink/termio/clipboard.js";
 import type { PermissionMode } from "../config/config.js";
+import { getTheme } from "../config/theme.js";
 import {
   defaultStatusBarLayout,
   enabledStatusBarItems,
@@ -24,6 +25,8 @@ interface Props {
   model: string;
   provider: string;
   effort: string;
+  /** Pre-formatted active optimization mode, independent of the customized layout. */
+  optimizationLabel?: string;
   messageCount: number;
   inputTokens: number;
   outputTokens: number;
@@ -125,7 +128,9 @@ const DROP_PRIORITY: readonly StatusBarItemId[] = [
   "context",
 ];
 
-const PROTECTED_SEGMENTS: ReadonlySet<StatusBarItemId> = new Set(["model", "permission"]);
+type StatusBarPiece = { id: StatusBarItemId | "optimization"; text: string };
+
+const PROTECTED_SEGMENTS: ReadonlySet<StatusBarPiece["id"]> = new Set(["model", "permission", "optimization"]);
 
 /** Truncate text to at most `maxWidth` visible columns, appending `…` when shortened. */
 function truncateToWidth(text: string, maxWidth: number): string {
@@ -154,13 +159,10 @@ function joinedVisibleWidth(pieces: readonly { text: string }[]): number {
 
 /**
  * Fit inline status segments into `maxWidth` visible columns by dropping
- * lowest-priority segments first (never `model` or non-default `permission`)
- * and truncating `model` with `…` if it still overflows.
+ * lowest-priority segments first and shortening the remaining segments if
+ * needed, reserving room for the active optimization label when present.
  */
-function fitStatusBarPieces(
-  pieces: { id: StatusBarItemId; text: string }[],
-  maxWidth?: number,
-): { id: StatusBarItemId; text: string }[] {
+function fitStatusBarPieces<T extends StatusBarPiece>(pieces: T[], maxWidth?: number): T[] {
   if (maxWidth === undefined) return pieces;
   const limit = Math.floor(maxWidth);
   if (limit <= 0) return [];
@@ -188,6 +190,18 @@ function fitStatusBarPieces(
   }
 
   if (joinedVisibleWidth(fitted) <= limit) return fitted;
+
+  const optimization = fitted.find((piece) => piece.id === "optimization");
+  if (optimization) {
+    const remainingWidth = limit - visualLen(optimization.text) - SEPARATOR_WIDTH;
+    if (remainingWidth < 1) {
+      optimization.text = truncateToWidth(optimization.text, limit);
+      return [optimization];
+    }
+    const remaining = fitStatusBarPieces(fitted.filter((piece) => piece !== optimization), remainingWidth);
+    remaining.splice(fitted.indexOf(optimization), 0, optimization);
+    return remaining;
+  }
 
   const modelPiece = fitted.find((piece) => piece.id === "model");
   const permPiece = fitted.find((piece) => piece.id === "permission");
@@ -252,6 +266,7 @@ export default function StatusBar({
   model,
   provider,
   effort,
+  optimizationLabel,
   messageCount,
   inputTokens,
   outputTokens,
@@ -360,7 +375,7 @@ export default function StatusBar({
   // Each segment's formatted text, keyed by its layout id. Empty strings are
   // skipped by statusBarPieces, so an absent sandbox/session/duration leaves
   // no dangling separator — identical to the historical footer.
-  const statusPieces = statusBarPieces({
+  const pieces: StatusBarPiece[] = statusBarPieces({
     workspace: workspace || "",
     model: `${provider}/${model}`,
     effort: `effort: ${effort}`,
@@ -372,7 +387,14 @@ export default function StatusBar({
     permission: formatPermissionSegment(permissionMode),
     sandbox: sandboxBackend || "",
     session: branchName ? `session: ${branchName}` : "",
-  }, layout, columns);
+  }, layout);
+  if (optimizationLabel) {
+    // Follow effort in custom layouts, or model if effort is hidden.
+    const effortIndex = pieces.findIndex((piece) => piece.id === "effort");
+    const anchor = effortIndex >= 0 ? effortIndex : pieces.findIndex((piece) => piece.id === "model");
+    pieces.splice(anchor + 1, 0, { id: "optimization", text: optimizationLabel });
+  }
+  const statusPieces = fitStatusBarPieces(pieces, columns);
 
   const hintText = columns !== undefined
     ? truncateToWidth(`💡 ${displayHint}`, columns)
@@ -380,8 +402,12 @@ export default function StatusBar({
 
   const contextColor = contextPercent === undefined ? undefined
     : contextPercent > 90 ? "red" : contextPercent > 75 ? "yellow" : undefined;
-  const segmentColor = (id: StatusBarItemId) =>
-    id === "permission" && permissionMode === "auto-accept" ? "yellow" : id === "context" ? contextColor : undefined;
+  const segmentColor = (id: StatusBarPiece["id"]) => {
+    if (id === "optimization") return getTheme().promptColor;
+    if (id === "permission" && permissionMode === "auto-accept") return "yellow";
+    if (id === "context") return contextColor;
+    return undefined;
+  };
 
   return (
     <Box flexDirection="column" marginTop={1}>

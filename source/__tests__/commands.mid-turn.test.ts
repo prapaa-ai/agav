@@ -10,6 +10,7 @@ describe("argument-aware mid-turn command policy", () => {
     ["search", "some query"], ["search-history", "some query"],
     ["memory", "list"], ["memory", "path"], ["undo", "list"],
     ["plan", ""], ["plan", "list"], ["schedule", "list"],
+    ["cost-efficient", ""], ["cost-efficient", "on"], ["cost-efficient", "OFF"],
     ["mcp", ""], ["mcp", "list"], ["mcp", "tools"], ["mcp", "tools server"],
     ["watch", ""], ["watch", "stop"],
     ["workflows", "help"], ["workflows", "--help"], ["workflows", "-h"],

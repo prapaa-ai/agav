@@ -77,8 +77,15 @@ export function createSkillTool(deps: SkillToolDeps): ToolDefinition & { cancelS
       try {
         const config = deps.getConfig();
         const providerConfig = deps.getProviderConfig?.();
+        const childLedger = context?.attemptLedger?.createScope({
+          agentId: id,
+          parentId: context.attemptLedger.scope.agentId,
+          defaultPhase: "delegation",
+        });
         const result = await executeSkill(skill, args, {
           provider: deps.provider,
+          optimizationPolicy: context?.optimizationPolicy,
+          ...(childLedger ? { attemptLedger: childLedger } : {}),
           parentRegistry: deps.parentRegistry,
           model: config.model,
           // Spans always come from the same source as the prompt they describe.

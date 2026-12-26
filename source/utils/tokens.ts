@@ -77,6 +77,10 @@ export function knownContextLimits(model: string, explicitMax?: number): Context
   if (m.includes("gpt-5") && m.includes("mini")) {
     return { maxTokens: 400_000, warningThreshold: 320_000 };
   }
+  // GPT-6.x (non-mini): ~1M context
+  if (m.includes("gpt-6")) {
+    return { maxTokens: 1_050_000, warningThreshold: 600_000 };
+  }
   // GPT-5.x (non-mini), GPT-4.1, GPT-4.1-mini: ~1M context
   if (m.includes("gpt-5") || m.includes("gpt-4.1")) {
     return { maxTokens: 1_000_000, warningThreshold: 800_000 };

@@ -21,6 +21,14 @@ export interface ToolResult {
 }
 
 export interface ToolContext {
+  /** Turn snapshot supplied by the host, never by tool arguments. */
+  readonly optimizationPolicy?: import("../agent/optimization.js").OptimizationPolicy;
+  /** Host route snapshot for the subagent tool; null means this loop did not enable routing. */
+  readonly leanRouting?: import("../agent/lean-routing.js").LeanRoutingSnapshot | null;
+  /** Shared per-attempt ledger recorder supplied by the host, never by tool arguments. */
+  readonly attemptLedger?: import("../agent/attempt-ledger.js").AttemptLedgerRecorder;
+  /** Scoped in-flight text read_file coalescing map; created for Lean runAgentLoop only. */
+  inflightTextReads?: import("./file-read.js").InflightTextReadMap;
   env?: Record<string, string>;
   signal?: AbortSignal;
   /** Trusted host policy; never populated from model arguments. */
@@ -39,6 +47,8 @@ export interface ToolContext {
 
 export interface ToolDefinition {
   schema: ToolSchema;
+  /** Optional provider schema for the built-in subagent in a routed Lean loop. */
+  getLeanRoutingSchema?(snapshot: import("../agent/lean-routing.js").LeanRoutingSnapshot): ToolSchema | undefined;
   mcpServerName?: string;
   execute(input: Record<string, unknown>, context?: ToolContext): Promise<ToolResult>;
 }

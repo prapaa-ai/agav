@@ -1,10 +1,13 @@
 import { execFile } from "node:child_process";
-import { lstat, readdir } from "node:fs/promises";
+import { lstat, readdir, stat } from "node:fs/promises";
 import { basename, join, relative, resolve, sep } from "node:path";
 import { platform } from "node:os";
+import { leanFeatureEnabled } from "../agent/optimization.js";
 import type { ToolDefinition, ToolResult } from "./types.js";
 import { FILE_SCAN_SKIP_DIRS } from "../utils/file-scan-directories.js";
 const DEFAULT_MAX_RESULTS = 200;
+const LEAN_BROAD_MAX_RESULTS = 50;
+const LEAN_INCOMPLETE_HINT = " (results incomplete; narrow path/pattern or increase max_results before concluding absence)";
 
 /**
  * Convert a glob to a RegExp. `*` and `?` stay inside one path segment, `**` crosses
@@ -126,7 +129,7 @@ export const findFilesTool: ToolDefinition = {
     },
   },
 
-  async execute(input): Promise<ToolResult> {
+  async execute(input, context): Promise<ToolResult> {
     const relativePaths = input.relative_paths;
     if (relativePaths !== undefined && typeof relativePaths !== "boolean") {
       return { output: "relative_paths must be a boolean", isError: true };
@@ -141,12 +144,18 @@ export const findFilesTool: ToolDefinition = {
     )) {
       return { output: "max_results must be a positive safe integer", isError: true };
     }
-    const limit = requestedLimit ?? DEFAULT_MAX_RESULTS;
     // A backslash cannot be part of a file name on Windows, so there it separates directories.
     const rawPattern = platform() === "win32" ? String(input.pattern).replaceAll("\\", "/") : String(input.pattern);
     const pattern = rawPattern.replace(/\/{2,}/g, "/").replace(/^(?:\.\/)+/, "");
     const jsMatcher = needsJsMatcher(pattern);
     const searchPath = resolve(String(input.path ?? "."));
+    const policy = context?.optimizationPolicy;
+    const useLeanCap = policy?.mode === "lean"
+      && leanFeatureEnabled(policy, "search")
+      && requestedLimit === undefined
+      && await stat(searchPath).then((info) => info.isDirectory(), () => false);
+    const limit = requestedLimit ?? (useLeanCap ? LEAN_BROAD_MAX_RESULTS : DEFAULT_MAX_RESULTS);
+    const leanHint = useLeanCap ? LEAN_INCOMPLETE_HINT : "";
     const displayPath = (path: string) => relativePaths
       ? relative(searchPath, path) || basename(path)
       : path;
@@ -163,10 +172,10 @@ export const findFilesTool: ToolDefinition = {
         const result = await nativeFind(pattern, searchPath);
         if (result.stdout) {
           const lines = result.stdout.split("\n").filter(Boolean);
-          if (requestedLimit !== undefined && result.stderr) {
+          if ((requestedLimit !== undefined || useLeanCap) && result.stderr) {
             const completeLines = result.stdout.endsWith("\n") ? lines : lines.slice(0, -1);
             if (result.maxBufferExceeded && completeLines.length >= limit) {
-              return { output: completeLines.slice(0, limit).map(displayPath).join("\n") + "\n... results truncated", isError: false };
+              return { output: completeLines.slice(0, limit).map(displayPath).join("\n") + `\n... results truncated${leanHint}`, isError: false };
             }
             return {
               output: completeLines.slice(0, limit).map(displayPath).join("\n") + "\nSearch incomplete: " + result.stderr,
@@ -175,7 +184,7 @@ export const findFilesTool: ToolDefinition = {
           }
           const omitted = lines.length - limit;
           const truncated = omitted > 0
-            ? lines.slice(0, limit).map(displayPath).join("\n") + `\n... ${omitted} more file${omitted === 1 ? "" : "s"}`
+            ? lines.slice(0, limit).map(displayPath).join("\n") + `\n... ${omitted} more file${omitted === 1 ? "" : "s"}${leanHint}`
             : relativePaths ? lines.map(displayPath).join("\n") : result.stdout.trimEnd();
           return { output: truncated, isError: false };
         }
@@ -201,7 +210,7 @@ export const findFilesTool: ToolDefinition = {
       }
       const listing = results.slice(0, limit).map(displayPath).join("\n");
       const output = results.length > limit
-        ? listing + `\n... results truncated at ${limit} file${limit === 1 ? "" : "s"}`
+        ? listing + `\n... results truncated at ${limit} file${limit === 1 ? "" : "s"}${leanHint}`
         : listing;
       return { output, isError: false };
     } catch (err) {
