@@ -62,6 +62,16 @@ describe("scheduler cronMatches", () => {
     expect(cronMatches(cron, new Date(2026, 1, 1, 9))).toBe(false);
   });
 
+  it("matches either day when day-of-month and day-of-week are both restricted", async () => {
+    const { cronMatches } = await import("../config/scheduler.js");
+    const cron = "0 9 13 * 5"; // the 13th or any Friday
+    expect(cronMatches(cron, new Date(2026, 0, 13, 9))).toBe(true); // Tuesday the 13th
+    expect(cronMatches(cron, new Date(2026, 0, 16, 9))).toBe(true); // Friday the 16th
+    expect(cronMatches(cron, new Date(2026, 0, 14, 9))).toBe(false);
+    expect(cronMatches("0 9 13 * *", new Date(2026, 0, 16, 9))).toBe(false);
+    expect(cronMatches("0 9 * * 5", new Date(2026, 0, 13, 9))).toBe(false);
+  });
+
   it("rejects invalid cron expressions and out-of-range fields", async () => {
     const { cronMatches } = await import("../config/scheduler.js");
     const date = new Date(2024, 0, 8, 10, 15, 0);
