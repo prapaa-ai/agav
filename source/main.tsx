@@ -390,8 +390,11 @@ export function parseArgs(argv: string[]) {
     } else if (arg === "cloud" && !subcommandSeen) {
       flags.cloud = true;
       subcommandSeen = true;
+    } else if (arg === "app-server" && !subcommandSeen) {
+      flags.appServer = true;
+      subcommandSeen = true;
     } else if (arg.startsWith("-")) {
-      if (subcommandSeen && (flags.agents || flags.skills || flags.mcp || flags.sessions || flags.job || flags.cloud || flags.login || flags.logout)) {
+      if (subcommandSeen && (flags.agents || flags.skills || flags.mcp || flags.sessions || flags.job || flags.cloud || flags.login || flags.logout || flags.appServer)) {
         flags._.push(arg);
       } else {
         const suggestion = findClosestFlag(arg);
@@ -483,7 +486,7 @@ export function parseArgs(argv: string[]) {
   // no other subcommand is active, so an argument to another command (for example
   // `agav mcp logout <name>`) is never mistaken for the enterprise subcommand.
   const anotherSubcommand = flags.update || flags.agents || flags.skills ||
-    flags.sessions || flags.mcp || flags.run || flags.job || flags.cloud || flags.workflows || flags.print;
+    flags.sessions || flags.mcp || flags.run || flags.job || flags.cloud || flags.workflows || flags.print || flags.appServer;
   if (!anotherSubcommand && !flags.login && !flags.logout && (pos[0] === "login" || pos[0] === "logout")) {
     flags[pos[0]] = true;
     pos.shift();
@@ -491,7 +494,7 @@ export function parseArgs(argv: string[]) {
 
   // These dispatch (and exit) before any session overlay exists, so a -c override
   // would be silently dropped. Reject instead.
-  const earlyExit = flags.login ? "login" : flags.logout ? "logout" : flags.job ? "job" : flags.cloud ? "cloud" : flags.mcp ? "mcp" : flags.workflows ? "workflows" : "";
+  const earlyExit = flags.login ? "login" : flags.logout ? "logout" : flags.job ? "job" : flags.cloud ? "cloud" : flags.mcp ? "mcp" : flags.workflows ? "workflows" : flags.appServer ? "app-server" : "";
   if (earlyExit && flags.configOverrides?.length) {
     const keys = (flags.configOverrides as ConfigOverride[]).map((o) => o.path.join(".")).join(", ");
     const hint = flags.login ? " Use --control-plane <url> to choose the control plane." : "";
@@ -499,7 +502,7 @@ export function parseArgs(argv: string[]) {
     process.exit(1);
   }
 
-  if (!flags.update && !flags.agents && !flags.skills && !flags.sessions && !flags.mcp && !flags.run && !flags.job && !flags.cloud && !flags.workflows && !flags.print && !flags.login && !flags.logout && pos.length > 0) {
+  if (!flags.update && !flags.agents && !flags.skills && !flags.sessions && !flags.mcp && !flags.run && !flags.job && !flags.cloud && !flags.workflows && !flags.print && !flags.login && !flags.logout && !flags.appServer && pos.length > 0) {
      process.stderr.write(`error: unexpected arguments: ${pos.join(" ")}\n`);
      process.exit(1);
   }
@@ -1090,6 +1093,7 @@ export async function main() {
     $ agav mcp logout <name>       Remove cached MCP OAuth credentials
     $ agav workflows help          Background JSON/YAML tool/approval/job workflows (opt-in)
     $ agav job tick                Evaluate due background schedules once and exit
+    $ agav app-server --stdio      Start JSON-RPC 2.0 server over stdio
     $ agav --print "prompt"
     $ cat file | agav -P "explain this"
 
@@ -1337,6 +1341,14 @@ export async function main() {
     const sessionsCommand = typeof flags.sessionsCommand === "string" ? flags.sessionsCommand : undefined;
     const delegatedArgs = (flags._ as string[]).slice(1);
     const exitCode = await runSessionsCommand(sessionsCommand, delegatedArgs);
+    process.exit(exitCode);
+    return;
+  }
+
+  // Long-lived JSON-RPC server for desktop/IDE clients: agav app-server --stdio
+  if (flags.appServer) {
+    const { runAppServerCommand } = await import("./app-server/stdio.js");
+    const exitCode = await runAppServerCommand([...(flags._ as string[])]);
     process.exit(exitCode);
     return;
   }
