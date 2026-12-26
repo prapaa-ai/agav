@@ -28,6 +28,22 @@ describe("utils/diff", () => {
 });
 
 describe("diff line numbers and boundaries", () => {
+  it("edits the first line without a leading separator", () => {
+    expect(computeEditDiff("first\nsecond", "first", "one")).toEqual([
+      { type: "remove", lineNo: 1, text: "first" },
+      { type: "add", lineNo: 1, text: "one" },
+      { type: "context", lineNo: 2, text: "second" },
+    ]);
+  });
+
+  it("reports a first-line computeDiff change without leading context", () => {
+    expect(computeDiff("first\nsecond", "one\nsecond", 1)).toEqual([
+      { type: "remove", lineNo: 1, text: "first" },
+      { type: "add", lineNo: 1, text: "one" },
+      { type: "context", lineNo: 2, text: "second" },
+    ]);
+  });
+
   it("numbers trailing context after expanding the first line", () => {
     expect(computeEditDiff("one\ntail", "one", "first\nsecond")).toEqual([
       { type: "remove", lineNo: 1, text: "one" },
