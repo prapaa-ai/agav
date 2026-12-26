@@ -117,8 +117,9 @@ export const costEfficientCommand: SlashCommand = {
     const policy = context.setOptimizationMode(mode ?? null);
     let text = `Cost-efficient mode: ${action} (${describe(policy)}). Applies from the next turn.`;
     try {
-      const { saveOptimizationMode } = await import("../config/config.js");
-      await saveOptimizationMode(mode);
+      const { saveOptimizationMode, formatConfigBackupNotice } = await import("../config/config.js");
+      const backupPath = await saveOptimizationMode(mode);
+      if (backupPath) text += ` ${formatConfigBackupNotice(backupPath)}`;
       context.onOptimizationSaved?.(mode);
       text += " Saved as default for future sessions.";
     } catch {

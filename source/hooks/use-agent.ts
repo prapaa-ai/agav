@@ -80,6 +80,8 @@ function endsRetry(event: AgentEvent): boolean {
     case "tool_confirmation_request":
     // Live shell output only arrives while tools run, after the response streamed.
     case "tool_output":
+    case "hook_start":
+    case "hook_end":
     case "tool_result":
     case "assistant_message_complete":
     case "turn_complete":
@@ -278,6 +280,7 @@ interface UseAgentReturn {
   resolveContextWindowRequest: (tokens: number | undefined) => void;
   tokenUsage: TokenUsage;
   loadedPlugins: string[];
+  pluginFailures: string[];
   mcpServers: string[];
   getMCPAuthenticationRequired: () => string[];
   getMCPServerStatuses: () => MCPServerStatus[];
@@ -331,7 +334,7 @@ interface UseAgentReturn {
   getUsageAttribution: () => UsageAttribution | undefined;
   /** Record one request's estimate (requests made outside the agent loop, e.g. `/compact`). */
   addUsageAttribution: (components: UsageComponents) => void;
-  /** `/optimize status`: local Lean attempt ledger summary, or unavailable on worker handoff. */
+  /** `/cost-efficient`: local Lean attempt ledger summary, or unavailable on worker handoff. */
   getAttemptLedgerReport: () => AttemptLedgerReport;
   loadSession: (session: SessionRecord) => void;
   activateSession: (id: string, name?: string) => void;
@@ -380,6 +383,15 @@ function clockPaced<T>(apply: (value: T) => void) {
 export interface UseAgentOptions {
   /** Read the latest selection when a new turn is admitted, not at render time. */
   getOptimizationPolicy?: () => OptimizationPolicy;
+}
+
+function endsWithBrace(s: string): boolean {
+  for (let i = s.length - 1; i >= 0; i--) {
+    const c = s.charCodeAt(i);
+    if (c === 32 || c === 9 || c === 10 || c === 13) continue;
+    return c === 125;
+  }
+  return false;
 }
 
 /** Own the agent lifecycle, conversation state, tool events, persistence, and confirmations. */
@@ -471,6 +483,7 @@ export function useAgent(
     workerHandoffRef.current = workerOwned;
   }, []);
   const [loadedPlugins, setLoadedPlugins] = useState<string[]>([]);
+  const [pluginFailures, setPluginFailures] = useState<string[]>([]);
   const sessionIdRef = useRef<string | null>(resumeSessionId ?? null);
   const [sessionId, setSessionId] = useState<string | undefined>(resumeSessionId);
   const sessionNameRef = useRef<string | undefined>(resumeSessionName);
@@ -498,6 +511,32 @@ export function useAgent(
       return [...prev.filter((message) => !message.plan), { id: nextId(), role: "system", content: "", plan }];
     });
   }, []);
+  const [flushToolArgUpdates] = useState(() => {
+    let dirty = false;
+    let unsub: (() => void) | undefined;
+    const cancel = () => { unsub?.(); unsub = undefined; dirty = false; };
+    const flush = () => {
+      cancel();
+      const active = activeToolCallsRef.current;
+      setToolCalls((prev) => {
+        let changed = false;
+        const next = prev.map((tc) => {
+          const p = tc.toolCallId ? active.find((a) => a.toolCallId === tc.toolCallId) : undefined;
+          if (!p || (p.argsJson === (tc.argsJson ?? "") && p.input === tc.input)) return tc;
+          changed = true;
+          return { ...tc, argsJson: p.argsJson, input: p.input ?? tc.input };
+        });
+        return changed ? next : prev;
+      });
+    };
+    const queue = () => {
+      if (dirty) return;
+      dirty = true;
+      unsub ??= subscribeToAnimationClock(flush);
+    };
+    return { queue, cancel, flush };
+  });
+  useEffect(() => flushToolArgUpdates.cancel, [flushToolArgUpdates]);
   const turnCountRef = useRef(0);
   const sessionTurnCountRef = useRef(0);
   const sessionRunStartedAtRef = useRef(Date.now());
@@ -804,11 +843,15 @@ export function useAgent(
       prunePlans().catch(() => { });
 
       // Load plugins
-      const pluginTools = await loadPlugins();
-      setLoadedPlugins(pluginTools.map((tool) => tool.schema.name));
+      const { tools: pluginTools, failures } = await loadPlugins();
+      const loaded: string[] = [];
+      const failed = failures.map(({ file, error }) => `${file}: ${error}`);
       for (const tool of pluginTools) {
-        toolRegistryRef.current.register(tool);
+        if (toolRegistryRef.current.register(tool)) loaded.push(tool.schema.name);
+        else failed.push(`${tool.schema.name}: conflicts with a built-in tool`);
       }
+      setLoadedPlugins(loaded);
+      setPluginFailures(failed);
 
       // Load skills and register the activate_skill tool
       const skills = await loadSkills();
@@ -970,6 +1013,7 @@ export function useAgent(
   const clearMessages = useCallback(() => {
     cancel(false);
     activeToolCallsRef.current = [];
+    flushToolArgUpdates.cancel();
     attachment.detach();
     attachmentRef.current = { ...attachmentRef.current, attached: false, live: false };
     invalidateContinuation();
@@ -1208,6 +1252,7 @@ export function useAgent(
   const loadSession = useCallback((session: SessionRecord) => {
     cancel(false);
     activeToolCallsRef.current = [];
+    flushToolArgUpdates.cancel();
     attachment.detach();
     attachmentRef.current = { ...attachmentRef.current, attached: false, live: false };
     invalidateContinuation();
@@ -1261,6 +1306,7 @@ export function useAgent(
   const activateSession = useCallback((id: string, name?: string) => {
     cancel(false);
     activeToolCallsRef.current = [];
+    flushToolArgUpdates.cancel();
     attachment.detach();
     attachmentRef.current = { ...attachmentRef.current, attached: false, live: false };
     invalidateContinuation();
@@ -1401,6 +1447,7 @@ export function useAgent(
       setOutputSpeed(null);
       setStreamingText("");
       activeToolCallsRef.current = [];
+      flushToolArgUpdates.cancel();
       setToolCalls([]);
       setRetryStatus(null);
 
@@ -1457,6 +1504,7 @@ export function useAgent(
           setStreamingText("");
           setThinkingText("");
           activeToolCallsRef.current = [];
+          flushToolArgUpdates.cancel();
           setToolCalls([]);
           if (partialText && sessionRevision === sessionRevisionRef.current) {
             setMessages((prev) => [
@@ -1890,19 +1938,17 @@ export function useAgent(
               }
 
               case "tool_call_input_delta": {
-                const call = activeToolCallsRef.current.find((tc) => tc.toolCallId === event.toolCallId);
+                const id = event.toolCallId;
+                if (!id) break;
+                const call = activeToolCallsRef.current.find((tc) => tc.toolCallId === id);
                 if (!call) break;
-                // A result can arrive before React runs the pending row updater.
                 call.argsJson += event.argsJson;
-                try {
-                  call.input = JSON.parse(call.argsJson);
-                } catch { }
-                const { argsJson, input } = call;
-                setToolCalls((prev) =>
-                  prev.map((tc) => tc.toolCallId === event.toolCallId
-                    ? { ...tc, argsJson, input: input ?? tc.input }
-                    : tc),
-                );
+                if (endsWithBrace(call.argsJson)) {
+                  try {
+                    call.input = JSON.parse(call.argsJson) as Record<string, unknown>;
+                  } catch { }
+                }
+                flushToolArgUpdates.queue();
                 break;
               }
 
@@ -1938,6 +1984,9 @@ export function useAgent(
                 if (matchIdx !== -1) {
                   const [timing] = activeToolCallsRef.current.splice(matchIdx, 1);
                   resolvedInput = timing!.input;
+                  if (resolvedInput === undefined && timing!.argsJson.trim()) {
+                    try { resolvedInput = JSON.parse(timing!.argsJson) as Record<string, unknown>; } catch { }
+                  }
                   const activePaused = timing!.pausedAt !== undefined ? finishedAt - timing!.pausedAt : 0;
                   const elapsedMs = Math.max(0, finishedAt - timing!.startedAt - timing!.pausedTotal - activePaused);
                   if (elapsedMs >= ELAPSED_SHOW_AFTER_MS) {
@@ -2203,6 +2252,7 @@ export function useAgent(
         setStreamingText("");
         setRetryStatus(null);
         activeToolCallsRef.current = [];
+        flushToolArgUpdates.cancel();
         setToolCalls([]);
         updatePendingConfirmation(null);
         abortRef.current = null;
@@ -2279,6 +2329,7 @@ export function useAgent(
       setLastTurnDurationMs(null);
       setStreamingText("");
       activeToolCallsRef.current = [];
+      flushToolArgUpdates.cancel();
       setToolCalls([]);
 
       const confirmToolCallback = fullAccess
@@ -2359,6 +2410,7 @@ export function useAgent(
           setSubagentStates([]);
           setStreamingText("");
           activeToolCallsRef.current = [];
+          flushToolArgUpdates.cancel();
           setToolCalls([]);
           updatePendingConfirmation(null);
           abortRef.current = null;
@@ -2468,6 +2520,7 @@ export function useAgent(
     requestConfirmation,
     tokenUsage,
     loadedPlugins,
+    pluginFailures,
     mcpServers,
     getMCPAuthenticationRequired: () => mcpManagerRef.current.getAuthenticationRequired(),
     getMCPTools: () => mcpManagerRef.current.getAllTools(),

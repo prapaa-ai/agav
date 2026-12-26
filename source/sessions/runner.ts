@@ -151,7 +151,7 @@ export async function prepareSessionTools(ctx: SessionToolContext): Promise<() =
     if (!closed) ctx.onSubagentProgress?.([...subagentStates, ...skillStates]);
   };
   try {
-    for (const tool of await loadPlugins()) registry.register(tool);
+    for (const tool of (await loadPlugins()).tools) registry.register(tool);
     await loadSkills();
     const subagent = createSubagentTool({
       provider, parentToolRegistry: registry, drainSteers: ctx.drainSteers,

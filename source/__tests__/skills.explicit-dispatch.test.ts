@@ -12,7 +12,7 @@ const skill = {
 };
 vi.mock("../config/history.js", () => ({ saveSession: vi.fn(async () => "session") }));
 vi.mock("../config/session-state.js", () => ({ saveSessionState: vi.fn(async () => {}) }));
-vi.mock("../plugins/loader.js", () => ({ loadPlugins: async () => [] }));
+vi.mock("../plugins/loader.js", () => ({ loadPlugins: async () => ({ tools: [], failures: [] }) }));
 vi.mock("../skills/loader.js", () => ({ loadSkills: async () => [skill], getCachedSkills: () => [skill], getSkill: () => skill }));
 vi.mock("../skills/improvement.js", () => ({ recordSkillTrace: vi.fn(async () => {}), maybeRunBackgroundImprovement: vi.fn(async () => {}) }));
 vi.mock("../agents/loader.js", () => ({ loadAgents: async () => [], getCachedAgents: () => [], setCachedAgents: vi.fn() }));

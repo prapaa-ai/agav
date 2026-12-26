@@ -414,6 +414,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     requestConfirmation,
     tokenUsage,
     loadedPlugins,
+    pluginFailures,
     mcpServers,
     getMCPAuthenticationRequired,
     getMCPServerStatuses,
@@ -564,9 +565,12 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     ...(error ? [{ severity: "error" as const, text: error, ...(retryActionHint ? { actionHint: retryActionHint } : {}) }] : []),
     ...(mcpAuthWarning ? [{ severity: "warning" as const, text: mcpAuthWarning }] : []),
     ...(mcpStartupWarnings ?? []).map(text => ({ severity: "warning" as const, text })),
+    ...(pluginFailures?.length
+      ? [{ severity: "warning" as const, text: `${pluginFailures.length} plugin${pluginFailures.length === 1 ? "" : "s"} failed to load. Run /debug for details.` }]
+      : []),
     // One notice per line: main.tsx newline-terminates each startup warning.
     ...(startupWarning ?? "").split("\n").filter(Boolean).map(text => ({ severity: "warning" as const, text })),
-  ], [feedback, error, retryActionHint, mcpAuthWarning, mcpStartupWarnings, startupWarning]);
+  ], [feedback, error, retryActionHint, mcpAuthWarning, mcpStartupWarnings, pluginFailures, startupWarning]);
   const [copyNotice, setCopyNotice] = useState<ClipboardNotice | null>(null);
   const [queuedCommandNotice, setQueuedCommandNotice] = useState<string | null>(null);
   const [scrolledAway, setScrolledAway] = useState(false);
@@ -1415,10 +1419,6 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
     }
     if (workflowConsent) return;
     if (pickerActive || (queueActive && !(rawKey.ctrl && rawChar === "c"))) return;
-    if (rawKey.ctrl && rawChar === "q" && queueRef.current.length > 0 && !pendingConfirmation && !pendingContextWindowRequest) {
-      setQueueActive(true);
-      return;
-    }
     // The context-window prompt owns the keyboard exclusively while it is up —
     // same reasoning as pendingConfirmation below, but it renders in place of
     // ToolConfirm rather than alongside it, so it needs its own early return.
@@ -1436,6 +1436,10 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
       }
     }
     const match = keyResolverRef.current.feed(char, key);
+    if (match.action === "exit" && queueRef.current.length > 0 && !pendingConfirmation) {
+      setQueueActive(true);
+      return;
+    }
     if (match.action === "findInTranscript" && !pendingConfirmation && !agentsTUIActive && !skillsTUIActive && !jobsTUIActive && !resourceAdapter) {
       if (!findOpen) {
         savedScrollOffsetRef.current = docControls.current?.getOffset() ?? 0;
@@ -2025,6 +2029,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
             getDebugState: () => ({
               tokenUsage,
               loadedPlugins,
+              pluginFailures,
               mcpServers,
               mcpResources: mcpResourceCount,
               mcpPrompts: mcpPromptCount,
@@ -2223,7 +2228,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
         }
       }
     },
-    [steer, focusedSubagent, detachCurrentSession, config, conversation, clearMessages, refreshPlan, exit, submit, addDisplayMessage, updateAttachments, isLoading, isWorkerAttached, pendingConfirmation, isGenerationPaused, interveneWhilePaused, tokenUsage, loadedPlugins, mcpServers, getMCPAuthenticationRequired, getMCPServerStatuses, getMCPTools, authenticateMCPServer, logoutMCPServer, reconnectMCPServer, mcpResourceCount, mcpPromptCount, runPsQuery, refreshDisplay, loadSession, activateSession, renameSession, sessionId, updateQueue, showStatusLine, reportNotice, notices, showQueuedCommandNotice, voice.start, voice.isActive, stdout.isTTY, stdin.isTTY, createWorkflowJobDeps, getAttemptLedgerReport],
+    [steer, focusedSubagent, detachCurrentSession, config, conversation, clearMessages, refreshPlan, exit, submit, addDisplayMessage, updateAttachments, isLoading, isWorkerAttached, pendingConfirmation, isGenerationPaused, interveneWhilePaused, tokenUsage, loadedPlugins, pluginFailures, mcpServers, getMCPAuthenticationRequired, getMCPServerStatuses, getMCPTools, authenticateMCPServer, logoutMCPServer, reconnectMCPServer, mcpResourceCount, mcpPromptCount, runPsQuery, refreshDisplay, loadSession, activateSession, renameSession, sessionId, updateQueue, showStatusLine, reportNotice, notices, showQueuedCommandNotice, voice.start, voice.isActive, stdout.isTTY, stdin.isTTY, createWorkflowJobDeps, getAttemptLedgerReport],
   );
 
   loopSubmitRef.current = handleSubmit;
@@ -2664,6 +2669,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
           onMove={moveQueuedRequest}
           active={queueActive && !pickerActive && !workflowConsent && !pendingConfirmation && !pendingContextWindowRequest}
           onClose={() => setQueueActive(false)} onActivate={() => setQueueActive(true)} columns={termCols}
+          keybindings={keybindings}
         />
         {queueBlocked && queuedRequests.length > 0 && <Text color="yellow">Queue paused · /queue retry to retry</Text>}
         {!voice.phase && pendingConfirmation && (

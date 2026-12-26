@@ -41,6 +41,12 @@ it.each([20, 80])("keeps notices below the composer and preserves scroll and typ
     draw({ mcpAuthWarning: "Warning: Sign in to MCP" });
     await vi.waitFor(() => expect(rows().some(row => row.startsWith("Warning"))).toBe(true));
     expect(turns()).toEqual(bottom);
+    if (columns === 80) {
+      draw({ mcpAuthWarning: null, pluginFailures: ["a.mjs: broken"] });
+      await vi.waitFor(() => expect(rows().some(row => row.includes("1 plugin failed to load. Run /debug"))).toBe(true));
+      draw({ pluginFailures: ["a.mjs: broken", "b.mjs: broken"] });
+      await vi.waitFor(() => expect(rows().some(row => row.includes("2 plugins failed to load. Run /debug"))).toBe(true));
+    }
     key("\x1b[<64;2;4M");
     await vi.waitFor(() => expect(turns()).not.toEqual(bottom));
     key("draft");

@@ -15,7 +15,7 @@ export interface TokenUsage {
   cacheWriteTokens: number
 }
 
-/** Snapshot of local Lean attempt ledger stats surfaced to `/optimize status`. */
+/** Snapshot of local Lean attempt ledger stats surfaced to `/cost-efficient`. */
 export type AttemptLedgerReport =
   | {
       status: "unavailable"
@@ -31,12 +31,14 @@ export type AttemptLedgerReport =
 export interface DebugState {
   tokenUsage: TokenUsage
   loadedPlugins: string[]
+  /** One line for each plugin file or tool that is not loaded, with the reason. */
+  pluginFailures?: string[]
   mcpServers: string[]
   mcpResources: number
   mcpPrompts: number
   /** `/usage` estimates; absent when no request has been attributed. */
   usageAttribution?: import("../utils/usage-attribution.js").UsageAttribution
-  /** Local Lean attempt ledger report for `/optimize status`; absent outside interactive sessions. */
+  /** Local Lean attempt ledger report for `/cost-efficient`; absent outside interactive sessions. */
   attemptLedger?: AttemptLedgerReport
 }
 

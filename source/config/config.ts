@@ -1224,14 +1224,15 @@ export async function saveStatusBarLayout(
 }
 
 /** Save an explicitly chosen user preference without persisting any live config. */
-export async function saveOptimizationMode(mode: OptimizationMode | undefined): Promise<void> {
+export async function saveOptimizationMode(mode: OptimizationMode | undefined): Promise<string | undefined> {
   if (mode !== undefined && !isOptimizationMode(mode)) throw new Error('optimizationMode must be "lean".');
-  await withConfigLock(async () => {
-    const { stored } = await readStoredConfig();
+  return withConfigLock(async () => {
+    const { stored, backupPath } = await readStoredConfig();
     if (mode === undefined) delete stored.optimizationMode;
     else stored.optimizationMode = mode;
     delete stored.optimizationSource;
     await writeConfigAtomic(stored);
+    return backupPath;
   });
 }
 

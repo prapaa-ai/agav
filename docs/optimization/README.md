@@ -1,6 +1,6 @@
 # Agav optimization modes — design proposal
 
-**Status:** Planning only. Baseline: `beta` at `7abc378f`. The flags below are proposed, not available commands. This plan changes neither the runtime nor existing defaults.
+**Status:** Lean mode is live as `/cost-efficient [on|off]` and `--cost-efficient`. Beast and the multi-mode `/optimize` picker are deferred; the Beast material below is a proposal, not available. Baseline: `beta` at `7abc378f`. Unset keeps existing defaults.
 
 ## Decision
 
