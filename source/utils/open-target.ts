@@ -35,6 +35,11 @@ const VSCODE_CLI_CANDIDATES = ["code", "cursor", "windsurf", "codium", "code-ins
 
 let cachedVsCodeCli: string | null | undefined;
 
+/** Reset the memoised VS Code CLI probe (for tests). */
+export function resetVsCodeCliCacheForTests(): void {
+  cachedVsCodeCli = undefined;
+}
+
 async function commandExists(bin: string): Promise<boolean> {
   try {
     await execFileAsync(process.platform === "win32" ? "where" : "which", [bin], { timeout: 3000 });
@@ -238,22 +243,31 @@ export async function openTarget(request: OpenRequest): Promise<OpenOutcome> {
     return { ok: false, message: `No GUI detected — copy this path manually: ${absPath}` };
   }
 
-  if (isVsCodeTerminal()) {
+  const ext = extOf(resolvedPath);
+  const inVsCodeTerminal = isVsCodeTerminal();
+  if (inVsCodeTerminal) {
     const cli = await findVsCodeCli();
     if (cli && await openWithVsCode(cli, resolvedPath, request.line, request.col)) {
       return { ok: true, message: `Opened ${resolvedPath} in VS Code.` };
     }
   }
 
-  // Source files go to an editor, not the OS opener: the OS MIME database
-  // maps `.ts` to `video/mp2t` (MPEG Transport Stream), so `xdg-open`/`open`
-  // would hand a TypeScript file to the media player. With no editor CLI
-  // available, refuse here so the caller falls back to the in-document text
-  // preview instead of the media player.
-  if (EDITOR_EXTENSIONS.has(extOf(resolvedPath))) {
+  // JS/TS source files go to an editor, never the OS opener: the OS MIME
+  // database maps `.ts` to `video/mp2t` (MPEG Transport Stream, launching a
+  // media player) and Windows maps `.js` to Windows Script Host. Try an
+  // installed VS Code-family CLI when a GUI (or WSL host) is reachable;
+  // otherwise refuse cleanly so callers like openFileOrPreview fall back to
+  // the in-document text preview.
+  if (EDITOR_EXTENSIONS.has(ext)) {
+    if (!inVsCodeTerminal && (hasGui() || await detectWsl())) {
+      const cli = await findVsCodeCli();
+      if (cli && await openWithVsCode(cli, resolvedPath, request.line, request.col)) {
+        return { ok: true, message: `Opened ${resolvedPath} in VS Code.` };
+      }
+    }
     return {
       ok: false,
-      message: `No editor available for ${resolvedPath} — showing it as text instead.`,
+      message: `No editor available to open ${resolvedPath} (refusing to pass "${ext}" to the OS opener).`,
     };
   }
 
@@ -267,7 +281,6 @@ export async function openTarget(request: OpenRequest): Promise<OpenOutcome> {
     return { ok: false, message: `No GUI detected — copy this path manually: ${resolvedPath}` };
   }
 
-  const ext = extOf(resolvedPath);
   if (ext && !INERT_EXTENSIONS.has(ext)) {
     return { ok: false, message: `Cannot open: "${ext}" files are not in the allow-list of safe types to hand to the OS.` };
   }
