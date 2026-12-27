@@ -1,3 +1,4 @@
+import type { OptimizationMode, OptimizationPolicy, OptimizationState } from "../agent/optimization.js"
 import type { AgavConfig } from "../config/config.js"
 import type { ConversationState } from "../agent/conversation.js"
 import type { LLMProvider } from "../providers/types.js"
@@ -14,19 +15,38 @@ export interface TokenUsage {
   cacheWriteTokens: number
 }
 
+/** Snapshot of local Lean attempt ledger stats surfaced to `/cost-efficient`. */
+export type AttemptLedgerReport =
+  | {
+      status: "unavailable"
+      reason: "worker_handoff"
+    }
+  | {
+      status: "available"
+      scope: "local_lean_session"
+      summary: import("../agent/attempt-ledger.js").AttemptLedgerSummary
+    }
+
 /** Captures runtime debug details surfaced through command handlers. */
 export interface DebugState {
   tokenUsage: TokenUsage
   loadedPlugins: string[]
+  /** One line for each plugin file or tool that is not loaded, with the reason. */
+  pluginFailures?: string[]
   mcpServers: string[]
   mcpResources: number
   mcpPrompts: number
   /** `/usage` estimates; absent when no request has been attributed. */
   usageAttribution?: import("../utils/usage-attribution.js").UsageAttribution
+  /** Local Lean attempt ledger report for `/cost-efficient`; absent outside interactive sessions. */
+  attemptLedger?: AttemptLedgerReport
 }
 
 /** Provides command handlers with access to app state and control hooks. */
 export interface CommandContext {
+  optimization?: OptimizationState
+  setOptimizationMode?: (mode?: OptimizationMode | null) => OptimizationPolicy
+  onOptimizationSaved?: (mode: OptimizationMode | undefined) => void
   conversation: ConversationState
   config: AgavConfig
   provider?: LLMProvider,
@@ -86,6 +106,7 @@ export interface CommandContext {
   getMCPAuthenticationRequired?: () => string[]
   /** Every configured MCP server with its state, from what startup already found out. */
   getMCPServerStatuses?: () => import("../mcp/manager.js").MCPServerStatus[]
+  getMCPTools?: () => import("../mcp/types.js").MCPTool[]
   logoutMCPServer?: (name: string) => Promise<void>
   authenticateMCPServer?: (name: string) => Promise<void>
   /** Restart a configured MCP server from the configuration Agav started with and return its tool count. */
@@ -96,6 +117,7 @@ export interface CommandContext {
    * Resolves true when the invocation was accepted, false when it was rejected.
    */
   submit: (text: string, extraBlocks?: ContentBlock[], displayText?: string, followUpMessages?: DisplayMessage[], invocationReason?: InvocationReason) => Promise<boolean>
+  isLoopPending?: () => boolean
   handleSubmit: (text: string, invocationReason?: InvocationReason) => void
   toolRegistry: ToolRegistry
   addTokenUsage: (usage: TokenUsage) => void

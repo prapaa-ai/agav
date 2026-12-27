@@ -150,3 +150,34 @@ describe("/effort picker in App", () => {
     } finally { ui.unmount(); }
   });
 });
+
+describe("/cost-efficient in App", () => {
+  const policy = () => vi.mocked(useAgent).mock.calls.at(-1)![11]?.getOptimizationPolicy?.();
+
+  it("turns on and off without changing effort", async () => {
+    const ui = await mount();
+    try {
+      expect(policy()?.source).toBe("unset");
+      await ui.type("/cost-efficient on\r");
+      await vi.waitFor(() => expect(policy()).toMatchObject({ mode: "lean", source: "session" }));
+      await vi.waitFor(() => expect(ui.shown("effort: low · ⚡ Lean")).toBe(true));
+      await ui.type("/cost-efficient off\r");
+      await vi.waitFor(() => expect(policy()?.mode).toBeUndefined());
+      expect(ui.effort()).toBe("low");
+    } finally { ui.unmount(); }
+  });
+
+  it("shows pending changes without mutating the current turn and applies only the last choice", async () => {
+    const ui = await mount({ isLoading: true });
+    try {
+      const initial = policy();
+      await ui.type("/cost-efficient on\r");
+      await vi.waitFor(() => expect(ui.shown("⚡ Lean (pending)")).toBe(true));
+      expect(initial?.mode).toBeUndefined();
+      expect(Object.isFrozen(initial)).toBe(true);
+      ui.finishTurn();
+      await vi.waitFor(() => expect(ui.shown("(pending)")).toBe(false));
+      expect(policy()?.mode).toBe("lean");
+    } finally { ui.unmount(); }
+  });
+});

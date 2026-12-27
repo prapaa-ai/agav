@@ -3,10 +3,13 @@ import { StringDecoder } from "node:string_decoder";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { resolve, join, relative, extname, basename } from "node:path";
 import { platform } from "node:os";
+import { leanFeatureEnabled } from "../agent/optimization.js";
 import type { ToolDefinition, ToolResult } from "./types.js";
 import { FILE_SCAN_SKIP_DIRS } from "../utils/file-scan-directories.js";
 const MAX_FILE_SIZE = 1_048_576; // 1 MB — skip files larger than this
 const DEFAULT_MAX_RESULTS = 100;
+const LEAN_BROAD_MAX_RESULTS = 30;
+const LEAN_INCOMPLETE_HINT = " (results incomplete; narrow path/pattern or increase max_results before concluding absence)";
 const MAX_CONTEXT_LINES = 50;
 
 interface GrepContext {
@@ -506,7 +509,7 @@ export const grepSearchTool: ToolDefinition = {
     },
   },
 
-  async execute(input): Promise<ToolResult> {
+  async execute(input, toolContext): Promise<ToolResult> {
     if (input.files_only !== undefined && typeof input.files_only !== "boolean") {
       return { output: "Invalid files_only: expected a boolean.", isError: true };
     }
@@ -522,7 +525,6 @@ export const grepSearchTool: ToolDefinition = {
     )) {
       return { output: "max_results must be a positive safe integer", isError: true };
     }
-    const limit = requestedLimit ?? DEFAULT_MAX_RESULTS;
     for (const name of ["context_before", "context_after"]) {
       const value = input[name];
       if (value !== undefined && (
@@ -546,9 +548,6 @@ export const grepSearchTool: ToolDefinition = {
     const filesOnly = input.files_only === true;
     const fixedStrings = input.fixed_strings === true;
     const ignoreCase = input.ignore_case === true;
-    const unit = filesOnly ? (limit === 1 ? "file" : "files") : (limit === 1 ? "match" : "matches");
-    const capOrigin = requestedLimit === undefined ? "" : "requested limit of ";
-    const capNotice = `\n... results truncated at ${capOrigin}${limit} ${unit}`;
     const pattern = String(input.pattern);
     const searchPath = resolve(String(input.path ?? "."));
     const include = input.include ? String(input.include) : undefined;
@@ -557,13 +556,26 @@ export const grepSearchTool: ToolDefinition = {
       return { output: "Invalid fixed_strings pattern: patterns may not contain newlines.", isError: true };
     }
 
+    const policy = toolContext?.optimizationPolicy;
+    const useLeanCap = policy?.mode === "lean"
+      && leanFeatureEnabled(policy, "search")
+      && requestedLimit === undefined
+      && include === undefined
+      && exclude === undefined
+      && await stat(searchPath).then((info) => info.isDirectory(), () => false);
+    const limit = requestedLimit ?? (useLeanCap ? LEAN_BROAD_MAX_RESULTS : DEFAULT_MAX_RESULTS);
+    const unit = filesOnly ? (limit === 1 ? "file" : "files") : (limit === 1 ? "match" : "matches");
+    const capOrigin = requestedLimit === undefined ? "" : "requested limit of ";
+    const leanHint = useLeanCap ? LEAN_INCOMPLETE_HINT : "";
+    const capNotice = `\n... results truncated at ${capOrigin}${limit} ${unit}${leanHint}`;
+
     // On Windows, always use the Node.js fallback since grep is not available.
     // On Unix, try native grep first for speed, fall back to Node.js if not found.
     if (platform() !== "win32") {
       try {
         const result = await nativeGrep(pattern, searchPath, include, exclude, filesOnly, fixedStrings, ignoreCase, limit, context);
         const incomplete = result.code !== 0 && result.code !== 1;
-        const partialLine = (requestedLimit !== undefined || filesOnly) && incomplete && !result.stdout.endsWith("\n");
+        const partialLine = (requestedLimit !== undefined || filesOnly || useLeanCap) && incomplete && !result.stdout.endsWith("\n");
         const stdout = partialLine ? result.stdout.slice(0, result.stdout.lastIndexOf("\n") + 1) : result.stdout;
         const lines = stdout.split("\n").filter(Boolean);
         const contextLines = context ? parseNativeContextLines(stdout, result.root, result.relativeRoot) : undefined;
@@ -573,10 +585,10 @@ export const grepSearchTool: ToolDefinition = {
           : lines.slice(0, limit);
         const output = matchCount > limit
           ? limited.join("\n") + (context && !filesOnly && requestedLimit === undefined
-            ? `\n... ${matchCount - limit} more matches`
+            ? `\n... ${matchCount - limit} more matches${leanHint}`
             : capNotice)
           : contextLines ? limited.join("\n") : stdout.replace(/\n$/, "");
-        if ((filesOnly || requestedLimit !== undefined) && incomplete) {
+        if ((filesOnly || requestedLimit !== undefined || useLeanCap) && incomplete) {
           if (result.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" && matchCount >= limit) {
             return { output: limited.join("\n") + capNotice, isError: false };
           }

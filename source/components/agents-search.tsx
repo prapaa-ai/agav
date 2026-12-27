@@ -77,11 +77,13 @@ export function SearchBar({
   searching,
   resultCount,
   itemLabel = "agent",
+  itemLabelPlural = `${itemLabel}s`,
 }: {
   query: string;
   searching: boolean;
   resultCount: number;
   itemLabel?: string;
+  itemLabelPlural?: string;
 }) {
   if (searching) {
     return (
@@ -96,7 +98,7 @@ export function SearchBar({
   return (
     <Box marginBottom={1}>
       <Text>
-        {resultCount} {itemLabel}{resultCount !== 1 ? "s" : ""}
+        {resultCount} {resultCount === 1 ? itemLabel : itemLabelPlural}
         {query && <Text dimColor> matching "{query}"</Text>}
         {!query && <Text dimColor> total</Text>}
       </Text>

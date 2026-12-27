@@ -206,13 +206,13 @@ export class SessionRuntimeStore {
     });
   }
   /** Corrupt individual entries are not discoverable as resumable sessions. Direct reads still throw. */
-  async list(): Promise<SessionRuntimeRecord[]> {
+  async list(idPrefix = ""): Promise<SessionRuntimeRecord[]> {
     let entries: string[];
     try { entries = await fs.readdir(this.root); }
     catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return []; throw error; }
     const ids = entries.filter(id => {
       try { assertSessionRuntimeId(id); } catch { return false; }
-      return id !== "locks";
+      return id !== "locks" && id.startsWith(idPrefix);
     });
     // Read a few runtimes at a time; results keep directory order before sorting.
     const results = await mapWithConcurrency(ids, LIST_CONCURRENCY, id => this.read(id).catch(() => undefined));

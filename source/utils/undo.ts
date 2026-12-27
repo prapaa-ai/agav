@@ -1,8 +1,10 @@
 import { readFile, writeFile, unlink } from "node:fs/promises";
+import { decodeEditableText } from "./editable-text.js";
 
 interface UndoEntry {
   path: string;
-  content: string | null;
+  /** The file's bytes, so that undo also restores a file that is not UTF-8; null for a new file. */
+  content: Buffer | null;
   timestamp: number;
   tool: string;
 }
@@ -11,9 +13,9 @@ const undoStack: UndoEntry[] = [];
 const MAX_UNDO = 20;
 
 export async function pushUndo(path: string, tool: string): Promise<void> {
-  let content: string | null = null;
+  let content: Buffer | null = null;
   try {
-    content = await readFile(path, "utf-8");
+    content = await readFile(path);
   } catch {
     // New file — undo will delete it
   }
@@ -49,7 +51,7 @@ export async function performUndoAt(index: number): Promise<{ path: string; tool
     }
     result = { path: entry.path, tool: entry.tool, deleted: true };
   } else {
-    await writeFile(entry.path, entry.content, "utf-8");
+    await writeFile(entry.path, entry.content);
     result = { path: entry.path, tool: entry.tool };
   }
 
@@ -73,13 +75,14 @@ export async function previewUndoAt(
   if (!entry) return null;
   let current: string | null = null;
   try {
-    current = await readFile(entry.path, "utf-8");
+    current = decodeEditableText(await readFile(entry.path)).text;
   } catch (err) {
     if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
       throw err;
     }
   }
-  return { path: entry.path, tool: entry.tool, restore: entry.content, current };
+  const restore = entry.content && decodeEditableText(entry.content).text;
+  return { path: entry.path, tool: entry.tool, restore, current };
 }
 
 export function getUndoStack(): Array<{ path: string; tool: string; timestamp: number }> {

@@ -7,13 +7,13 @@ import App from "../app.js";
 import { DEFAULT_KEYBINDINGS } from "../config/keybindings.js";
 import { saveStatusBarLayout, type AgavConfig } from "../config/config.js";
 
-const boundary = vi.hoisted(() => ({ customize: undefined as any, saveError: null as Error | null }));
+const boundary = vi.hoisted(() => ({ customize: undefined as any, saveError: null as Error | null, backupPath: undefined as string | undefined }));
 vi.mock("../components/customize-tui.js", () => ({
   CustomizeTUI: (props: unknown) => { boundary.customize = props; return null; },
 }));
 vi.mock("../config/config.js", async original => ({
   ...await original<typeof import("../config/config.js")>(),
-  saveStatusBarLayout: vi.fn(async () => { if (boundary.saveError) throw boundary.saveError; }),
+  saveStatusBarLayout: vi.fn(async () => { if (boundary.saveError) throw boundary.saveError; return boundary.backupPath; }),
 }));
 vi.mock("../providers/registry.js", () => ({ createProvider: () => null }));
 vi.mock("../config/prompt-history.js", () => ({ loadPromptHistory: async () => [], savePromptHistory: vi.fn() }));
@@ -104,4 +104,18 @@ it("replaces an earlier warning rather than stacking a second one", async () => 
     expect(frame).toContain("Could not save the status bar layout (EACCES)");
     expect(frame).not.toContain("/notices");
   });
+});
+
+it("says where a broken config.json was backed up before the layout was saved", async () => {
+  boundary.backupPath = "/home/dev/.agav/config.json.bak-2026-01-02T03-04-05-006Z";
+  try {
+    await withApp(async ui => {
+      await ui.customize(null);
+      const frame = ui.frame();
+      expect(frame).toContain("The invalid config.json was kept as config.json.bak-2026-01-02T03-04-05-006Z");
+      expect(frame).not.toContain("Could not save");
+    });
+  } finally {
+    boundary.backupPath = undefined;
+  }
 });

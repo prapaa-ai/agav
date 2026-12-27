@@ -8,7 +8,7 @@ import { mcpCommand } from "../commands/mcp.js";
 import { MCPAuthenticationRequiredError } from "../mcp/oauth.js";
 import type { AgavConfig } from "../config/config.js";
 import type { CommandContext } from "../commands/types.js";
-vi.mock("../plugins/loader.js", () => ({ loadPlugins: async () => [] }));
+vi.mock("../plugins/loader.js", () => ({ loadPlugins: async () => ({ tools: [], failures: [] }) }));
 vi.mock("../skills/loader.js", () => ({ loadSkills: async () => [], getCachedSkills: () => [] }));
 vi.mock("../skills/improvement.js", () => ({ maybeRunBackgroundImprovement: async () => {} }));
 vi.mock("../agent/planner.js", () => ({ setPlanScope: vi.fn(), ensurePlanFile: async () => {}, clearPlan: async () => {}, loadPlan: async () => null, prunePlans: async () => {}, isPlanActive: () => false }));
@@ -62,7 +62,7 @@ describe("/mcp reconnect", () => {
   });
 
   it("completes the subcommand", () => {
-    expect(mcpCommand.argumentChoices).toEqual(["list", "reconnect", "auth", "logout"]);
+    expect(mcpCommand.argumentChoices).toEqual(["list", "tools", "reconnect", "auth", "logout"]);
   });
 
   it("restarts a server that failed at startup and refreshes the live tool list", async () => {

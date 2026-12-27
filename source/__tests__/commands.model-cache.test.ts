@@ -15,7 +15,7 @@ const { clearModelCatalogCache, fetchAvailableModels, modelCommand } = await imp
 
 import type { CommandContext } from "../commands/types.js";
 import type { AgavConfig } from "../config/config.js";
-import { keyHint } from "../utils/key-labels.js";
+import { formatKeys, keyHint } from "../utils/key-labels.js";
 
 const originalFetch = globalThis.fetch;
 const MINUTE = 60_000;
@@ -332,6 +332,25 @@ describe("model picker refresh", () => {
       expect(messageText(await picker.result)).toBe("Model changed to: claude-c");
     } finally {
       picker.send("\x03");
+    }
+  });
+
+  it("replaces the no-match message when a refresh brings a matching model", async () => {
+    const picker = await openPicker();
+    try {
+      picker.send("claude-b");
+      expect(picker.frame()[3]).toContain('No models match "claude-b"');
+      expect(picker.frame()[4]).toContain(`${formatKeys("ctrl+r")} to refresh`);
+
+      listings.anthropic = ["claude-a", "claude-b"];
+      picker.send("\x12");
+      expect(picker.frame()[3]).toContain('No models match "claude-b"');
+      await vi.waitFor(() => expect(picker.frame()[0]).toContain("(1 of 3)"));
+      expect(picker.frame()[3]).toContain("❯ claude-b");
+      expect(picker.frame().join("\n")).not.toContain("No models match");
+    } finally {
+      picker.send("\x03");
+      await picker.result;
     }
   });
 

@@ -115,6 +115,20 @@ describe("config", () => {
     expect((await mod.loadConfig()).attentionBell).toBe("off");
   });
 
+  it("reads fastModel and deepModel, and lets a project add a provider to the map", async () => {
+    const mod = await import("../config/config.js");
+    readFile.mockImplementation(async (path: any) => {
+      const project = String(path).startsWith(process.cwd());
+      return JSON.stringify(project
+        ? { fastModel: { openai: "gpt-5.4-mini" } }
+        : { fastModel: { ollama: "llama3.2:3b" }, deepModel: "qwen3.8:27b" });
+    });
+
+    const config = await mod.loadConfig();
+    expect(config.fastModel).toEqual({ ollama: "llama3.2:3b", openai: "gpt-5.4-mini" });
+    expect(config.deepModel).toBe("qwen3.8:27b");
+  });
+
   it("documents exitSummary in the template and leaves it off by default", async () => {
     readFile.mockImplementation(async () => {
       throw Object.assign(new Error("missing"), { code: "ENOENT" });

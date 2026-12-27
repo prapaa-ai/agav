@@ -5,6 +5,16 @@
 
 import type { SubagentProgress } from "./subagent-types.js";
 import type { AgentEvent } from "./loop.js";
+import { subscribeToAnimationClock } from "../ink/index.js";
+
+function endsWithBrace(s: string): boolean {
+  for (let i = s.length - 1; i >= 0; i--) {
+    const c = s.charCodeAt(i);
+    if (c === 32 || c === 9 || c === 10 || c === 13) continue;
+    return c === 125;
+  }
+  return false;
+}
 
 /**
  * Creates a progress tracker for a single agent invocation.
@@ -44,21 +54,21 @@ export function makeAgentProgressTracker(
     setState((prev) => [...prev, entry]);
   }
 
-  // Throttle state updates to ~15 fps.  High-frequency events like
-  // streaming_text accumulate updaters that are flushed on a timer;
+  // Throttle state updates to animation-clock ticks. High-frequency events
+  // like streaming_text/deltas accumulate updaters that flush on the next tick;
   // terminal events (turn_complete, error, assistant_message_complete)
   // flush immediately so the UI reflects completion without delay.
-  const THROTTLE_MS = 66; // ~15 fps
   let pendingUpdaters: Array<(entry: SubagentProgress) => SubagentProgress> = [];
-  let flushTimer: ReturnType<typeof setTimeout> | null = null;
+  let unsubscribe: (() => void) | undefined;
 
   function scheduleFlush() {
-    if (flushTimer !== null) return;
-    flushTimer = setTimeout(flushUpdates, THROTTLE_MS);
+    if (unsubscribe) return;
+    unsubscribe = subscribeToAnimationClock(flushUpdates);
   }
 
   function flushUpdates() {
-    flushTimer = null;
+    unsubscribe?.();
+    unsubscribe = undefined;
     if (pendingUpdaters.length === 0) return;
     const updaters = pendingUpdaters;
     pendingUpdaters = [];
@@ -72,7 +82,7 @@ export function makeAgentProgressTracker(
     );
   }
 
-  /** Queue an update — flushed on the next throttle tick. */
+  /** Queue an update — flushed on the next animation-clock tick. */
   function update(updater: (entry: SubagentProgress) => SubagentProgress) {
     pendingUpdaters.push(updater);
     scheduleFlush();
@@ -81,10 +91,6 @@ export function makeAgentProgressTracker(
   /** Queue an update and flush everything immediately. */
   function updateNow(updater: (entry: SubagentProgress) => SubagentProgress) {
     pendingUpdaters.push(updater);
-    if (flushTimer !== null) {
-      clearTimeout(flushTimer);
-      flushTimer = null;
-    }
     flushUpdates();
   }
 
@@ -114,8 +120,9 @@ export function makeAgentProgressTracker(
           toolCalls: e.toolCalls.map((tc) => {
             if (tc.toolCallId !== event.toolCallId) return tc;
             const argsJson = (tc.argsJson ?? "") + event.argsJson;
+            if (!endsWithBrace(argsJson)) return { ...tc, argsJson };
             try {
-              return { ...tc, argsJson, input: JSON.parse(argsJson) };
+              return { ...tc, argsJson, input: JSON.parse(argsJson) as Record<string, unknown> };
             } catch {
               return { ...tc, argsJson };
             }
@@ -139,8 +146,14 @@ export function makeAgentProgressTracker(
               .find(({ tc }) => tc.toolName === event.toolName && tc.status === "running")?.i ?? -1;
           return {
             ...e,
-            toolCalls: e.toolCalls.map((tc, i) => i === index
-              ? { ...tc, status: event.isError ? "error" : "done", result: event.output, diffLines: event.diffLines } : tc),
+            toolCalls: e.toolCalls.map((tc, i) => {
+              if (i !== index) return tc;
+              let input = tc.input;
+              if (tc.argsJson && Object.keys(input).length === 0 && tc.argsJson.trim() !== "{}") {
+                try { input = JSON.parse(tc.argsJson) as Record<string, unknown>; } catch { }
+              }
+              return { ...tc, input, status: event.isError ? "error" : "done", result: event.output, diffLines: event.diffLines };
+            }),
           };
         });
         break;

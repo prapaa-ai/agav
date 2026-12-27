@@ -16,6 +16,7 @@ const { clearModelCatalogCache, fetchAvailableModels, findMatchingModels, modelC
 import type { CommandContext } from "../commands/types.js";
 import type { AgavConfig } from "../config/config.js";
 import { ToolRegistry } from "../tools/registry.js";
+import { formatKeys } from "../utils/key-labels.js";
 
 const originalFetch = globalThis.fetch;
 
@@ -127,7 +128,11 @@ async function openSharedIdPicker(provider: AgavConfig["provider"], model: strin
   const output = () => stdout.write.mock.lastCall?.[0] as string;
   const rows = () => output().split("\r\n")
     .filter((line) => !line.includes("Select provider") && (line.includes("-model") || line.includes("claude-demo")));
-  return { rows, output, context, result, finish: () => stdin.emit("data", Buffer.from("\x1b")) };
+  return {
+    rows, output, context, result,
+    send: (input: string) => stdin.emit("data", Buffer.from(input)),
+    finish: () => stdin.emit("data", Buffer.from("\x1b")),
+  };
 }
 
 describe("model picker active row", () => {
@@ -181,6 +186,74 @@ describe("model picker active row", () => {
       expect(active[0]).not.toContain("[anthropic]");
     } finally {
       finish();
+      await result;
+    }
+  });
+});
+
+describe("model picker with no matching models", () => {
+  it("says that no models match the filter and how to recover", async () => {
+    const { context, stdout, stdin, result, send } = await openPicker();
+    const frame = () => (stdout.write.mock.lastCall?.[0] as string).split("\r\n");
+    try {
+      const height = frame().length;
+      send("coder");
+      expect(frame()).toHaveLength(height);
+      expect(frame()[3]).toContain("❯ vendor/coder-demo");
+      expect(frame().join("\n")).not.toContain("No models match");
+
+      send("zz");
+      expect(frame()).toHaveLength(height);
+      expect(frame()[0]).toContain("(0 of 2)");
+      expect(frame()[2]).toContain("Filter: coderzz");
+      expect(frame()[3]).toContain('No models match "coderzz"');
+      expect(frame()[4]).toContain(
+        `${formatKeys("backspace")} to edit · ${formatKeys("ctrl+r")} to refresh · ${formatKeys("escape")} to cancel`,
+      );
+
+      send("\r");
+      send("\x1b[<0;8;4M\x1b[<0;8;4m");
+      expect(stdin.listenerCount("data")).toBe(1);
+      expect(context.setModel).not.toHaveBeenCalled();
+
+      send("\x7f\x7f");
+      expect(frame()).toHaveLength(height);
+      expect(frame()[3]).toContain("❯ vendor/coder-demo");
+      expect(frame().join("\n")).not.toContain("No models match");
+      send("\r");
+      expect(messageText(await result)).toContain("Model changed to: vendor/coder-demo");
+    } finally {
+      send("\x03");
+      await result;
+    }
+  });
+
+  it("leaves the refresh key out of the hint when the picker cannot refresh", async () => {
+    const { output, result, send, finish } = await openSharedIdPicker("anthropic", "claude-demo", "shared-model");
+    try {
+      send("zz");
+      expect(output()).toContain('No models match "zz"');
+      expect(output()).toContain(`${formatKeys("backspace")} to edit · ${formatKeys("escape")} to cancel`);
+      expect(output()).not.toContain("refresh");
+    } finally {
+      finish();
+      await result;
+    }
+  });
+
+  it("puts the message and the hint on one line when the list is one row tall", async () => {
+    const { stdout, result, send } = await openPicker(["claude-demo"], 9);
+    const frame = () => (stdout.write.mock.lastCall?.[0] as string).split("\r\n");
+    try {
+      send("coder");
+      const height = frame().length;
+      expect(frame()[3]).toContain("❯ vendor/coder-demo");
+      send("zz");
+      expect(frame()).toHaveLength(height);
+      expect(frame()[3]).toContain(`No models match "coderzz" · ${formatKeys("backspace")} to edit`);
+      expect(frame()[3]).toContain(`${formatKeys("escape")} to cancel`);
+    } finally {
+      send("\x03");
       await result;
     }
   });

@@ -3,7 +3,7 @@ import { formatMidTurnSafeCommands } from "./mid-turn.js";
 import { findClosest } from "../utils/suggestions.js";
 
 const CATEGORIES: Record<string, string[]> = {
-  "Chat": ["clear", "new", "model", "effort", "fast", "deep", "compact", "status", "ps", "export", "copy", "open", "voice"],
+  "Chat": ["clear", "new", "model", "effort", "cost-efficient", "fast", "deep", "compact", "status", "ps", "export", "copy", "open", "voice"],
   "Sessions": ["resume", "history", "search", "search-history", "branch", "name", "detach"],
   "Agents": ["agents", "agent"],
   "Skills": ["skills"],

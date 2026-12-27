@@ -129,7 +129,7 @@ describe("save_memory announcement", () => {
   });
 
   it("keeps the /forget hint out of model-visible memoryTool output", async () => {
-    const spy = vi.spyOn(memoryConfig, "saveMemory").mockResolvedValue("prefer-tabs");
+    const spy = vi.spyOn(memoryConfig, "writeMemory").mockResolvedValue({ id: "prefer-tabs", updated: false });
     try {
       const res = await memoryTool.execute(sampleInput);
       expect(res.isError).toBe(false);

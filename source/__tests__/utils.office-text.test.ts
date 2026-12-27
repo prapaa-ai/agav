@@ -72,6 +72,39 @@ describe("utils/office-text", () => {
     expect(sections).toEqual([]);
   });
 
+  it("reads the text after an empty run", () => {
+    const { sections: word } = extractDocxText(docx(
+      `<w:p><w:r><w:t/></w:r><w:r><w:t xml:space="preserve"/></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>Total</w:t></w:r></w:p>`,
+    ));
+    const { sections: slides } = extractPptxText(zipSync({
+      "ppt/slides/slide1.xml": strToU8(`<p:sld xmlns:a="x"><a:p><a:r><a:t/></a:r><a:r><a:rPr b="1"/><a:t>First point</a:t></a:r></a:p></p:sld>`),
+    }));
+
+    expect(word).toEqual(["Total"]);
+    expect(slides).toEqual(["First point"]);
+  });
+
+  it("reads a text box once, on its own lines", () => {
+    const box = (inner: string) => `<w:txbxContent><w:p><w:r><w:t>${inner}</w:t></w:r></w:p></w:txbxContent>`;
+    const shape = (text: string, nested = "") =>
+      `<mc:AlternateContent><mc:Choice Requires="wps">${box(text)}${nested}</mc:Choice>` +
+      `<mc:Fallback>${box(text)}${nested}</mc:Fallback></mc:AlternateContent>`;
+    const { sections } = extractDocxText(docx(
+      `<w:p w:rsidR="1"><w:r><w:t>Before</w:t></w:r><w:r>${shape("Outer box", shape("Inner box"))}</w:r><w:r><w:t>After</w:t></w:r></w:p>` +
+      `<w:p><mc:AlternateContent><mc:Choice Requires="x"><w:t>Kept</w:t></mc:Choice><mc:Fallback/></mc:AlternateContent></w:p>`,
+    ));
+
+    expect(sections[0]).toBe("Before\nOuter box\nInner box\nAfter\nKept");
+  });
+
+  it("keeps non-breaking hyphens and carriage returns", () => {
+    const { sections } = extractDocxText(docx(
+      `<w:p><w:r><w:t>555</w:t><w:noBreakHyphen/><w:t>0134</w:t><w:cr/><w:t>Next line</w:t></w:r></w:p>`,
+    ));
+
+    expect(sections[0]).toBe("555-0134\nNext line");
+  });
+
   it("strips whitespace-only paragraphs", () => {
     const { sections } = extractDocxText(docx(
       `<w:p><w:r><w:t>Hello</w:t></w:r></w:p>` +

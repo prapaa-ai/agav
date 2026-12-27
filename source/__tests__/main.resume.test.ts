@@ -100,6 +100,7 @@ describe("resume ID selection", () => {
     vi.mocked(loadResumableSession).mockResolvedValue(selected);
     process.argv.push("--resume", id);
     await expect(main()).rejects.toBe(exited);
+    expect(listResumableSessions).toHaveBeenCalledWith(id);
     expect(loadResumableSession).toHaveBeenCalledWith(selected.id);
     expect(vi.mocked(render).mock.calls[0]![0]).toHaveProperty("props.resumeSessionId", selected.id);
     const context = { loadSession: vi.fn(), setModel: vi.fn(), setProvider: vi.fn(), config: {} };

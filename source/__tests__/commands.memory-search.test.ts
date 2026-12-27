@@ -6,6 +6,7 @@ vi.mock("../config/memory.js", async (importActual) => ({
   ...(await importActual<typeof import("../config/memory.js")>()),
   loadMemories: vi.fn(async () => []),
   saveMemory: vi.fn(),
+  writeMemory: vi.fn(),
   renameMemory: vi.fn(),
   deleteMemory: vi.fn(),
   deleteAllMemories: vi.fn(),
@@ -15,7 +16,7 @@ vi.mock("../config/memory.js", async (importActual) => ({
 import { memoryCommand } from "../commands/memory.js";
 import { CommandRegistry } from "../commands/registry.js";
 import type { CommandContext } from "../commands/types.js";
-import { deleteAllMemories, deleteMemory, loadMemories, renameMemory, saveMemory, searchMemories } from "../config/memory.js";
+import { deleteAllMemories, deleteMemory, loadMemories, renameMemory, saveMemory, searchMemories, writeMemory } from "../config/memory.js";
 
 const memory = (name: string, description: string, content: string, type: MemoryEntry["type"] = "project"): MemoryEntry => ({
   name,
@@ -136,6 +137,7 @@ describe("/memory search", () => {
   it("never writes to the memory store", async () => {
     await run("search tabs");
     expect(saveMemory).not.toHaveBeenCalled();
+    expect(writeMemory).not.toHaveBeenCalled();
     expect(deleteMemory).not.toHaveBeenCalled();
     expect(deleteAllMemories).not.toHaveBeenCalled();
   });
@@ -154,6 +156,7 @@ describe("/memory show", () => {
     expect(result).toContain(entry.description);
     expect(result).toContain(entry.content);
     expect(saveMemory).not.toHaveBeenCalled();
+    expect(writeMemory).not.toHaveBeenCalled();
     expect(deleteMemory).not.toHaveBeenCalled();
   });
 

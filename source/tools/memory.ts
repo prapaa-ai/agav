@@ -1,5 +1,5 @@
 import type { ToolDefinition, ToolResult } from "./types.js";
-import { saveMemory, type MemoryType } from "../config/memory.js";
+import { writeMemory, type MemoryType } from "../config/memory.js";
 
 const VALID_TYPES = new Set<MemoryType>(["user", "feedback", "project", "reference"]);
 
@@ -54,7 +54,8 @@ export const memoryTool: ToolDefinition = {
     }
 
     try {
-      const id = await saveMemory({ name, description, type, content });
+      const { id, updated } = await writeMemory({ name, description, type, content }, "replace");
+      if (updated) return { output: `Updated memory ${name}`, isError: false };
       return { output: `Memory saved: ${name} (${id})`, isError: false };
     } catch (err) {
       return {
