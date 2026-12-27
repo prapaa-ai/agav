@@ -1,8 +1,9 @@
 packages: []
 
-# Force patched versions of transitive deps with high or critical advisories
+# Force patched versions of transitive deps with advisories
 # (zod GHSA-mrhx-c7xc-m3w5, body-parser GHSA-27r3-jxmh-p828,
-# cross-spawn GHSA-ghv9-86vm-4v8m, vite GHSA-p4f5-76q4-ffq7).
+# cross-spawn GHSA-ghv9-86vm-4v8m, vite GHSA-p4f5-76q4-ffq7,
+# hono GHSA-fchq-xxfc-3c5m).
 # These remediate rather than suppress: pnpm audit reports no known
 # vulnerabilities. Remove an entry once every dependent requires a
 # patched version on its own.
@@ -13,10 +14,11 @@ overrides:
   zod: 4.6.7
   body-parser: 2.4.0
   cross-spawn: 7.1.2
+  hono: 4.13.28
   # vite is vitest's auto-installed peer, so no manifest pins it. vitest's
   # peer range (^6.4.0 || ^7.0.0 || ^8.0.0) still admits vulnerable
-  # releases; 8.4.4 is the latest 8.x and unaffected by GHSA-p4f5-76q4-ffq7.
-  vite: 8.4.4
+  # releases; 8.4.6 is the latest 8.x and unaffected by GHSA-p4f5-76q4-ffq7.
+  vite: 8.4.6
 
 allowBuilds:
   esbuild: true

@@ -12,6 +12,7 @@ order: 2
 agav                         # Interactive terminal UI
 agav run "prompt"            # Non-interactive agent mode with dynamic context
 agav -P "prompt"             # Print one final response and exit
+agav app-server --stdio      # Long-lived JSON-RPC 2.0 server over stdio
 agav update [version]        # Update the installed release
 ```
 
@@ -69,6 +70,10 @@ Registered overrides also propagate privately to interactive session workers, us
 | `--ollama-api-key` | Ollama bearer token |
 | `--print`, `-P` | Print mode |
 | `--stream` | Stream print-mode response text |
+| `--output-format <format>` | Headless output format for `run` and `--print`/`-P`: `text` (default), `json`, or `stream-json` (NDJSON `v: 1` events). `stream-json` cannot be combined with `--stream` or `--output-schema`. |
+| `--input-format <format>` | Headless stdin format for `run` and `--print`/`-P`: `text` (default) or `stream-json` (NDJSON `message`, `command`, and `control` events). |
+| `--include-partial-messages` | Accepted with `--output-format stream-json` (`streaming_text` and `thinking` deltas are emitted by default). |
+| `--replay-user-messages` | Re-emit user inputs as `{v:1, type:"message", role:"user", text}` lines in `stream-json` mode. |
 | `--output-schema <json\|@file>` | Validate print-mode output against JSON Schema |
 | `--permission <json>` | JSON tool policy for `agav run` (distinct from the interactive [`/permission`](/reference/slash-commands) session mode) |
 | `--max-turns <number>` | Limit the number of agent iterations per prompt in interactive, print, and run modes |
@@ -86,8 +91,22 @@ Registered overrides also propagate privately to interactive session workers, us
 | `--version`, `-v` | Print the version |
 | `--help`, `-h` | Print help |
 
-Both `--option value` and `--option=value` are accepted for provider, model, effort, Ollama values, output schema, permissions, and max turns  and provider idle timeout. 
+Both `--option value` and `--option=value` are accepted for provider, model, effort, Ollama values, output/input formats, output schema, permissions, max turns, and provider idle timeout.
 `--config` accepts `--config key=value` and `--config=key=value`; `-c` takes its `key=value` argument as a single token.
+
+### Streaming JSON I/O
+
+For programmatic automation and SDK consumers, `agav -P` and `agav run` accept `--output-format` and `--input-format`:
+
+```bash
+agav -P --output-format json "summarize this repository"
+agav -P --output-format stream-json "list the main modules"
+agav -P --input-format stream-json --output-format stream-json < events.ndjson
+```
+
+- **`--output-format json`** writes a single versioned `result` JSON object (`{ v: 1, type: "result", status, text, usage, durationMs, error?, structuredOutput? }`) to `stdout`; composes with `--output-schema`.
+- **`--output-format stream-json`** writes one versioned (`v: 1`) JSON object per line to `stdout` for each agent event (`streaming_text`, `thinking`, `tool_call_start`, `tool_call_input_delta`, `tool_output`, `tool_result` with `diffLines`, `hook_start`, `hook_end`, `usage`, `retry`, `compacted`, `planning`, `steer_applied`, `assistant_message_complete`, `turn_complete`, `error`), ending with a `result` line. Diagnostics stay on `stderr`.
+- **`--input-format stream-json`** reads NDJSON events from `stdin`: `{"type":"message","text":"..."}` (queued sequentially across turns), `{"type":"command","command":"/clear"|"/compact"}`, and `{"type":"control","action":"abort"|"shutdown"}`.
 
 ## Startup provider and model selection
 

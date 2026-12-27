@@ -6,7 +6,7 @@ order: 4
 
 # Configuration
 
-Agav merges defaults, `~/.agav/config.json`, and `./.agav/config.json` in that order. Environment variables then override provider credentials and Ollama address settings, `-c key=value` session overrides layer on top of the result, dedicated CLI flags win over those, and organization-managed policy wins over everything (see Precedence).
+Agav merges defaults, `~/.agav/config.json`, and `./.agav/config.json` in that order. Environment variables then override provider credentials and Ollama address settings, `-c key=value` session overrides layer on top of the result, dedicated CLI flags win over those, and organization-managed policy wins over everything (see Precedence). If a config file contains invalid JSON or a non-object root value, Agav warns on startup instead of silently ignoring it, and backs up a broken global config to `config.json.bak-<timestamp>` before overwriting it on save.
 
 ## Precedence
 
@@ -86,6 +86,7 @@ Because the key fields are removed from project config, a value like `openaiApiK
 | `attentionBell` | Default `"off"`: never ring. `"approvals"` writes a terminal bell (`\x07`) when a tool confirmation becomes pending, which most terminals turn into a tab badge, dock bounce or notification. It doesn't ring for a confirmation within 10 seconds of answering the previous one, such as the next tool call in the same response. `"always"` also rings when a turn longer than 30 seconds finishes or fails (not when you cancel it). Only rings when stdout is a TTY in an interactive session, never in print mode (`-P`) or `agav run` |
 | `exitSummary` | Default `false`: print a one-line summary of the session (duration, turns, files edited, token usage) above the resume hint when an interactive session exits |
 | `effort` | `minimal`, `low`, `medium`, `high`, or `max`; invalid values fall back to `medium` |
+| `optimizationMode` | `"lean"` to enable cost-efficient mode by default, or omit to leave it off. Global config only (`~/.agav/config.json`); ignored in project config. Also toggleable with [`/cost-efficient`](/reference/slash-commands) or `--cost-efficient`. |
 | `maxTokens` | Maximum output tokens per model response |
 | `maxIterations` | Maximum agent/tool iterations per prompt; must be a positive integer; can be overridden at startup with `--max-turns` or `-c maxIterations` for the current session |
 | `errorRetries` | Maximum retries after a transient provider failure (default `5`, `0` disables retries). Agav retries HTTP 408, 409, 429 and 5xx unless `x-should-retry` overrides the status. It honors delays up to two minutes and returns the error immediately for longer waits. It never replays partial output or tool calls. |

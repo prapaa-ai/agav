@@ -84,8 +84,9 @@ Run `/permission` to switch from read-only to **ask** mode, then:
 
 Paying frontier-model prices to grep files, read stack traces, and retry failing builds burns money fast. Agav cuts spend at two layers—while giving you **single-harness observability** across every provider you use:
 
-1. **Right-size the model mid-session:** Configure `/fast` (local Ollama, Flash, or budget API models) for codebase exploration and boilerplate, then hit `/deep` (Claude, GPT, or Gemini frontier models) for the hard architectural diff—**without losing session context, plans, or tool history**.
-2. **Harness-level token discipline:**
+1. **Right-size the model mid-session:** Configure `/fast` (`fastModel`) and `/deep` (`deepModel`) per provider—e.g. local Ollama, Flash, or budget API models for exploration and frontier Claude, GPT, or Gemini models for hard architectural diffs—**without losing session context, plans, or tool history**.
+2. **Harness-level token discipline (`/cost-efficient`):**
+   * **Cost-efficient (Lean) mode:** Toggle `/cost-efficient on` (or `agav --cost-efficient`) for cache-aware read previews, bounded searches, and cheaper read-only subagent routing.
    * **97% prompt cache reuse** (measured in our Terminal-Bench 2.1 study) to avoid paying fresh-input rates on repeated repo context.
    * **Isolated subagents** so noisy file exploration doesn't bloat your primary context window.
    * **Repair-loop interruption & retry caps** to stop agents from burning $5 repeating the same broken fix.
@@ -119,10 +120,10 @@ How much does the **harness alone** affect your bill? In our [Terminal-Bench 2.1
 ## Built for Real Engineering Workflows
 
 * **OS-level per-tool sandboxing:** Commands run inside macOS Seatbelt, Linux Bubblewrap, or Windows Restricted Token with granular approval (`ask`, `auto-accept`, `deny-writes`)—not an all-or-nothing shell toggle.
-* **Scriptable CI & pipelines:** Run headless with per-tool permissions and optional JSON Schema output:
+* **Scriptable CI, SDK & IDE integration:** Run headless with per-tool permissions, optional JSON Schema output, streaming NDJSON I/O (`--output-format json|stream-json`, `--input-format stream-json`), or a long-lived JSON-RPC 2.0 server (`agav app-server --stdio`):
   ```bash
   agav run "Explain how this project is built. Do not modify any files."
-  cat error.log | agav -P "Explain this error and suggest a fix."
+  cat error.log | agav -P --output-format stream-json "Explain this error and suggest a fix."
   ```
 * **Sessions that survive:** Resume, branch, search, export, `/undo`, and persist cross-session project memory.
 * **Reusable skills:** Turn team debugging routines and repo rules into portable skills shared across teammates and CI—regardless of which model wins next quarter.

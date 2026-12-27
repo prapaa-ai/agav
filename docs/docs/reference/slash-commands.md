@@ -54,7 +54,7 @@ Ordinary immediate slash dispatch requires **no pending attachments**. With atta
 
 | Command | Purpose |
 | --- | --- |
-| `/resume [id]` | Open the saved/live session picker or resume one by ID or prefix match, including worker progress and pending approvals. An ambiguous prefix lists up to 10 matching IDs without loading a session. |
+| `/resume [id]` | Open the saved/live session picker or resume one by ID or prefix match, including worker progress and pending approvals. Navigate long lists with `Home`, `End`, `PgUp`, and `PgDn` (also while searching). An ambiguous prefix lists up to 10 matching IDs without loading a session. |
 | `/history [list [--limit <count>]]` | Browse saved sessions, or list them in plain text with an optional limit. |
 | `/detach` | Close the UI while the current worker-owned turn continues locally. Requires `backgroundJobsEnabled: true` before starting the task; the configurable `detachSession` shortcut (default Ctrl+D) also works at approval prompts. See [Detached sessions](/features/detached-sessions). |
 | `/search [--limit N] <query>` | Search saved session messages, names, and titles. Shows up to 10 sessions by default. Use `--limit` to show 1–100. Alias: `/search-history`. |
@@ -72,7 +72,7 @@ Ordinary immediate slash dispatch requires **no pending attachments**. With atta
 | `/schedule update <id> [--cron "<five-field cron>"] [--prompt <text>]` | Change the cron expression, prompt, or both. At least one flag is required. Use the full ID or a unique prefix; exact matches take precedence, and ambiguous prefixes are rejected. See [Automation](/workflows/automation#schedule-persistent-tasks) for examples. |
 | `/job` | Open the background-jobs manager (requires `backgroundJobsEnabled`). Subcommands: `list`, `poll <id>`, `log <id> [--stderr] [--tail N]`, `stop <id>`, `schedule list\|create\|revoke`, and `capabilities`. See [Background jobs](/features/background-jobs). |
 | `/watch <path\|glob> <command>` | Run a shell command after matching files change. `/watch stop` cancels it; glob patterns are supported. |
-| `/undo`, `/undo list`, `/undo show <n>` | Revert the most recent tracked file change, inspect the current in-memory undo stack, or preview the diff that reverting entry `<n>` would apply. Unknown arguments show usage without changing files or consuming an undo entry. |
+| `/undo`, `/undo list`, `/undo show <n>` | Revert the most recent tracked file change (`write_file`, `edit_file`, or `edit_notebook`), inspect the current in-memory undo stack, or preview the diff that reverting entry `<n>` would apply. Unknown arguments show usage without changing files or consuming an undo entry. |
 
 ## Memory and skills
 
@@ -109,6 +109,15 @@ Ordinary immediate slash dispatch requires **no pending attachments**. With atta
 | --- | --- |
 | `/customize` | Open the customization interface to show, hide, and reorder footer (status bar) segments. Use the mouse wheel to move through entries, left-click an entry to open/select it, and left-click a checkbox to toggle it. Changes apply to the footer live and persist across sessions in the `statusBar` config field. If saving fails, a warning appears and the layout applies to this session only. Interactive terminal sessions only. |
 
+## Integrations
+
+| Command | Purpose |
+| --- | --- |
+| `/mcp`, `/mcp list` | List configured MCP servers and their connection state. |
+| `/mcp tools <name>` | List the allowlist tool names and first-line descriptions for a connected MCP server (works mid-turn). |
+| `/mcp reconnect <name>` | Restart a configured MCP server and refresh its live tool list. |
+| `/mcp auth <name>`, `/mcp logout <name>` | Sign in to a remote MCP server in your browser or remove its cached OAuth credentials. |
+
 ## Account
 
 | Command | Purpose |
@@ -120,7 +129,7 @@ Ordinary immediate slash dispatch requires **no pending attachments**. With atta
 
 | Command | Purpose |
 | --- | --- |
-| `/debug` | Show conversation, plan, sandbox, token, plugin, MCP, undo, and memory state. |
+| `/debug` | Show conversation, plan, sandbox, token, plugin (loaded and failed/rejected), MCP, undo, and memory state. |
 | `/changelog [on\|off\|status]` | Show release notes from the latest update. Agav also shows the changelog automatically once on the first launch after an update. `/changelog off` stops that automatic display and `/changelog on` restores it; the choice persists across sessions. `/changelog status` reports the current choice without changing it or fetching notes. Bare `/changelog` shows the notes either way. |
 | `/exit` | Save the current session and exit Agav. |
 
