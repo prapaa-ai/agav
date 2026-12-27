@@ -1312,6 +1312,13 @@ export default class Ink {
 				bottom = Math.min(bottom, (parent.internal_y ?? 0) + (parent.internal_height ?? 0) - 1);
 			}
 		}
+		// A bottom overlay hides the content rows beneath it. Excluding them keeps
+		// its text out of captured rows, so its appearing or disappearing while
+		// scrolling isn't mistaken for a content change that cancels the selection.
+		const overlay = node.internal_scroll?.overlay?.();
+		if (overlay?.internal_y !== undefined && (overlay.internal_height ?? 0) > 0) {
+			bottom = Math.min(bottom, overlay.internal_y - 1);
+		}
 		return {top, bottom};
 	}
 

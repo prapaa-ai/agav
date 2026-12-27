@@ -282,6 +282,10 @@ export default function ScrollBox({
 				setOffset(next);
 				return true;
 			},
+			// The marker covers content rows; selection must not treat its text as content.
+			// Read it from the DOM rather than a ref: Ink renders during commit, before
+			// refs attach, so a ref would miss the frame on which the marker appears.
+			overlay: () => (node.childNodes.find(child => child !== content) as DOMElement | undefined) ?? null,
 		};
 		return () => { delete node.internal_scroll; };
 	}, [maxScroll, setOffset]);

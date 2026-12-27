@@ -90,6 +90,8 @@ export type DOMElement = {
 	internal_scroll?: {
 		content: DOMElement;
 		scrollBy: (lines: number) => boolean;
+		/** Overlay drawn over the viewport's bottom rows (e.g. a jump-to-bottom marker), if mounted. */
+		overlay?: () => DOMElement | null;
 	};
 
 	// Mouse support additions for the agav Ink fork.
