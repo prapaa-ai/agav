@@ -5,6 +5,7 @@ import { ensureDir } from "../utils/fs.js";
 import { decrypt, encrypt, isEncrypted } from "../utils/encrypt.js";
 import { loadOrgPolicy, applyOrgConfig, applyGatewayToken } from "./org-config.js";
 import { defaultModelForProvider } from "./provider-defaults.js";
+import { isOptimizationMode, type OptimizationMode, type OptimizationSource } from "../agent/optimization.js";
 
 export type PermissionMode = "ask" | "auto-accept" | "deny-writes";
 export type EffortLevel = "minimal" | "low" | "medium" | "high" | "max";
@@ -81,6 +82,9 @@ export interface AgavConfig {
   ollamaApiKey?: string;
   systemPrompt?: string;
   effort: EffortLevel;
+  /** Effective user or invocation preference; session overrides are kept separately. */
+  optimizationMode?: OptimizationMode;
+  optimizationSource?: Exclude<OptimizationSource, "session">;
   maxTokens: number;
   maxIterations: number;
   errorRetries: number;
@@ -663,6 +667,9 @@ const PROJECT_CONFIG_DENY = new Set<string>([
   "deepseekApiKey",
   "geminiApiKey",
   "permissionMode",
+  // A workspace cannot choose a spending policy or claim a trusted source.
+  "optimizationMode",
+  "optimizationSource",
   // A repository must not be able to disable sandbox enforcement, re-enable
   // network egress for sandboxed commands, or re-enable/pause headless
   // automation (decisions D1, D8).
@@ -738,6 +745,16 @@ export function validateProviderIdleTimeout(value: unknown): number | undefined 
   throw new Error(
     `Invalid providerIdleTimeout: "${String(value)}". providerIdleTimeout must be a positive integer in milliseconds (1–2147483647) or "disabled".`,
   );
+}
+
+/** Read this setting directly from trusted user preferences, never the merged config. */
+function applyUserOptimizationMode(config: AgavConfig, userConfig: Partial<AgavConfig>): void {
+  const mode = Object.hasOwn(userConfig, "optimizationMode") ? userConfig.optimizationMode : undefined;
+  if (mode !== undefined && !isOptimizationMode(mode)) {
+    throw new Error('Invalid optimizationMode in ~/.agav/config.json: expected "lean". Remove the key to leave optimization unset.');
+  }
+  config.optimizationMode = mode;
+  config.optimizationSource = mode === undefined ? "unset" : "user";
 }
 
 function sanitizeConfig(merged: AgavConfig): void {
@@ -819,6 +836,7 @@ export async function loadGlobalConfig(): Promise<AgavConfig> {
     { ...DEFAULT_CONFIG } as unknown as Record<string, unknown>,
     globalConfig as unknown as Record<string, unknown>,
   ) as unknown as AgavConfig;
+  applyUserOptimizationMode(merged, globalConfig);
   sanitizeConfig(merged);
   return merged;
 }
@@ -871,6 +889,7 @@ export async function loadConfig({ writeTemplate = true } = {}): Promise<AgavCon
     projectConfig as unknown as Record<string, unknown>,
   ) as unknown as AgavConfig;
 
+  applyUserOptimizationMode(merged, globalConfig);
   sanitizeConfig(merged);
 
   // Treat allowed tools as additive so projects can extend, not erase, a user's global allowlist.
@@ -1048,6 +1067,12 @@ export async function saveConfig(config: AgavConfig): Promise<string | undefined
       }
     }
 
+    // Only saveOptimizationMode may change the stored preference. Even a live
+    // config with source "user" can be stale after a concurrent preference save.
+    delete out.optimizationSource;
+    delete out.optimizationMode;
+    if (Object.hasOwn(existing, "optimizationMode")) out.optimizationMode = existing.optimizationMode;
+
     // A session-supplied credential was already restored above (or dropped);
     // never encrypt it over the stored value.
     if (anthropicApiKey && !overridden.has("anthropicApiKey")) out.anthropicApiKey = encrypt(anthropicApiKey);
@@ -1193,6 +1218,19 @@ export async function saveStatusBarLayout(
       stored.statusBar = layout;
     }
     // Preserve stored values; the temp+rename write stays atomic.
+    await writeConfigAtomic(stored);
+    return backupPath;
+  });
+}
+
+/** Save an explicitly chosen user preference without persisting any live config. */
+export async function saveOptimizationMode(mode: OptimizationMode | undefined): Promise<string | undefined> {
+  if (mode !== undefined && !isOptimizationMode(mode)) throw new Error('optimizationMode must be "lean".');
+  return withConfigLock(async () => {
+    const { stored, backupPath } = await readStoredConfig();
+    if (mode === undefined) delete stored.optimizationMode;
+    else stored.optimizationMode = mode;
+    delete stored.optimizationSource;
     await writeConfigAtomic(stored);
     return backupPath;
   });
