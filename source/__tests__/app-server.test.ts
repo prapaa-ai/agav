@@ -1,4 +1,4 @@
-import { PassThrough } from "node:stream";
+import { PassThrough, Writable } from "node:stream";
 import { describe, expect, it } from "vitest";
 import { createAppServerDispatcher } from "../app-server/dispatcher.js";
 import { JSON_RPC_ERROR_CODES, PROTOCOL_VERSION } from "../app-server/protocol.js";
@@ -338,5 +338,55 @@ describe("runStdioServer", () => {
         capabilities: {},
       },
     });
+  });
+
+  it("exits 0 on EPIPE without writing to stderr", async () => {
+    const stdin = new PassThrough();
+    const stderr = new PassThrough();
+    let errData = "";
+    stderr.on("data", (chunk) => {
+      errData += chunk.toString("utf8");
+    });
+    const stdout = new Writable({
+      write(_chunk, _enc, cb) {
+        cb(Object.assign(new Error("broken pipe"), { code: "EPIPE" }));
+      },
+    });
+
+    const serverPromise = runStdioServer({
+      stdin,
+      stdout,
+      stderr,
+      dispatcher: createAppServerDispatcher(TEST_INFO),
+    });
+
+    stdin.end(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" })}\n`);
+    expect(await serverPromise).toBe(0);
+    expect(errData).toBe("");
+  });
+
+  it("exits 1 and logs to stderr on non-EPIPE stdout write failures", async () => {
+    const stdin = new PassThrough();
+    const stderr = new PassThrough();
+    let errData = "";
+    stderr.on("data", (chunk) => {
+      errData += chunk.toString("utf8");
+    });
+    const stdout = new Writable({
+      write(_chunk, _enc, cb) {
+        cb(Object.assign(new Error("disk full"), { code: "ENOSPC" }));
+      },
+    });
+
+    const serverPromise = runStdioServer({
+      stdin,
+      stdout,
+      stderr,
+      dispatcher: createAppServerDispatcher(TEST_INFO),
+    });
+
+    stdin.end(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" })}\n`);
+    expect(await serverPromise).toBe(1);
+    expect(errData).toContain("Error writing stdout: disk full");
   });
 });

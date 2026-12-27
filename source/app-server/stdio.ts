@@ -27,24 +27,36 @@ export function parseAppServerArgs(args: string[]): ParseAppServerArgsResult {
   return { ok: true };
 }
 
-function writeLine(stream: NodeJS.WritableStream, response: JsonRpcResponse): Promise<boolean> {
+type WriteLineResult = { ok: true } | { ok: false; error: unknown };
+
+function writeLine(stream: NodeJS.WritableStream, response: JsonRpcResponse): Promise<WriteLineResult> {
   const line = `${JSON.stringify(response)}\n`;
   return new Promise((resolve) => {
-    const onError = () => {
-      stream.removeListener("error", onError);
-      resolve(false);
+    let done = false;
+    const settle = (result: WriteLineResult, keepErrorListener = false) => {
+      if (done) return;
+      done = true;
+      if (!keepErrorListener) stream.removeListener("error", onError);
+      resolve(result);
+    };
+    const onError = (err: Error) => {
+      settle({ ok: false, error: err });
     };
     stream.once("error", onError);
     try {
       stream.write(line, "utf8", (err) => {
-        stream.removeListener("error", onError);
-        resolve(!err);
+        // When write fails, Node emits the matching "error" event on the next tick;
+        // keep the once-listener attached so it absorbs that event instead of crashing.
+        settle(err ? { ok: false, error: err } : { ok: true }, Boolean(err));
       });
-    } catch {
-      stream.removeListener("error", onError);
-      resolve(false);
+    } catch (err) {
+      settle({ ok: false, error: err });
     }
   });
+}
+
+function isBrokenPipeError(err: unknown): boolean {
+  return (err as NodeJS.ErrnoException | null | undefined)?.code === "EPIPE";
 }
 
 export interface StdioServerOptions {
@@ -69,22 +81,25 @@ export async function runStdioServer(options: StdioServerOptions = {}): Promise<
   let buffer = "";
   let exiting = false;
 
-  const processLine = async (rawLine: string): Promise<boolean> => {
-    if (exiting) return true;
+  const processLine = async (rawLine: string): Promise<number | null> => {
+    if (exiting) return 0;
     const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
     const { response, shouldExit } = dispatcher.handleLine(line);
     if (response) {
-      const ok = await writeLine(stdout, response);
-      if (!ok) {
+      const writeResult = await writeLine(stdout, response);
+      if (!writeResult.ok) {
         exiting = true;
-        return true;
+        if (isBrokenPipeError(writeResult.error)) return 0;
+        const msg = writeResult.error instanceof Error ? writeResult.error.message : String(writeResult.error);
+        stderr.write(`Error writing stdout: ${msg}\n`);
+        return 1;
       }
     }
     if (shouldExit) {
       exiting = true;
-      return true;
+      return 0;
     }
-    return false;
+    return null;
   };
 
   return new Promise<number>((resolve) => {
@@ -106,8 +121,9 @@ export async function runStdioServer(options: StdioServerOptions = {}): Promise<
     const enqueueLines = (lines: string[]) => {
       queue = queue.then(async () => {
         for (const line of lines) {
-          if (await processLine(line)) {
-            finish(0);
+          const exitCode = await processLine(line);
+          if (exitCode !== null) {
+            finish(exitCode);
             return;
           }
         }
@@ -131,8 +147,9 @@ export async function runStdioServer(options: StdioServerOptions = {}): Promise<
       buffer = "";
       queue = queue.then(async () => {
         for (const line of tail) {
-          if (await processLine(line)) {
-            finish(0);
+          const exitCode = await processLine(line);
+          if (exitCode !== null) {
+            finish(exitCode);
             return;
           }
         }
