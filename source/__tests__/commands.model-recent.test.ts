@@ -358,7 +358,7 @@ describe("remembering models picked outside the picker", () => {
   it("switches with /fast when the list cannot be written", async () => {
     vi.mocked(fs.writeFile).mockRejectedValue(new Error("EROFS"));
     const context = createContext({ provider: "anthropic" });
-    expect(messageText(await fastCommand.execute("", context))).toBe("Switched to fast model: claude-haiku-5-5");
+    expect(messageText(await fastCommand.execute("", context))).toBe("Switched to fast model: claude-haiku-5-5 (built-in default)");
     expect(context.setModel).toHaveBeenCalledWith("claude-haiku-5-5");
   });
 });

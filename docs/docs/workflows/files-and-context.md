@@ -20,7 +20,7 @@ Use cwd-relative `@file` references in interactive prompts, `/ps` queries, and n
 Compare @src/config.ts with @"docs/config reference.md".
 ```
 
-Agav resolves `@mentions` within the current working directory only. Absolute paths are rejected, and paths cannot escape through `..` or symlinks. Agav supports at most five unique resolved paths per prompt; mentioning the same file more than once still counts as one attachment. Type `@@` for a literal `@`.
+Agav resolves `@mentions` within the current working directory only. Absolute paths are rejected, and paths cannot escape through `..` or symlinks. Agav supports at most five unique resolved paths per prompt; mentioning the same file more than once still counts as one attachment. Type `@@` for a literal `@`. A path can end a sentence: in `Explain @src/config.ts.`, the last dot is not part of the path.
 
 Text files are included directly when they are small enough. If a mentioned text file exceeds 500 lines or 100KB, Agav replaces the full contents with a structure outline and warning instead of silently flooding model context. In the terminal UI, `@` paths support Tab completion, including directory completion with a trailing `/`.
 

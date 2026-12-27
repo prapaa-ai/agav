@@ -1,22 +1,36 @@
 import { execFile } from "node:child_process";
-import { lstat, readdir } from "node:fs/promises";
-import { basename, join, relative, resolve } from "node:path";
+import { lstat, readdir, stat } from "node:fs/promises";
+import { basename, join, relative, resolve, sep } from "node:path";
 import { platform } from "node:os";
+import { leanFeatureEnabled } from "../agent/optimization.js";
 import type { ToolDefinition, ToolResult } from "./types.js";
 import { FILE_SCAN_SKIP_DIRS } from "../utils/file-scan-directories.js";
 const DEFAULT_MAX_RESULTS = 200;
+const LEAN_BROAD_MAX_RESULTS = 50;
+const LEAN_INCOMPLETE_HINT = " (results incomplete; narrow path/pattern or increase max_results before concluding absence)";
 
-/** Convert a simple glob pattern like "*.tsx" or "config*" to a RegExp. */
+/**
+ * Convert a glob to a RegExp. `*` and `?` stay inside one path segment, `**` crosses
+ * segments and `{a,b}` lists alternatives. Brackets are literal, as in `app/[id]/page.tsx`.
+ */
 function globToRegex(glob: string, ignoreCase = true): RegExp {
-  const escaped = glob
-    .replace(/[.+^${}()|[\]\\]/g, "\\$&")
-    .replace(/\*/g, ".*")
-    .replace(/\?/g, ".");
-  return new RegExp(`^${escaped}$`, ignoreCase ? "i" : "");
+  const translate = (part: string): string =>
+    part.replace(/\{([^{}]*,[^{}]*)\}|(?<![^/])(?:\*\*\/)+|\*+|[?.+^${}()|[\]\\]/g, (token, list?: string) => {
+      if (list !== undefined) return `(?:${list.split(",").map(translate).join("|")})`;
+      if (token.endsWith("/")) return "(?:.*/)?";
+      if (token.startsWith("*")) return token === "*" ? "[^/]*" : ".*";
+      return token === "?" ? "[^/]" : `\\${token}`;
+    });
+  return new RegExp(`^${translate(glob)}$`, ignoreCase ? "is" : "s");
+}
+
+/** Native `find -name` only sees the file name and has no `{a,b}`, so it finds nothing for these. */
+function needsJsMatcher(pattern: string): boolean {
+  return pattern.includes("/") || /\{[^{}]*,[^{}]*\}/.test(pattern);
 }
 
 /** Pure Node.js recursive find implementation for platforms without find. */
-async function nodeFind(searchPath: string, pattern: RegExp, limit: number): Promise<string[]> {
+async function nodeFind(searchPath: string, pattern: RegExp, limit: number, matchPath: boolean): Promise<string[]> {
   const results: string[] = [];
 
   async function walkDir(dir: string): Promise<void> {
@@ -35,7 +49,8 @@ async function nodeFind(searchPath: string, pattern: RegExp, limit: number): Pro
           await walkDir(fullPath);
         }
       } else if (entry.isFile()) {
-        if (pattern.test(entry.name)) {
+        const subject = matchPath ? relative(searchPath, fullPath).split(sep).join("/") : entry.name;
+        if (pattern.test(subject)) {
           results.push(fullPath);
         }
       }
@@ -90,7 +105,7 @@ export const findFilesTool: ToolDefinition = {
       properties: {
         pattern: {
           type: "string",
-          description: "File name or glob pattern (e.g. '*.tsx', 'config*', 'README*')",
+          description: "Glob for the file name (e.g. '*.tsx', 'config*', '*.{js,ts}'), or for the path below the search directory when it contains '/' (e.g. 'src/**/*.ts')",
         },
         path: {
           type: "string",
@@ -102,7 +117,7 @@ export const findFilesTool: ToolDefinition = {
         },
         ignore_case: {
           type: "boolean",
-          description: "Ignore case when matching file names (default: false on Unix native find, true on fallback)",
+          description: "Ignore case when matching file names (default: false on Unix, true on Windows or without native find)",
         },
         max_results: {
           type: "integer",
@@ -114,7 +129,7 @@ export const findFilesTool: ToolDefinition = {
     },
   },
 
-  async execute(input): Promise<ToolResult> {
+  async execute(input, context): Promise<ToolResult> {
     const relativePaths = input.relative_paths;
     if (relativePaths !== undefined && typeof relativePaths !== "boolean") {
       return { output: "relative_paths must be a boolean", isError: true };
@@ -129,9 +144,18 @@ export const findFilesTool: ToolDefinition = {
     )) {
       return { output: "max_results must be a positive safe integer", isError: true };
     }
-    const limit = requestedLimit ?? DEFAULT_MAX_RESULTS;
-    const pattern = String(input.pattern);
+    // A backslash cannot be part of a file name on Windows, so there it separates directories.
+    const rawPattern = platform() === "win32" ? String(input.pattern).replaceAll("\\", "/") : String(input.pattern);
+    const pattern = rawPattern.replace(/\/{2,}/g, "/").replace(/^(?:\.\/)+/, "");
+    const jsMatcher = needsJsMatcher(pattern);
     const searchPath = resolve(String(input.path ?? "."));
+    const policy = context?.optimizationPolicy;
+    const useLeanCap = policy?.mode === "lean"
+      && leanFeatureEnabled(policy, "search")
+      && requestedLimit === undefined
+      && await stat(searchPath).then((info) => info.isDirectory(), () => false);
+    const limit = requestedLimit ?? (useLeanCap ? LEAN_BROAD_MAX_RESULTS : DEFAULT_MAX_RESULTS);
+    const leanHint = useLeanCap ? LEAN_INCOMPLETE_HINT : "";
     const displayPath = (path: string) => relativePaths
       ? relative(searchPath, path) || basename(path)
       : path;
@@ -143,15 +167,15 @@ export const findFilesTool: ToolDefinition = {
     // (K.js with a Kelvin sign matches "k.js" under UTF-8) and none under LC_ALL=C. So an
     // explicit ignore_case always uses the shared JS matcher below; omitting it keeps the
     // native default.
-    if (platform() !== "win32" && ignoreCase === undefined) {
+    if (platform() !== "win32" && ignoreCase === undefined && !jsMatcher) {
       try {
         const result = await nativeFind(pattern, searchPath);
         if (result.stdout) {
           const lines = result.stdout.split("\n").filter(Boolean);
-          if (requestedLimit !== undefined && result.stderr) {
+          if ((requestedLimit !== undefined || useLeanCap) && result.stderr) {
             const completeLines = result.stdout.endsWith("\n") ? lines : lines.slice(0, -1);
             if (result.maxBufferExceeded && completeLines.length >= limit) {
-              return { output: completeLines.slice(0, limit).map(displayPath).join("\n") + "\n... results truncated", isError: false };
+              return { output: completeLines.slice(0, limit).map(displayPath).join("\n") + `\n... results truncated${leanHint}`, isError: false };
             }
             return {
               output: completeLines.slice(0, limit).map(displayPath).join("\n") + "\nSearch incomplete: " + result.stderr,
@@ -160,7 +184,7 @@ export const findFilesTool: ToolDefinition = {
           }
           const omitted = lines.length - limit;
           const truncated = omitted > 0
-            ? lines.slice(0, limit).map(displayPath).join("\n") + `\n... ${omitted} more file${omitted === 1 ? "" : "s"}`
+            ? lines.slice(0, limit).map(displayPath).join("\n") + `\n... ${omitted} more file${omitted === 1 ? "" : "s"}${leanHint}`
             : relativePaths ? lines.map(displayPath).join("\n") : result.stdout.trimEnd();
           return { output: truncated, isError: false };
         }
@@ -175,18 +199,18 @@ export const findFilesTool: ToolDefinition = {
 
     // Node.js fallback (always used on Windows)
     try {
-      const regex = globToRegex(pattern, ignoreCase ?? true);
-      const results = await nodeFind(searchPath, regex, limit);
-      if (results.length === 0 && regex.test(basename(searchPath))) {
-        const info = await lstat(searchPath).catch(() => undefined);
-        if (info?.isFile()) results.push(searchPath);
+      const regex = globToRegex(pattern, ignoreCase ?? (platform() === "win32" || !jsMatcher));
+      const results = await nodeFind(searchPath, regex, limit, pattern.includes("/"));
+      if (results.length === 0) {
+        const info = await lstat(searchPath);
+        if (info.isFile() && regex.test(basename(searchPath))) results.push(searchPath);
       }
       if (results.length === 0) {
         return { output: "No files found.", isError: false };
       }
       const listing = results.slice(0, limit).map(displayPath).join("\n");
       const output = results.length > limit
-        ? listing + `\n... results truncated at ${limit} file${limit === 1 ? "" : "s"}`
+        ? listing + `\n... results truncated at ${limit} file${limit === 1 ? "" : "s"}${leanHint}`
         : listing;
       return { output, isError: false };
     } catch (err) {

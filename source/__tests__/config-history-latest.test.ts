@@ -93,6 +93,18 @@ describe("findLatestSession", () => {
 });
 
 describe("listSessions cache", () => {
+  it("reads only prefix candidates and skips malformed matches", async () => {
+    await write("abc-one", session("abc-one", "2025-01-01"));
+    await write("abc-bad", "{", "2025-01-02");
+    await write("other", session("other", "2025-01-03"));
+    expect((await listSessions("abc")).map(s => s.id)).toEqual(["abc-one"]);
+    expect(historyReads().sort()).toEqual(["abc-bad.json", "abc-one.json"].map(name => join(dir, name)));
+    vi.mocked(fs.readFile).mockClear();
+    expect(await listSessions("other")).toHaveLength(1);
+    expect(await listSessions("abc")).toHaveLength(1);
+    expect(historyReads()).toEqual([join(dir, "other.json")]);
+  });
+
   it("re-parses only new or changed files on later calls", async () => {
     await write("a", session("a", "2025-01-01T00:00:00.000Z"));
     await write("b", session("b", "2025-01-02T00:00:00.000Z"));

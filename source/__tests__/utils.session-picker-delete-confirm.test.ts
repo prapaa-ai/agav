@@ -111,6 +111,54 @@ afterEach(async () => {
   Object.defineProperty(process, "stdout", { value: origStdout, configurable: true });
 });
 
+describe("session picker keyboard jumps", () => {
+  const sessions = Array.from({ length: 35 }, (_, index) => ({
+    ...makeSessions()[0]!, id: String(index), title: index % 2 ? "odd" : "even",
+  }));
+
+  it.each([
+    ["\x1b[6~", 11], ["\x1b[6~\x1b[5~", 1], ["\x1b[F", 34],
+    ["\x1bOF\x1bOH", 0], ["\x1b[4~\x1b[1~", 0], ["\x1b[8~", 34],
+    ["\x1b[8~\x1b[7~", 0], ["\x1b[F\x1b[H", 0],
+  ] as const)("moves within the viewport bounds for %j", async (keys, index) => {
+    const promise = (activePromise = pickSession(sessions));
+    await tick();
+    stdin.send("j");
+    stdin.send(keys);
+    stdin.send("\n");
+    expect(await promise).toEqual(sessions[index]);
+    activePromise = null;
+  });
+
+  it("jumps within search results, including split sequences", async () => {
+    const promise = (activePromise = pickSession(sessions));
+    await tick();
+    stdin.send("/");
+    stdin.send("odd\x1bO");
+    stdin.send("F\x1b[5");
+    stdin.send("~\n");
+    stdin.send("\n");
+    stdin.send("q");
+    expect(await promise).toEqual(sessions[13]);
+    activePromise = null;
+  });
+
+  it("cancels a pending delete even at the top and hints at jumps", async () => {
+    const promise = (activePromise = pickSession(sessions));
+    await tick();
+    const frame = stdout.chunks.join("");
+    stdin.send("d");
+    stdin.send("\x1b[H");
+    stdin.send("d");
+    stdin.send("q");
+    await promise;
+    activePromise = null;
+    expect(deleteSession).not.toHaveBeenCalled();
+    expect(frame).toContain("PgUp");
+    expect(frame).toContain("End");
+  });
+});
+
 describe("session picker delete confirmation", () => {
   it("requires a second d press on the same row before deleting", async () => {
     const sessions = makeSessions();

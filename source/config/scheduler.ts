@@ -174,12 +174,16 @@ export function cronMatches(cron: string, date: Date): boolean {
   const month = date.getMonth() + 1;
   const dayOfWeek = date.getDay();
 
+  // Like crontab(5): when day-of-month and day-of-week are both restricted, either one is enough.
+  const dayOfMonthMatches = fieldMatches(fields.dayOfMonth, dayOfMonth, 1);
+  const dayOfWeekMatches = fieldMatches(fields.dayOfWeek, dayOfWeek);
+  const bothRestricted = !fields.dayOfMonth.startsWith("*") && !fields.dayOfWeek.startsWith("*");
+
   return (
     fieldMatches(fields.minute, minute) &&
     fieldMatches(fields.hour, hour) &&
-    fieldMatches(fields.dayOfMonth, dayOfMonth, 1) &&
     fieldMatches(fields.month, month, 1) &&
-    fieldMatches(fields.dayOfWeek, dayOfWeek)
+    (bothRestricted ? dayOfMonthMatches || dayOfWeekMatches : dayOfMonthMatches && dayOfWeekMatches)
   );
 }
 

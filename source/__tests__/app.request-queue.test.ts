@@ -3,9 +3,10 @@ import { createElement as h, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import render from "../ink/render.js";
 import App from "../app.js";
+import { getLoopStatus, stopActiveLoop } from "../commands/loop.js";
 import { CommandRegistry } from "../commands/registry.js";
 import * as sandbox from "../utils/sandbox.js";
-import { DEFAULT_KEYBINDINGS } from "../config/keybindings.js";
+import { DEFAULT_KEYBINDINGS, formatKeyStroke } from "../config/keybindings.js";
 import type { DisplayMessage } from "../components/message-list.js";
 import type { AgavConfig } from "../config/config.js";
 
@@ -21,7 +22,7 @@ vi.mock("../hooks/use-agent.js", () => ({ useAgent: () => {
     conversation: { getMessages: () => [] }, submit: boundary.submit,
     addDisplayMessage: (message: DisplayMessage) => setMessages(prev => [...prev, message]),
     detachSession: boundary.detach, canDetach: boundary.canDetach, pendingConfirmation: boundary.confirmation,
-    cancel: boundary.cancel, interveneWhilePaused: boundary.intervene,
+    cancel: boundary.cancel, interveneWhilePaused: boundary.intervene, saveDraft: async () => {},
   };
 } }));
 
@@ -44,6 +45,77 @@ async function mount(keybindings = DEFAULT_KEYBINDINGS) {
 }
 
 describe("request queuing", () => {
+
+  it("keeps at most one loop tick queued and skips ticks until that turn finishes", async () => {
+    boundary.submit.mockReset().mockResolvedValue(true);
+    const ui = await mount();
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      await boundary.handleSubmit!("/loop 30s run tests");
+      boundary.busy = true;
+      ui.rerender();
+      await ui.instance.waitUntilRenderFlush();
+      vi.advanceTimersByTime(90_000);
+      await vi.waitFor(() => expect(ui.output()).toContain("Queued 1"));
+      expect(boundary.submit).not.toHaveBeenCalled();
+      expect(getLoopStatus()).toMatchObject({ tickCount: 1, skippedCount: 2 });
+
+      boundary.busy = false;
+      ui.rerender();
+      await vi.waitFor(() => expect(boundary.submit).toHaveBeenCalledTimes(1));
+      boundary.busy = true;
+      ui.rerender();
+      await ui.instance.waitUntilRenderFlush();
+      vi.advanceTimersByTime(30_000);
+      expect(getLoopStatus()).toMatchObject({ tickCount: 1, skippedCount: 3 });
+
+      boundary.busy = false;
+      ui.rerender();
+      await ui.instance.waitUntilRenderFlush();
+      vi.advanceTimersByTime(30_000);
+      await vi.waitFor(() => expect(boundary.submit).toHaveBeenCalledTimes(2));
+      expect(getLoopStatus()).toMatchObject({ tickCount: 2, skippedCount: 3 });
+    } finally {
+      stopActiveLoop();
+      vi.useRealTimers();
+      boundary.busy = false;
+      ui.instance.unmount();
+    }
+  });
+
+  it("queues one tick during a direct non-loop turn after a loop turn ends", async () => {
+    boundary.submit.mockReset().mockResolvedValue(true);
+    const ui = await mount();
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      await boundary.handleSubmit!("/loop 30s run tests");
+      vi.advanceTimersByTime(30_000);
+      await vi.waitFor(() => expect(boundary.submit).toHaveBeenCalledTimes(1));
+      boundary.busy = true;
+      ui.rerender();
+      await ui.instance.waitUntilRenderFlush();
+      boundary.busy = false;
+      ui.rerender();
+      await ui.instance.waitUntilRenderFlush();
+
+      // Scheduled turns bypass handleSubmit and only change the agent's loading state.
+      boundary.busy = true;
+      ui.rerender();
+      await ui.instance.waitUntilRenderFlush();
+      vi.advanceTimersByTime(60_000);
+      expect(getLoopStatus()).toMatchObject({ tickCount: 2, skippedCount: 1 });
+      expect(boundary.submit).toHaveBeenCalledTimes(1);
+
+      boundary.busy = false;
+      ui.rerender();
+      await vi.waitFor(() => expect(boundary.submit).toHaveBeenCalledTimes(2));
+    } finally {
+      stopActiveLoop();
+      vi.useRealTimers();
+      boundary.busy = false;
+      ui.instance.unmount();
+    }
+  });
 
   it("dispatches /job list, /job stop and bare /branch mid-turn but queues disruptive variants", async () => {
     boundary.busy = true;
@@ -316,6 +388,49 @@ describe("request queuing", () => {
       expect(boundary.cancel).not.toHaveBeenCalled();
       boundary.busy = true; resolve(false); await pending;
     } finally { resolve(false); boundary.busy = false; ui.instance.unmount(); }
+  });
+
+  it("opens and closes the queue with a rebound exit shortcut, and names it in the hint", async () => {
+    boundary.busy = true;
+    const ui = await mount({ ...DEFAULT_KEYBINDINGS, exit: ["ctrl+n"] });
+    try {
+      await boundary.handleSubmit!("queued prompt");
+      await vi.waitFor(() => expect(ui.output()).toContain("Queued 1"));
+      expect(ui.output()).toContain(`${formatKeyStroke("ctrl+n")} manage`);
+      expect(ui.output()).not.toContain(`${formatKeyStroke("ctrl+q")} manage`);
+      ui.stdin.emit("data", Buffer.from("\x0e"));
+      await vi.waitFor(() => expect(boundary.promptProps.disabled).toBe(true));
+      ui.stdin.emit("data", Buffer.from("\x0e"));
+      await vi.waitFor(() => expect(boundary.promptProps.disabled).toBe(false));
+      ui.stdin.emit("data", Buffer.from("\x11"));
+      await new Promise(resolve => setTimeout(resolve, 60));
+      expect(boundary.promptProps.disabled).toBe(false);
+    } finally { boundary.busy = false; ui.instance.unmount(); }
+  });
+
+  it("leaves the manage hint out when exit has no shortcut", async () => {
+    boundary.busy = true;
+    const ui = await mount({ ...DEFAULT_KEYBINDINGS, exit: [] });
+    try {
+      await boundary.handleSubmit!("queued prompt");
+      await vi.waitFor(() => expect(ui.output()).toContain("Queued 1"));
+      expect(ui.output()).toContain("click × to cancel");
+      expect(ui.output()).not.toContain("manage");
+    } finally { boundary.busy = false; ui.instance.unmount(); }
+  });
+
+  it("opens a paused queue with a rebound exit shortcut instead of exiting", async () => {
+    boundary.busy = true;
+    boundary.submit.mockReset().mockResolvedValue(false);
+    const ui = await mount({ ...DEFAULT_KEYBINDINGS, exit: ["ctrl+n"] });
+    try {
+      await boundary.handleSubmit!("retry me");
+      boundary.busy = false; ui.rerender();
+      await vi.waitFor(() => expect(ui.output()).toContain("Queue paused"));
+      ui.stdin.emit("data", Buffer.from("\x0e"));
+      await vi.waitFor(() => expect(boundary.promptProps.disabled).toBe(true));
+      expect(ui.output()).toContain("› 1. retry me");
+    } finally { boundary.busy = false; ui.instance.unmount(); }
   });
 
   it("preserves synchronous text edits and removes only submitted attachments after acceptance", async () => {

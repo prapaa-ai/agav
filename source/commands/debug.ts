@@ -47,6 +47,12 @@ export const debugCommand: SlashCommand = {
         lines.push(`  - ${plugin}`);
       }
     }
+    if (debugState.pluginFailures?.length) {
+      lines.push("Failed plugins:");
+      for (const failure of debugState.pluginFailures) {
+        lines.push(`  - ${failure}`);
+      }
+    }
     lines.push("");
     lines.push("MCP servers:");
     if (debugState.mcpServers.length === 0) {

@@ -82,7 +82,7 @@ describe("jobs manager recovery", () => {
       expect(ui.frame()).toContain("a Abandon");
       await ui.key("a"); await ui.key("y");
       expect(ui.frame()).toContain("Capacity released");
-      expect(ui.frame()).toContain("No resources found");
+      expect(ui.frame()).toContain("No jobs yet");
       const summary = await c.poll(id);
       expect(summary.state).toBe(state);
       expect(summary.stopState).toBe("none");
@@ -146,14 +146,14 @@ it("keeps hidden evidence discoverable in an empty 80x24 list", async () => {
   await c.abandonJob(id, true, { permissionMode: "auto-accept", headlessApprovedActions: [] });
   const ui = await mount("auto-accept", 80, 24);
   try {
-    expect(ui.frame()).toContain("No resources found");
+    expect(ui.frame()).toContain("No jobs yet");
     expect(ui.frame()).toMatch(/h Show\s+abandoned/);
     expect(ui.frame()).toMatch(/Empty does not prove nothing is\s+running/);
     await ui.key("h");
     expect(ui.frame()).toContain("[abandoned]");
     expect(ui.frame()).toMatch(/h Hide\s+abandoned/);
     await ui.key("h");
-    expect(ui.frame()).toContain("No resources found");
+    expect(ui.frame()).toContain("No jobs yet");
   } finally { ui.close(); }
 });
 
@@ -219,7 +219,7 @@ it("deletes only finished jobs and inactive schedules across both tabs after one
   try {
     await ui.key("\t");
     await ui.key("s"); await ui.key("no match"); await ui.key("\r");
-    expect(ui.frame()).toContain("No resources found");
+    expect(ui.frame()).toContain("No schedules match");
     expect(ui.frame()).toContain("D Delete stopped");
     await ui.key("D");
     expect(ui.frame().replaceAll("\n", "")).toContain("across both tabs");

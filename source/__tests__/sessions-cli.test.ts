@@ -18,6 +18,12 @@ describe("sessions-cli", () => {
     consoleErrorMock = vi.spyOn(console, "error").mockImplementation(() => {});
   });
 
+  it.each(["show", "delete", "export"])("narrows %s discovery before loading transcripts", async command => {
+    vi.mocked(history.listSessions).mockResolvedValue([]);
+    expect(await runSessionsCommand(command, ["abc"])).toBe(1);
+    expect(history.listSessions).toHaveBeenCalledWith("abc");
+  });
+
   it("fails if no command is provided", async () => {
     const exitCode = await runSessionsCommand(undefined, []);
     expect(exitCode).toBe(1);

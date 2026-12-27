@@ -28,6 +28,8 @@ import { baseToolName } from "./skill-utils.js";
 import { createBuiltinToolRegistry, OPTIONAL_TOOL_NAMES } from "../tools/registry-factory.js";
 
 interface SkillExecDeps {
+  readonly optimizationPolicy?: import("../agent/optimization.js").OptimizationPolicy;
+  readonly attemptLedger?: import("../agent/attempt-ledger.js").AttemptLedgerRecorder;
   provider: LLMProvider;
   parentRegistry: ToolRegistry;
   model: string;
@@ -263,6 +265,8 @@ export async function executeSkill(
 
     const loop = runAgentLoop({
       provider: deps.provider,
+      optimizationPolicy: deps.optimizationPolicy,
+      ...(deps.attemptLedger ? { attemptLedger: deps.attemptLedger } : {}),
       conversation,
       toolRegistry: registry,
       model,

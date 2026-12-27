@@ -139,7 +139,7 @@ describe("permission gate: destructive flag trust", () => {
       manifest: { name: "signal-test", description: "test", version: "1.0.0" },
       systemPrompt: "test", tools: [tool], origin: "bundled", path: cwd,
     }, "inspect", { provider, config: { model: "mock", effort: "low", maxTokens: 1000,  } as any, signal: controller.signal, permissionMode: "auto-accept",iterationsBudget: {remaining : 5, total:5} });
-    expect(tool.execute).toHaveBeenCalledWith({}, { env: {}, signal: controller.signal });
+    expect(tool.execute).toHaveBeenCalledWith({}, expect.objectContaining({ env: {}, signal: controller.signal }));
   });
 
   it("deny-writes mode blocks non-builtin tool regardless of destructive flag", async () => {

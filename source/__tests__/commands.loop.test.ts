@@ -208,6 +208,19 @@ describe("/loop status", () => {
     expect(getLoopStatus()).toMatchObject({ prompt: "summarize progress", nextIn: "10m 0s" });
   });
 
+  it("advances the countdown without submitting or numbering skipped ticks", async () => {
+    let pending = true;
+    await loopCommand.execute("30s check", { ...context, isLoopPending: () => pending });
+    vi.advanceTimersByTime(65_000);
+    expect(handleSubmit).not.toHaveBeenCalled();
+    expect(getLoopStatus()).toMatchObject({ tickCount: 0, skippedCount: 2, nextIn: "25s" });
+    expect(await statusText()).toContain("Ticks: 0 · Skipped: 2");
+    pending = false;
+    vi.advanceTimersByTime(25_000);
+    expect(handleSubmit).toHaveBeenCalledExactlyOnceWith("check", { source: "loop", detail: "tick #1 · every 30s" });
+    expect(getLoopStatus()).toMatchObject({ tickCount: 1, skippedCount: 2 });
+  });
+
   it("reports a readable running time and the time until the next tick", async () => {
     await loopCommand.execute("5m check status", context);
     expect(await statusText()).toBe(

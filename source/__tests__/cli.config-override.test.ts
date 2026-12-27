@@ -112,8 +112,25 @@ describe("-c/--config flag parsing", () => {
     { argv: ["-c", "attentionBell=off"], expected: { path: ["attentionBell"], value: "off" } },
     { argv: ["-c", "attentionBell=approvals"], expected: { path: ["attentionBell"], value: "approvals" } },
     { argv: ["-c", "attentionBell=always"], expected: { path: ["attentionBell"], value: "always" } },
+    { argv: ["-c", "fastModel=llama3.2:3b"], expected: { path: ["fastModel"], value: "llama3.2:3b" } },
+    { argv: ["-c", 'deepModel={"ollama":"qwen3.8:27b"}'], expected: { path: ["deepModel"], value: { ollama: "qwen3.8:27b" } } },
+    { argv: ["-c", "fastModel.vertex-ai=vertex/x"], expected: { path: ["fastModel", "vertex-ai"], value: "vertex/x" } },
+    { argv: ["-c", "fastModel.ollama=7"], expected: { path: ["fastModel", "ollama"], value: "7" } },
   ])("coerces $argv", ({ argv, expected }) => {
     expect(overridesWith(argv)).toEqual([expected]);
+  });
+
+  it.each([
+    ["fastModel=", "expects a model ID or a JSON object"],
+    ["fastModel={ollama}", "malformed JSON"],
+    ['fastModel={"olama":"x"}', 'unknown provider "olama"'],
+    ['deepModel={"ollama":3}', "expects a model ID for ollama"],
+    ["fastModel.olama=x", 'unknown provider "olama"'],
+    ["fastModel.ollama=", "expects a model ID for ollama"],
+    ["fastModel.ollama.x=y", "maps a provider to a model ID"],
+  ])("rejects -c %s", (entry, message) => {
+    expect(() => parseArgs(["-c", entry])).toThrow(exitError);
+    expect(process.stderr.write).toHaveBeenCalledWith(expect.stringContaining(message));
   });
 
   it("rejects invalid attentionBell enum values", () => {

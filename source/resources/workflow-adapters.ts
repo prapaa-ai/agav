@@ -162,6 +162,7 @@ export function createWorkflowsAdapter(deps: WorkflowResourceDeps): ResourceAdap
   };
   return {
     title: "Workflows",
+    itemLabel: "workflow",
     list,
     get: async (id) => {
       const found = (await discovered()).find((entry) => entry.name === id);
@@ -348,6 +349,7 @@ export async function formatRunLogs(store: WorkflowStore, registry: ToolRegistry
 export function createRunsAdapter(deps: Pick<WorkflowResourceDeps, "store" | "registry">): ResourceAdapter {
   return {
     title: "Workflow runs",
+    itemLabel: "run",
     inspectLabel: "Live detail",
     list: async () => {
       const [runs, pending] = await Promise.all([listRuns(deps.store, deps.registry), listPendingDecisions(deps.store).catch(() => [])]);
@@ -439,6 +441,7 @@ export function createInboxAdapter(deps: Pick<WorkflowResourceDeps, "store" | "r
   };
   return {
     title: "Workflow inbox",
+    itemLabel: "decision",
     list,
     get: async (id) => {
       const { runId } = parseInboxItemId(id);

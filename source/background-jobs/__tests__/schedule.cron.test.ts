@@ -83,6 +83,25 @@ describe("computeNextOccurrence — basic correctness (UTC)", () => {
     expect(result!.utc.toISOString()).toBe("2024-06-03T09:00:00.000Z");
   });
 
+  it("runs on either day when day-of-month and day-of-week are both restricted", () => {
+    // The 13th or any Friday. 2024-06-01 is a Saturday, 2024-06-13 a Thursday.
+    const fields = parseCronExpression("0 9 13 * 5");
+    const runs: string[] = [];
+    let after = new Date("2024-06-01T00:00:00Z");
+    for (let i = 0; i < 4; i++) {
+      after = computeNextOccurrence(fields, "UTC", after)!.utc;
+      runs.push(after.toISOString().slice(0, 10));
+    }
+    expect(runs).toEqual(["2024-06-07", "2024-06-13", "2024-06-14", "2024-06-21"]);
+  });
+
+  it("requires both days when one of the fields starts with a wildcard", () => {
+    // Fridays with an odd date.
+    const fields = parseCronExpression("0 9 */2 * 5");
+    const result = computeNextOccurrence(fields, "UTC", new Date("2024-06-08T00:00:00Z"));
+    expect(result!.utc.toISOString()).toBe("2024-06-21T09:00:00.000Z");
+  });
+
   it("returns undefined for a structurally impossible expression within the safety bound", () => {
     // Feb 30th never exists in any year.
     const fields = parseCronExpression("0 0 30 2 *");

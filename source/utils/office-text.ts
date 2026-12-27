@@ -46,33 +46,57 @@ function decodeXml(value: string): string {
 }
 
 interface TextGrammar {
-  /** Closing tag that ends a paragraph, used to place line breaks. */
-  paragraphEnd: RegExp;
+  /** Tags that start or end a paragraph, used to place line breaks. */
+  paragraphEdge: RegExp;
   /**
-   * Run text, tabs, and hard breaks in one alternation. They have to be
-   * matched together: tabs and breaks are empty elements, so scanning for run
-   * text alone silently welds adjacent cells and lines into one word.
+   * Run text, tabs, hyphens, and hard breaks in one alternation. They have to
+   * be matched together: all but the text are empty elements, so scanning for
+   * run text alone silently welds adjacent cells and lines into one word.
+   *
+   * Run text itself can be empty too (`<a:t/>`), and such a tag has no closing
+   * tag to look for.
    */
   runs: RegExp;
 }
 
 const DOCX_GRAMMAR: TextGrammar = {
-  paragraphEnd: /<\/w:p>/,
-  runs: /<w:t\b[^>]*>([\s\S]*?)<\/w:t>|<w:tab\b[^>]*\/>|<w:br\b[^>]*\/>/g,
+  // A text box sits inside a paragraph and has paragraphs of its own.
+  paragraphEdge: /<\/?w:p\b[^>]*>/,
+  runs: /<w:t\b[^>]*(?<!\/)>([\s\S]*?)<\/w:t>|<w:(?:tab|noBreakHyphen|br|cr)\b[^>]*\/>/g,
 };
 
 const PPTX_GRAMMAR: TextGrammar = {
-  paragraphEnd: /<\/a:p>/,
-  runs: /<a:t\b[^>]*>([\s\S]*?)<\/a:t>|<a:br\b[^>]*\/>/g,
+  paragraphEdge: /<\/a:p>/,
+  runs: /<a:t\b[^>]*(?<!\/)>([\s\S]*?)<\/a:t>|<a:br\b[^>]*\/>/g,
 };
+
+/**
+ * Drop every `mc:Fallback`. Office writes newer content twice, for example each
+ * text box in Word: once in `mc:Choice` and once here for older versions.
+ */
+function dropFallbacks(xml: string): string {
+  let kept = "";
+  let cursor = 0;
+  let depth = 0;
+  for (const match of xml.matchAll(/<(\/?)mc:Fallback\b[^>]*(?<!\/)>/g)) {
+    if (match[1]) {
+      if (depth > 0 && --depth === 0) cursor = match.index + match[0].length;
+    } else if (depth++ === 0) {
+      kept += xml.slice(cursor, match.index);
+    }
+  }
+  return depth === 0 ? kept + xml.slice(cursor) : kept;
+}
 
 function partToText(xml: string, grammar: TextGrammar): string {
   const lines: string[] = [];
-  for (const paragraph of xml.split(grammar.paragraphEnd)) {
+  for (const paragraph of dropFallbacks(xml).split(grammar.paragraphEdge)) {
     let line = "";
     for (const match of paragraph.matchAll(grammar.runs)) {
       if (match[1] !== undefined) line += decodeXml(match[1]);
-      else line += match[0].includes(":tab") ? "\t" : "\n";
+      else if (match[0].startsWith("<w:tab")) line += "\t";
+      else if (match[0].startsWith("<w:noBreakHyphen")) line += "-";
+      else line += "\n";
     }
     const trimmed = line.replace(/[ \t]+$/gm, "").trim();
     if (trimmed) lines.push(trimmed);

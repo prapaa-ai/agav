@@ -1,8 +1,8 @@
-import { join, sep } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { homedir, platform, arch } from "node:os";
 import { readFile, writeFile, rename, chmod, copyFile, unlink, mkdir, readdir, stat, symlink, rm } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
-import { createWriteStream } from "node:fs";
+import { createWriteStream, readFileSync, realpathSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -14,6 +14,7 @@ import { reinstallHint } from "./shell-hints.js";
 const AGAV_DIR = join(homedir(), ".agav");
 const UPDATE_STATE_FILE = join(AGAV_DIR, "update-state.json");
 const CHECK_INTERVAL_MS = 60 * 60 * 1000; // 1 hour
+const FAILED_CHECK_BACKOFF_MS = 15 * 60 * 1000; // 15 minutes
 const REPO = "prapaa-ai/agav";
 /**
  * Release assets are fetched from the Cloudflare mirror first and GitHub second,
@@ -54,6 +55,7 @@ const STALE_DOWNLOAD_MS = 24 * 60 * 60 * 1000;
 
 interface UpdateState {
   lastCheck: number;
+  lastFailedCheck?: number;
   latestVersion: string;
   releaseNotes?: string;
   updatedFrom?: string;
@@ -405,6 +407,43 @@ export function detectManagedLayout(binaryPath: string): {
     currentLink: join(standaloneRoot, "current"),
     binaryName: parts[n - 1] ?? "agav",
   };
+}
+
+const DEFAULT_MANAGED_HINT = "This copy of Agav is updated by the app that installed it.";
+
+/**
+ * A binary bundled inside another app is updated together with that app.
+ * Managed when `agav-distribution.json` sits next to the real executable, or
+ * the real path is inside a macOS `.app` bundle. A malformed marker is ignored
+ * so a stray file cannot permanently disable updates.
+ */
+export function detectExternalManagement(binaryPath: string): { updateHint: string } | null {
+  let realPath: string;
+  try {
+    realPath = realpathSync(binaryPath);
+  } catch {
+    return null;
+  }
+  try {
+    const marker = JSON.parse(readFileSync(join(dirname(realPath), "agav-distribution.json"), "utf8")) as unknown;
+    if (marker && typeof marker === "object" && !Array.isArray(marker)) {
+      const { managedBy, updateHint } = marker as { managedBy?: unknown; updateHint?: unknown };
+      if (typeof managedBy === "string" && managedBy) {
+        return { updateHint: typeof updateHint === "string" && updateHint ? updateHint : DEFAULT_MANAGED_HINT };
+      }
+    }
+  } catch {
+    // missing or malformed marker: fall through
+  }
+  if (/\.app\/Contents\//.test(realPath.split(sep).join("/"))) {
+    return { updateHint: DEFAULT_MANAGED_HINT };
+  }
+  return null;
+}
+
+function externalManagementOfCurrentBinary(): { updateHint: string } | null {
+  const binaryPath = getCurrentBinaryPath();
+  return binaryPath ? detectExternalManagement(binaryPath) : null;
 }
 
 /** Atomically point `linkPath` at `target` (mirrors install.sh replace_symlink). */
@@ -821,6 +860,12 @@ async function safeMove(src: string, dst: string): Promise<void> {
 }
 
 export async function forceUpdate(targetVersion?: string): Promise<boolean> {
+  const managed = externalManagementOfCurrentBinary();
+  if (managed) {
+    process.stderr.write(`  ${managed.updateHint}\n`);
+    return true;
+  }
+
   const local = currentVersion();
   process.stderr.write(`  Current version: ${local}\n`);
 
@@ -932,6 +977,8 @@ export async function checkAndUpdate(startupCwd = process.cwd()): Promise<void> 
     return;
   }
 
+  if (externalManagementOfCurrentBinary()) return;
+
   // A previous update on Windows could not delete its own backup while it was
   // still running. This launch is the first moment that lock is gone.
   const currentBinary = getCurrentBinaryPath();
@@ -941,6 +988,9 @@ export async function checkAndUpdate(startupCwd = process.cwd()): Promise<void> 
   // Check rate limit
   const state = await loadState();
   if (state && Date.now() - state.lastCheck < CHECK_INTERVAL_MS) {
+    return;
+  }
+  if (state?.lastFailedCheck && Date.now() - state.lastFailedCheck < FAILED_CHECK_BACKOFF_MS) {
     return;
   }
 
@@ -956,7 +1006,9 @@ export async function checkAndUpdate(startupCwd = process.cwd()): Promise<void> 
     latestTag = release.tag_name ?? "";
     releaseBody = release.body ?? "";
   } catch {
-    // Network unreachable — silently skip, don't cache failure
+    // Network unreachable — silently skip, and back off so that a firewall or
+    // captive portal that drops requests doesn't stall every launch.
+    await saveState({ lastCheck: 0, latestVersion: local, ...state, lastFailedCheck: Date.now() }).catch(() => {});
     return;
   }
 

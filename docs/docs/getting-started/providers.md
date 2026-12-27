@@ -253,6 +253,17 @@ Every provider has a preset for `/fast` (lightweight, quick answers) and `/deep`
 | Vertex AI | `vertex/gemini-3.8-flash` | `vertex/claude-opus-5-5` |
 | Ollama | `gemma4:e4b` | `qwen3.8:27b` |
 
+To use other models, set `fastModel` and `deepModel` in your config file. Each takes a map from provider to model ID, and a provider without an entry keeps its preset:
+
+```json
+{
+  "fastModel": { "ollama": "llama3.2:3b", "openai": "gpt-5.4-mini" },
+  "deepModel": { "ollama": "llama3.3:70b" }
+}
+```
+
+A single model ID, such as `"fastModel": "llama3.2:3b"`, is used with every provider. For one session, use `-c fastModel=llama3.2:3b` or `-c fastModel.ollama=llama3.2:3b`.
+
 ## Make it stick
 
 If you do not want to pass `--provider` and `--model` every time, save defaults in your user config file:

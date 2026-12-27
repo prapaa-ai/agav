@@ -86,7 +86,7 @@ To install a specific release, pass the version explicitly:
 agav update 0.3.0
 ```
 
-The automatic check is skipped when `CI` is set, when `AGAV_NO_UPDATE=1`, and when stdout is not a terminal — so scripted runs never block on it.
+The automatic check is skipped when `CI` is set, when `AGAV_NO_UPDATE=1`, and when stdout is not a terminal — so scripted runs never block on it. If GitHub can't be reached, the next automatic check waits 15 minutes.
 
 ## Uninstall
 
