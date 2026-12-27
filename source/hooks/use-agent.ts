@@ -75,6 +75,8 @@ function endsRetry(event: AgentEvent): boolean {
     case "tool_confirmation_request":
     // Live shell output only arrives while tools run, after the response streamed.
     case "tool_output":
+    case "hook_start":
+    case "hook_end":
     case "tool_result":
     case "assistant_message_complete":
     case "turn_complete":
@@ -273,6 +275,7 @@ interface UseAgentReturn {
   resolveContextWindowRequest: (tokens: number | undefined) => void;
   tokenUsage: TokenUsage;
   loadedPlugins: string[];
+  pluginFailures: string[];
   mcpServers: string[];
   getMCPAuthenticationRequired: () => string[];
   getMCPServerStatuses: () => MCPServerStatus[];
@@ -461,6 +464,7 @@ export function useAgent(
   }, []);
   const getUsageAttribution = useCallback(() => usageAttributionRef.current, []);
   const [loadedPlugins, setLoadedPlugins] = useState<string[]>([]);
+  const [pluginFailures, setPluginFailures] = useState<string[]>([]);
   const sessionIdRef = useRef<string | null>(resumeSessionId ?? null);
   const [sessionId, setSessionId] = useState<string | undefined>(resumeSessionId);
   const sessionNameRef = useRef<string | undefined>(resumeSessionName);
@@ -805,11 +809,15 @@ export function useAgent(
       prunePlans().catch(() => { });
 
       // Load plugins
-      const pluginTools = await loadPlugins();
-      setLoadedPlugins(pluginTools.map((tool) => tool.schema.name));
+      const { tools: pluginTools, failures } = await loadPlugins();
+      const loaded: string[] = [];
+      const failed = failures.map(({ file, error }) => `${file}: ${error}`);
       for (const tool of pluginTools) {
-        toolRegistryRef.current.register(tool);
+        if (toolRegistryRef.current.register(tool)) loaded.push(tool.schema.name);
+        else failed.push(`${tool.schema.name}: conflicts with a built-in tool`);
       }
+      setLoadedPlugins(loaded);
+      setPluginFailures(failed);
 
       // Load skills and register the activate_skill tool
       const skills = await loadSkills();
@@ -2397,6 +2405,7 @@ export function useAgent(
     requestConfirmation,
     tokenUsage,
     loadedPlugins,
+    pluginFailures,
     mcpServers,
     getMCPAuthenticationRequired: () => mcpManagerRef.current.getAuthenticationRequired(),
     getMCPTools: () => mcpManagerRef.current.getAllTools(),

@@ -19,7 +19,7 @@ vi.mock("../agent/loop.js", async original => {
   } };
 });
 vi.mock("../config/session-state.js", () => ({ saveSessionState: vi.fn(async () => {}) }));
-vi.mock("../plugins/loader.js", () => ({ loadPlugins: async () => [] }));
+vi.mock("../plugins/loader.js", () => ({ loadPlugins: async () => ({ tools: [], failures: [] }) }));
 vi.mock("../skills/loader.js", () => ({ loadSkills: async () => [], getCachedSkills: () => [] }));
 vi.mock("../skills/improvement.js", () => ({ maybeRunBackgroundImprovement: async () => {} }));
 vi.mock("../agents/loader.js", () => ({ loadAgents: async () => [], getCachedAgents: () => [], setCachedAgents: vi.fn() }));
