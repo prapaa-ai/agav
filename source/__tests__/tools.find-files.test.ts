@@ -16,6 +16,7 @@ vi.mock("node:child_process", async (importOriginal) => {
 import { platform } from "node:os";
 import { execFile } from "node:child_process";
 import { findFilesTool } from "../tools/find-files.js";
+import type { ToolContext } from "../tools/types.js";
 
 const excludedDirectories = ["node_modules", ".git", "build", "dist", ".next", ".venv", "__pycache__", "coverage"];
 const originalDirectory = process.cwd();
@@ -367,6 +368,113 @@ for (const backend of ["native", "fallback"] as const) {
     });
   });
 }
+
+describe("C02/F08 Lean smaller first pages in find_files", () => {
+  const leanCtx: ToolContext = { optimizationPolicy: { version: 1, mode: "lean", source: "session" } };
+  const unsetCtx: ToolContext = { optimizationPolicy: { version: 1, source: "unset" } };
+  const searchDisabledCtx: ToolContext = {
+    optimizationPolicy: { ...leanCtx.optimizationPolicy!, disabledLeanFeatures: ["search"] },
+  };
+  const leanHint = "(results incomplete; narrow path/pattern or increase max_results before concluding absence)";
+
+  for (const backend of ["native", "fallback"] as const) {
+    describe.skipIf(backend === "native" && !nativeAvailable)(`backend: ${backend}`, () => {
+      beforeEach(() => {
+        vi.mocked(platform).mockReturnValue(backend === "native" ? "darwin" : "win32");
+      });
+
+      it("caps broad directory searches at 50 paths in Lean with an incomplete notice and keeps exact-50 clean", async () => {
+        for (let i = 0; i < 50; i++) await file(`src/f-${String(i).padStart(2, "0")}.ts`);
+        const exact = await findFilesTool.execute({ pattern: "*.ts", path: directory }, leanCtx);
+        expect(exact.isError).toBe(false);
+        expect(exact.output.split("\n")).toHaveLength(50);
+        expect(exact.output).not.toContain("truncated");
+        expect(exact.output).not.toContain("incomplete");
+
+        for (let i = 50; i < 53; i++) await file(`src/f-${String(i).padStart(2, "0")}.ts`);
+        const capped = await findFilesTool.execute({ pattern: "*.ts", path: directory }, leanCtx);
+        expect(capped.isError).toBe(false);
+        const lines = capped.output.split("\n");
+        expect(lines).toHaveLength(51);
+        expect(lines.at(-1)).toBe(
+          backend === "native"
+            ? `... 3 more files ${leanHint}`
+            : `... results truncated at 50 files ${leanHint}`,
+        );
+      });
+
+      it("honors explicit max_results and preserves baseline with search disabled or outside Lean", async () => {
+        for (let i = 0; i < 53; i++) await file(`src/f-${String(i).padStart(2, "0")}.ts`);
+
+        for (const ctx of [undefined, unsetCtx, searchDisabledCtx]) {
+          const res = await findFilesTool.execute({ pattern: "*.ts", path: directory }, ctx);
+          expect(res.isError).toBe(false);
+          expect(res.output.split("\n")).toHaveLength(53);
+          expect(res.output).not.toContain("truncated");
+          expect(res.output).not.toContain("more files");
+        }
+
+        const explicitHigh = await findFilesTool.execute({ pattern: "*.ts", path: directory, max_results: 53 }, leanCtx);
+        expect(explicitHigh.isError).toBe(false);
+        expect(explicitHigh.output.split("\n")).toHaveLength(53);
+        expect(explicitHigh.output).not.toContain("truncated");
+        expect(explicitHigh.output).not.toContain("incomplete");
+
+        const explicitLow = await findFilesTool.execute({ pattern: "*.ts", path: directory, max_results: 10 }, leanCtx);
+        expect(explicitLow.isError).toBe(false);
+        const lines = explicitLow.output.split("\n");
+        expect(lines).toHaveLength(11);
+        expect(lines.at(-1)).toBe(backend === "native" ? "... 43 more files" : "... results truncated at 10 files");
+      });
+    });
+  }
+
+  it("keeps native errors visible and handles native maxBuffer overflow in Lean", async () => {
+    vi.mocked(platform).mockReturnValue("linux");
+    const response = (error: Error | null, stdout: string, stderr = "") => {
+      vi.mocked(execFile).mockImplementationOnce(((_command: string, _args: string[], _options: unknown, callback: (error: Error | null, stdout: string, stderr: string) => void) => {
+        callback(error, stdout, stderr);
+      }) as typeof execFile);
+    };
+
+    response(new Error("failed"), "", "permission denied");
+    expect(await findFilesTool.execute({ pattern: "*", path: directory }, leanCtx)).toEqual({
+      output: "permission denied",
+      isError: true,
+    });
+
+    const partial = join(directory, "partial.ts");
+    response(new Error("failed"), `${partial}\n`, "permission denied");
+    expect(await findFilesTool.execute({ pattern: "*", path: directory }, leanCtx)).toEqual({
+      output: `${partial}\nSearch incomplete: permission denied`,
+      isError: true,
+    });
+
+    const maxBufErr = Object.assign(new Error("maxBuffer exceeded"), { code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" });
+    response(maxBufErr, `${partial}\ntruncated-path`, "maxBuffer exceeded");
+    expect(await findFilesTool.execute({ pattern: "*", path: directory }, leanCtx)).toEqual({
+      output: `${partial}\nSearch incomplete: maxBuffer exceeded`,
+      isError: true,
+    });
+
+    const paths = Array.from({ length: 55 }, (_, i) => join(directory, `${i}.ts`));
+    response(maxBufErr, paths.join("\n") + "\npartial", "maxBuffer exceeded");
+    const overflow = await findFilesTool.execute({ pattern: "*", path: directory }, leanCtx);
+    expect(overflow.isError).toBe(false);
+    const lines = overflow.output.split("\n");
+    expect(lines).toHaveLength(51);
+    expect(lines.at(-1)).toBe(`... results truncated ${leanHint}`);
+
+    // Unset mode preserve existing partial-stdout behavior when max_results is omitted
+    for (const ctx of [undefined, unsetCtx]) {
+      response(new Error("failed"), `${partial}\n`, "permission denied");
+      expect(await findFilesTool.execute({ pattern: "*", path: directory }, ctx)).toEqual({
+        output: partial,
+        isError: false,
+      });
+    }
+  });
+});
 
 describe("find_files with a path or a list in the pattern", () => {
   const files = ["app.ts", "src/app.ts", "src/view.tsx", "src/lib/deep/util.ts", "src/lib/README.md", "app/[id]/page.tsx", "node_modules/pkg/index.ts"];
