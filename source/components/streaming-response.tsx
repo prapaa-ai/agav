@@ -110,7 +110,7 @@ export default function StreamingResponse({ text, thinkingText, isLoading, showT
           ) : null}
         </Box>
       ) : null}
-      {rendered ? <Text>{"  "}{rendered}</Text> : null}
+      {rendered ? <Box paddingLeft={2}><Text>{rendered}</Text></Box> : null}
       {isLoading && text ? (
         <Text dimColor>{"  "}{isPaused ? "[PAUSED]" : "▊"}</Text>
       ) : null}

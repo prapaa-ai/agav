@@ -108,3 +108,8 @@ it("counts the retry down on one line in place of the thinking line", async () =
     ink.unmount();
   }
 });
+
+it("keeps matrix brackets aligned at the start of a streaming reply", async () => {
+  const text = String.raw`\[\begin{bmatrix}1&2\\3&4\end{bmatrix}\]`;
+  await expectResponse({ text }, "  ⎡ 1  2 ⎤\n  ⎣ 3  4 ⎦");
+});

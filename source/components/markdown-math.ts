@@ -7,9 +7,8 @@
 //! super/subscripts, accents, and matrix/alignment environments. Unsupported
 //! formulas stay verbatim so nothing is silently mangled.
 //!
-//! The conversion is inline-style: `\frac{a}{b}` becomes `(a)/(b)` rather than a
-//! stacked two-row layout, which keeps every rendered formula a single line and
-//! safe for the downstream SGR-aware wrapping/slicing passes.
+//! Inline math stays compact for prose and tables. Standalone displays may
+//! expand boxes and matrices when the renderer supplies a width budget.
 
 /** Hard cap on a single formula's source length; longer spans are left verbatim. */
 const MAX_MATH_BYTES = 4096;
@@ -85,8 +84,8 @@ const SPACING: Record<string, string> = {
   quad: " ", qquad: " ", ",": " ", ";": " ", ":": " ", " ": " ", "!": "",
 };
 
-const SUPERSCRIPT_PLAIN = "0123456789+-=()abcdefghijklmnoprstuvwxyz";
-const SUPERSCRIPT_UNICODE = "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ᵃᵇᶜᵈᵉᶠᵍʰⁱʲᵏˡᵐⁿᵒᵖʳˢᵗᵘᵛʷˣʸᶻ";
+const SUPERSCRIPT_PLAIN = "0123456789+-=()abcdefghijklmnoprstuvwxyzT";
+const SUPERSCRIPT_UNICODE = "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ᵃᵇᶜᵈᵉᶠᵍʰⁱʲᵏˡᵐⁿᵒᵖʳˢᵗᵘᵛʷˣʸᶻᵀ";
 const SUBSCRIPT_PLAIN = "0123456789+-=()aehijklmnoprstuvx";
 const SUBSCRIPT_UNICODE = "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₕᵢⱼₖₗₘₙₒₚᵣₛₜᵤᵥₓ";
 
@@ -101,6 +100,34 @@ function toScript(text: string, plain: string, unicode: string): string | null {
   return out;
 }
 
+interface DisplayLayout {
+  width: number;
+  measure: (text: string) => number;
+}
+
+/** Align text and adjacent matrices on their middle row. */
+function joinDisplay(parts: string[][], layout: DisplayLayout): string | null {
+  const widths = parts.map(part => layout.measure(part[0]!));
+  if (widths.reduce((a, b) => a + b, 0) > layout.width) return null;
+  const height = Math.max(...parts.map(part => part.length));
+  return Array.from({ length: height }, (_, row) => parts.map((part, i) => {
+    const offset = Math.floor((height - part.length) / 2);
+    return part[row - offset] ?? " ".repeat(widths[i]!);
+  }).join("").trimEnd()).join("\n");
+}
+
+function displayMatrix(rows: string[][], left: string, right: string, layout: DisplayLayout): string | null {
+  const widths = rows[0]!.map((_, i) => Math.max(...rows.map(row => layout.measure(row[i]!))));
+  if (widths.reduce((sum, width) => sum + width + 2, 2) > layout.width) return null;
+  const lhs = left === "[" ? "⎡⎢⎣" : left === "(" ? "⎛⎜⎝" : left.repeat(3);
+  const rhs = right === "]" ? "⎤⎥⎦" : right === ")" ? "⎞⎟⎠" : right.repeat(3);
+  return rows.map((cells, i) => {
+    const edge = i === 0 ? 0 : i === rows.length - 1 ? 2 : 1;
+    const row = cells.map((cell, j) => " ".repeat(widths[j]! - layout.measure(cell)) + cell).join("  ");
+    return `${lhs[edge]} ${row} ${rhs[edge]}`;
+  }).join("\n");
+}
+
 /**
  * Recursive-descent parser for the TeX subset. Returns the Unicode rendering of
  * the whole input, or `null` for anything it does not fully understand.
@@ -110,8 +137,9 @@ class MathParser {
   private depth = 0;
   private fractionBase = false;
 
-  constructor(source: string) {
-    this.remaining = source.trim();
+  constructor(source: string, private readonly layout?: DisplayLayout) {
+    // TeX source line breaks are whitespace, not matrix row breaks.
+    this.remaining = source.trim().replace(/[ \t]*[\r\n]\s*/g, " ");
   }
 
   /** Parse the entire input as a sequence; `null` if any atom is unsupported. */
@@ -124,6 +152,7 @@ class MathParser {
   private sequence(context: "formula" | "group" | "cell"): string | null {
     if (this.depth >= 64) return null;
     this.depth++;
+    const blocks: string[][] = [];
     let out = "";
     let hasFraction = false;
     while (this.remaining.length > 0) {
@@ -135,7 +164,7 @@ class MathParser {
         this.fractionBase = hasFraction;
         return out;
       }
-      let atom = this.atom();
+      let atom = this.atom(context === "formula" ? this.layout : undefined);
       if (atom === null) {
         this.depth--;
         return null;
@@ -146,16 +175,26 @@ class MathParser {
       if (this.fractionBase && /^\s*[_^]/.test(this.remaining)) {
         atom = `(${atom})`;
       }
-      out += atom;
+      if (atom.includes("\n")) {
+        if (out) blocks.push([out]);
+        blocks.push(atom.split("\n"));
+        out = "";
+      } else {
+        out += atom;
+      }
     }
     this.depth--;
     this.fractionBase = hasFraction;
+    if (blocks.length && this.layout) {
+      if (out) blocks.push([out]);
+      return joinDisplay(blocks, this.layout);
+    }
     // The enclosing environment checks for the matching end after each row.
     return context === "group" ? null : out;
   }
 
   /** Parse a single `{...}` group, command, script, or literal character. */
-  private atom(): string | null {
+  private atom(layout?: DisplayLayout): string | null {
     this.fractionBase = false;
     const ch = this.remaining[0]!;
     if (ch === "{") {
@@ -164,7 +203,7 @@ class MathParser {
     }
     if (ch === "\\") {
       this.remaining = this.remaining.slice(1);
-      return this.command();
+      return this.command(layout);
     }
     if (ch === "^" || ch === "_") {
       this.remaining = this.remaining.slice(1);
@@ -185,6 +224,7 @@ class MathParser {
     const [plain, unicode] = kind === "^"
       ? [SUPERSCRIPT_PLAIN, SUPERSCRIPT_UNICODE]
       : [SUBSCRIPT_PLAIN, SUBSCRIPT_UNICODE];
+    if (kind === "^" && arg === "⊤") return "ᵀ";
     const mapped = toScript(arg, plain, unicode);
     // Fall back to a readable ASCII form rather than failing the whole formula.
     return mapped ?? `${kind}(${arg})`;
@@ -227,14 +267,14 @@ class MathParser {
     return text;
   }
 
-  private environment(): string | null {
+  private environment(layout?: DisplayLayout): string | null {
     const name = this.literalGroup();
     if (!name || !MATH_ENVIRONMENTS.has(name)) return null;
     const matrix = Object.hasOwn(MATRIX_DELIMITERS, name);
     const aligned = EQUATIONS.has(name);
 
     const end = `\\end{${name}}`;
-    const rows: string[] = [];
+    const rows: string[][] = [];
     let columns: number | undefined;
     if (name === "array") {
       const spec = this.literalGroup();
@@ -252,9 +292,8 @@ class MathParser {
       }
       columns ??= cells.length;
       if (matrix && cells.length !== columns) return null;
-      const row = cells.join(aligned ? " " : ", ").trim();
-      if (!row) return null;
-      rows.push(row);
+      if (!cells.some(Boolean)) return null;
+      rows.push(cells);
       if (this.remaining.startsWith("\\\\")) {
         // A length such as \\[2pt] changes vertical spacing, not the next cell.
         this.remaining = this.remaining.slice(2).trimStart();
@@ -271,17 +310,20 @@ class MathParser {
     }
     // A fraction inside a cell is not the base of a script on the matrix.
     this.fractionBase = false;
-    const body = rows.join("; ");
+    const body = rows.map(cells => cells.join(aligned ? " " : ", ").trim()).join("; ");
     if (aligned) return body;
     if (name === "cases") return `{ ${body} }`;
     // A plain matrix often supplies its own fences via \left( ... \right).
     if ((name === "matrix" || name === "smallmatrix" || name === "array") && /^\s*\\(?:right|bigr)\b/.test(this.remaining)) return body;
     const [left, right] = MATRIX_DELIMITERS[name]!;
+    if (layout && rows.length > 1 && name !== "smallmatrix" && name !== "Bmatrix") {
+      return displayMatrix(rows, left, right, layout);
+    }
     return left + body + right;
   }
 
   /** Parse a `\command` (name already consumed the leading backslash). */
-  private command(): string | null {
+  private command(layout?: DisplayLayout): string | null {
     const match = this.remaining.match(/^[a-zA-Z]+/);
     if (!match) {
       // Single-character control sequences: spacing, escaped literals, etc.
@@ -299,7 +341,16 @@ class MathParser {
     this.remaining = this.remaining.slice(name.length);
 
     switch (name) {
-      case "begin": return this.environment();
+      case "begin": return this.environment(layout);
+      case "boxed": {
+        if (!/^\s*\{/.test(this.remaining)) return null;
+        const body = this.compactArgument()?.trim();
+        this.fractionBase = false;
+        if (!body) return null;
+        if (!layout || layout.measure(body) + 4 > layout.width) return `[${body}]`;
+        const rule = "─".repeat(layout.measure(body) + 2);
+        return `┌${rule}┐\n│ ${body} │\n└${rule}┘`;
+      }
       case "frac":
       case "dfrac":
       case "tfrac": {
@@ -385,9 +436,14 @@ class MathParser {
 }
 
 /** Convert one LaTeX formula to Unicode, or `null` if it is not fully supported. */
-function renderFormula(source: string): string | null {
+function renderFormula(source: string, layout?: DisplayLayout): string | null {
   if (source.length === 0 || source.length >= MAX_MATH_BYTES) return null;
   try {
+    // A product can exceed the available width even if each factor fits.
+    if (layout) {
+      const display = new MathParser(source, layout).render();
+      if (display !== null) return display;
+    }
     return new MathParser(source).render();
   } catch {
     return null;
@@ -512,6 +568,7 @@ const DELIMS: Array<{ open: string; close: string; display: boolean }> = [
 export function renderMathInMarkdown(
   text: string,
   protect: (rendered: string) => string = (rendered) => rendered,
+  layout?: DisplayLayout,
 ): string {
   if (!text.includes("$") && !text.includes("\\(") && !text.includes("\\[") && !text.includes("\\begin{")) {
     return text;
@@ -607,12 +664,16 @@ export function renderMathInMarkdown(
       }
     }
 
-    const rendered = renderFormula(formula);
+    // A display delimiter inside prose or a table must not introduce new rows.
+    const standalone = layout && delim.display
+      && /(?:^|\n) {0,3}$/.test(text.slice(Math.max(0, i - 4), i))
+      && /^[ \t]*(?:\r?\n|$)/.test(text.slice(closeAt + delim.close.length));
+    const rendered = renderFormula(formula, standalone ? layout : undefined);
     if (rendered === null) {
       // Unsupported: keep the whole span verbatim, including delimiters.
       const span = text.slice(i, closeAt + delim.close.length);
       // In particular, Markdown would otherwise collapse \\ row breaks.
-      out += formula.includes("\\begin{") ? protect(span) : span;
+      out += formula.includes("\\begin{") || formula.includes("\\boxed") ? protect(span) : span;
       i = closeAt + delim.close.length;
       continue;
     }

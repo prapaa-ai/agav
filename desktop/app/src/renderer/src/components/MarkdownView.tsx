@@ -10,7 +10,8 @@ marked.setOptions({
 
 // Encode ASCII punctuation so marked treats math as text, even pipes in table cells.
 function protectMath(rendered: string): string {
-  return rendered.replace(/[!-/:-@\[-`{-~]/g, (ch) => `&#${ch.charCodeAt(0)};`);
+  const escaped = rendered.replace(/[!-/:-@\[-`{-~]/g, (ch) => `&#${ch.charCodeAt(0)};`);
+  return rendered.includes("\n") ? escaped.replaceAll(" ", "\u00a0") : escaped;
 }
 
 interface MarkdownViewProps {
@@ -21,7 +22,8 @@ interface MarkdownViewProps {
 export function MarkdownView({ content, streaming = false }: MarkdownViewProps) {
   const sanitizedHtml = useMemo(() => {
     if (!content) return "";
-    const raw = marked.parse(renderMathInMarkdown(content, protectMath), { async: false });
+    const math = renderMathInMarkdown(content, protectMath, { width: 100, measure: text => Array.from(text).length });
+    const raw = marked.parse(math, { async: false });
     return DOMPurify.sanitize(typeof raw === "string" ? raw : "");
   }, [content]);
 
