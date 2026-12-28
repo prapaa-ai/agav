@@ -4,8 +4,8 @@
 //! block prints verbatim in the terminal. This module masks math spans *before*
 //! markdown parsing and converts a deliberately bounded TeX subset into Unicode:
 //! Greek letters, common operators/relations/arrows, `\frac`, `\sqrt`, `\text`,
-//! super/subscripts, and accents. Anything outside the subset is restored
-//! verbatim so nothing is silently mangled.
+//! super/subscripts, accents, and matrix/alignment environments. Unsupported
+//! formulas stay verbatim so nothing is silently mangled.
 //!
 //! The conversion is inline-style: `\frac{a}{b}` becomes `(a)/(b)` rather than a
 //! stacked two-row layout, which keeps every rendered formula a single line and
@@ -59,6 +59,15 @@ const DELIMITERS: Record<string, string> = {
   lvert: "|", rvert: "|", lVert: "‖", rVert: "‖",
 };
 
+/** Compact row-major notation keeps matrices usable in prose and table cells. */
+const MATRIX_DELIMITERS: Record<string, [string, string]> = {
+  matrix: ["[", "]"], smallmatrix: ["[", "]"], array: ["[", "]"], bmatrix: ["[", "]"],
+  pmatrix: ["(", ")"], Bmatrix: ["{", "}"], vmatrix: ["|", "|"], Vmatrix: ["‖", "‖"],
+};
+
+const EQUATIONS = new Set(["aligned", "align", "align*", "equation", "equation*"]);
+const MATH_ENVIRONMENTS = new Set([...Object.keys(MATRIX_DELIMITERS), ...EQUATIONS, "cases"]);
+
 /** `\mathbb{R}` → blackboard-bold letter. */
 const BLACKBOARD: Record<string, string> = {
   R: "ℝ", C: "ℂ", N: "ℕ", Z: "ℤ", Q: "ℚ", P: "ℙ", H: "ℍ",
@@ -107,22 +116,20 @@ class MathParser {
 
   /** Parse the entire input as a sequence; `null` if any atom is unsupported. */
   render(): string | null {
-    const result = this.sequence(/*topLevel*/ true);
+    const result = this.sequence("formula");
     if (result === null) return null;
     return result.trim().length === 0 ? null : result;
   }
 
-  private sequence(topLevel: boolean): string | null {
+  private sequence(context: "formula" | "group" | "cell"): string | null {
     if (this.depth >= 64) return null;
     this.depth++;
     let out = "";
     let hasFraction = false;
     while (this.remaining.length > 0) {
-      if (this.remaining[0] === "}") {
-        if (topLevel) {
-          this.depth--;
-          return null;
-        }
+      // Only the outer level of a cell sees alignment and row separators.
+      if (context === "cell" && /^(?:&|\\\\|\\end\{)/.test(this.remaining)) break;
+      if (context === "group" && this.remaining[0] === "}") {
         this.remaining = this.remaining.slice(1);
         this.depth--;
         this.fractionBase = hasFraction;
@@ -143,8 +150,8 @@ class MathParser {
     }
     this.depth--;
     this.fractionBase = hasFraction;
-    // A group that never saw its closing brace is malformed.
-    return topLevel ? out : null;
+    // The enclosing environment checks for the matching end after each row.
+    return context === "group" ? null : out;
   }
 
   /** Parse a single `{...}` group, command, script, or literal character. */
@@ -153,7 +160,7 @@ class MathParser {
     const ch = this.remaining[0]!;
     if (ch === "{") {
       this.remaining = this.remaining.slice(1);
-      return this.sequence(/*topLevel*/ false);
+      return this.sequence("group");
     }
     if (ch === "\\") {
       this.remaining = this.remaining.slice(1);
@@ -194,13 +201,13 @@ class MathParser {
     const ch = this.remaining[0]!;
     if (ch === "{") {
       this.remaining = this.remaining.slice(1);
-      return this.sequence(/*topLevel*/ false);
+      return this.sequence("group");
     }
     if (ch === "\\") {
       this.remaining = this.remaining.slice(1);
       return this.command();
     }
-    if (ch === "^" || ch === "_") return null;
+    if (ch === "^" || ch === "_" || ch === "&" || ch === "}") return null;
     this.remaining = this.remaining.slice(1);
     return ch;
   }
@@ -218,6 +225,59 @@ class MathParser {
     if (/[{\\$#&]/.test(text)) return null;
     this.remaining = this.remaining.slice(end + 1);
     return text;
+  }
+
+  private environment(): string | null {
+    const name = this.literalGroup();
+    if (!name || !MATH_ENVIRONMENTS.has(name)) return null;
+    const matrix = Object.hasOwn(MATRIX_DELIMITERS, name);
+    const aligned = EQUATIONS.has(name);
+
+    const end = `\\end{${name}}`;
+    const rows: string[] = [];
+    let columns: number | undefined;
+    if (name === "array") {
+      const spec = this.literalGroup();
+      if (!spec || !/^[lcr]+$/.test(spec)) return null;
+      columns = spec.length;
+    }
+    while (true) {
+      const cells: string[] = [];
+      while (true) {
+        const cell = this.sequence("cell")?.trim();
+        if (cell === undefined || (!cell && !aligned)) return null;
+        cells.push(cell);
+        if (!this.remaining.startsWith("&")) break;
+        this.remaining = this.remaining.slice(1);
+      }
+      columns ??= cells.length;
+      if (matrix && cells.length !== columns) return null;
+      const row = cells.join(aligned ? " " : ", ").trim();
+      if (!row) return null;
+      rows.push(row);
+      if (this.remaining.startsWith("\\\\")) {
+        // A length such as \\[2pt] changes vertical spacing, not the next cell.
+        this.remaining = this.remaining.slice(2).trimStart();
+        if (this.remaining.startsWith("[")) {
+          const spacing = /^\[\s*[+-]?(?:\d*\.)?\d+\s*(?:pt|mm|cm|in|em|ex)\s*\]/.exec(this.remaining);
+          if (!spacing) return null;
+          this.remaining = this.remaining.slice(spacing[0].length).trimStart();
+        }
+        if (!this.remaining.startsWith(end)) continue;
+      }
+      if (!this.remaining.startsWith(end)) return null;
+      this.remaining = this.remaining.slice(end.length);
+      break;
+    }
+    // A fraction inside a cell is not the base of a script on the matrix.
+    this.fractionBase = false;
+    const body = rows.join("; ");
+    if (aligned) return body;
+    if (name === "cases") return `{ ${body} }`;
+    // A plain matrix often supplies its own fences via \left( ... \right).
+    if ((name === "matrix" || name === "smallmatrix" || name === "array") && /^\s*\\(?:right|bigr)\b/.test(this.remaining)) return body;
+    const [left, right] = MATRIX_DELIMITERS[name]!;
+    return left + body + right;
   }
 
   /** Parse a `\command` (name already consumed the leading backslash). */
@@ -239,6 +299,7 @@ class MathParser {
     this.remaining = this.remaining.slice(name.length);
 
     switch (name) {
+      case "begin": return this.environment();
       case "frac":
       case "dfrac":
       case "tfrac": {
@@ -340,6 +401,19 @@ function isEscaped(text: string, index: number): boolean {
   return count % 2 === 1;
 }
 
+/** Find the entire bare environment before rendering, so an unsupported outer
+ * expression cannot have its nested matrices converted piecemeal. */
+function bareEnvironment(source: string): string | null {
+  let depth = 0;
+  for (const token of source.matchAll(/\\(begin|end)\{([a-zA-Z]+\*?)\}/g)) {
+    if (depth === 0 && (token.index !== 0 || !MATH_ENVIRONMENTS.has(token[2]!))) return null;
+    if (isEscaped(source, token.index)) continue;
+    depth += token[1] === "begin" ? 1 : -1;
+    if (depth === 0) return source.slice(0, token.index + token[0].length);
+  }
+  return null;
+}
+
 /**
  * Spans that must never be scanned for math: fenced code blocks, inline code,
  * and link/image destinations. Returns sorted, non-overlapping [start, end)
@@ -415,7 +489,7 @@ export function hasUnprotectedDisplayMathDelimiter(text: string): boolean {
     }
     // Inline $…$ and \(…\) never span a newline, so they cannot pair across a
     // settled block boundary. Only display delimiters require a whole render.
-    if (!isEscaped(text, i) && (text.startsWith("$$", i) || text.startsWith("\\[", i))) {
+    if ((text.startsWith("$$", i) || text.startsWith("\\[", i) || text.startsWith("\\begin{", i)) && !isEscaped(text, i)) {
       return true;
     }
   }
@@ -439,7 +513,7 @@ export function renderMathInMarkdown(
   text: string,
   protect: (rendered: string) => string = (rendered) => rendered,
 ): string {
-  if (!text.includes("$") && !text.includes("\\(") && !text.includes("\\[")) {
+  if (!text.includes("$") && !text.includes("\\(") && !text.includes("\\[") && !text.includes("\\begin{")) {
     return text;
   }
   const ranges = protectedRanges(text);
@@ -458,6 +532,15 @@ export function renderMathInMarkdown(
     }
 
     const rest = text.slice(i);
+    if (rest.startsWith("\\begin{") && !isEscaped(text, i)) {
+      const limit = Math.min(range?.[0] ?? text.length, i + MAX_MATH_BYTES - 1);
+      const env = bareEnvironment(text.slice(i, limit));
+      if (env) {
+        out += protect(renderFormula(env) ?? env);
+        i += env.length;
+        continue;
+      }
+    }
     const delim = DELIMS.find((d) => rest.startsWith(d.open));
     if (!delim || isEscaped(text, i)) {
       out += text[i];
@@ -528,7 +611,8 @@ export function renderMathInMarkdown(
     if (rendered === null) {
       // Unsupported: keep the whole span verbatim, including delimiters.
       const span = text.slice(i, closeAt + delim.close.length);
-      out += span;
+      // In particular, Markdown would otherwise collapse \\ row breaks.
+      out += formula.includes("\\begin{") ? protect(span) : span;
       i = closeAt + delim.close.length;
       continue;
     }
