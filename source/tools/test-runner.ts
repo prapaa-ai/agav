@@ -173,32 +173,86 @@ function parsePytest(output: string): TestResults {
   return { framework: "pytest", passed, failed, errors, skipped, failures };
 }
 
-function parseJsTest(output: string, framework: string): TestResults {
-  const failures: TestFailure[] = [];
-  let passed = 0;
-  let failed = 0;
+/** The time after a test in the list, such as `3ms` or `(1.2 s)`. */
+const TEST_DURATION = /\s+(?:\d+(?:\.\d+)?m?s|\(\d+(?:\.\d+)? m?s\))\s*$/;
 
-  // Suite/file counts are not evidence that any actual tests passed.
-  const testSummaries = output.match(/^\s*Tests\s*:?[ \t]+.*$/gm) ?? [];
-  for (const summary of testSummaries) {
-    const passMatch = summary.match(/(\d+)\s+passed/);
-    if (passMatch) passed += parseInt(passMatch[1]!, 10);
-    const failMatch = summary.match(/(\d+)\s+failed/);
-    if (failMatch) failed += parseInt(failMatch[1]!, 10);
+/** Lines without the blank ones and without the indentation that they share. */
+function compact(lines: string[]): string[] {
+  const text = lines.filter((line) => line.trim());
+  const indent = Math.min(...text.map((line) => line.search(/\S/)));
+  return text.map((line) => line.slice(indent).trimEnd());
+}
+
+/** The errors that Vitest prints after the run: `FAIL  file > suite > test`, the error, its place and the code. */
+function vitestFailures(output: string): TestFailure[] {
+  const lines = output.split(/\r?\n/);
+  const start = lines.findIndex((line) => /^\s*⎯+ Failed (?:Suites|Tests) \d+ ⎯+$/.test(line));
+  const failures: TestFailure[] = [];
+  let names: string[] = [];
+  let report: string[] = [];
+  const finish = () => {
+    const [error, ...rest] = compact(report);
+    const isPlace = (line: string) => /^\s*❯ /.test(line);
+    const place = rest.findIndex((line) => isPlace(line) && !line.includes("node_modules"));
+    const traceback = compact(rest.slice(Math.max(place < 0 ? rest.findIndex(isPlace) : place, 0))).join("\n");
+    // Tests that fail with the same error share a report.
+    failures.push(...names.map((test) => ({ test, error: error?.trim() ?? "Test failed", ...(traceback && { traceback }) })));
+    names = [];
+    report = [];
+  };
+  for (const line of start < 0 ? [] : lines.slice(start + 1)) {
+    const name = /^\s*FAIL\s+(\S.*)$/.exec(line)?.[1];
+    if (/^\s*⎯{3}/.test(line) || (name && report.length > 0)) finish();
+    if (/^\s*⎯+ Unhandled Errors ⎯+$/.test(line)) break;
+    if (name) names.push(name);
+    else if (names.length > 0 && line.trim()) report.push(line);
+  }
+  return failures;
+}
+
+/** The errors that Jest prints below `FAIL file`: `● suite › test`, the message, the code and the stack. */
+function jestFailures(output: string): TestFailure[] {
+  const reports: { test: string; lines: string[] }[] = [];
+  let file = "";
+  let open = false;
+  // After a long run Jest prints all of them again.
+  for (const line of output.split(/^Summary of all failing tests$/m)[0]!.split(/\r?\n/)) {
+    const title = /^ {2}● (\S.*)$/.exec(line)?.[1];
+    if (/^(?:FAIL|PASS) /.test(line)) file = line.slice(5).replace(TEST_DURATION, "").trim();
+    if (title && file) reports.push({ test: `${file} › ${title}`, lines: [] });
+    if (line.trim()) open = title ? !!file : open && line.startsWith("    ");
+    if (open && !title) reports.at(-1)!.lines.push(line);
   }
 
-  const failBlocks = output.split(/^[ \t]*(?:✗|✕|×|FAIL)\s+/m);
-  for (let i = 1; i < failBlocks.length; i++) {
-    const block = failBlocks[i]!;
-    const lines = block.split("\n");
-    const testName = lines[0]?.trim() ?? "unknown";
-    const errorLine = lines.find((l) =>
-      l.includes("Error") || l.includes("expect") || l.includes("assert"),
-    );
-    failures.push({
-      test: testName,
-      error: errorLine?.trim() ?? "Test failed",
-      traceback: lines.slice(0, 6).join("\n").trim(),
+  return reports.map(({ test, lines }) => {
+    const isStack = (line: string) => /^\s+at .+(?:\)|:\d+)$/.test(line);
+    const isCode = (line: string) => /^\s*(?:>\s*)?\d* \|/.test(line);
+    const end = lines.findIndex((line) => isStack(line) || isCode(line));
+    const [error, ...message] = compact(end < 0 ? lines : lines.slice(0, end));
+    const stack = lines.filter(isStack);
+    const place = stack.find((line) => /:\d+:\d+\)?$/.test(line) && !line.includes("node_modules")) ?? stack[0];
+    const code = compact(lines.filter(isCode));
+    const marked = code.findIndex((line) => line.startsWith(">"));
+    const traceback = [...(place ? [place.trim()] : []), ...message, ...code.slice(Math.max(marked, 0))].join("\n");
+    return { test, error: error?.trim() ?? "Test failed", ...(traceback && { traceback }) };
+  });
+}
+
+export function parseJsTest(output: string, framework: "vitest" | "jest"): TestResults {
+  // The totals come last, after anything that the tests print. Suite/file counts are not
+  // evidence that any actual tests passed.
+  const summary = output.match(/^\s*Tests\s*:?[ \t]+\d+ .*$/gm)?.at(-1) ?? "";
+  const passed = Number(/(\d+)\s+passed/.exec(summary)?.[1] ?? 0);
+  const failed = Number(/(\d+)\s+failed/.exec(summary)?.[1] ?? 0);
+
+  let failures = framework === "vitest" ? vitestFailures(output) : jestFailures(output);
+  if (failures.length === 0) {
+    // A run that was stopped has only the list of tests.
+    const lines = output.split(/\r?\n/);
+    failures = lines.flatMap((line, index) => {
+      const test = /^\s*[×✗✕]\s+(\S.*)$/.exec(line)?.[1];
+      const error = /^\s*(?:→ (.+)|(\w*Error: .+))$/.exec(lines[index + 1] ?? "");
+      return test ? [{ test: test.replace(TEST_DURATION, ""), error: error?.[1] ?? error?.[2] ?? "Test failed" }] : [];
     });
   }
 
@@ -433,7 +487,7 @@ function trimLeanRawTail(framework: Framework, raw: string, results: TestResults
       const t = line.trim();
       if (t) displayed.add(t);
     }
-    for (const prefix of [`FAILED ${f.error}`, `FAILED ${f.test} - ${f.error}`, `✗ ${f.test}`, `✕ ${f.test}`, `× ${f.test}`]) {
+    for (const prefix of [`FAILED ${f.error}`, `FAILED ${f.test} - ${f.error}`, `✗ ${f.test}`, `✕ ${f.test}`, `× ${f.test}`, `FAIL  ${f.test}`, `→ ${f.error.replace(/^\w*Error: /, "")}`]) {
       displayed.add(prefix);
     }
   }
@@ -445,7 +499,7 @@ function trimLeanRawTail(framework: Framework, raw: string, results: TestResults
       const trimmed = line.trim();
       if (!trimmed) return false;
       if (PROTECTED_EVIDENCE_LINE.test(trimmed)) return true;
-      return !(passingRe?.test(trimmed) || displayed.has(trimmed));
+      return !(passingRe?.test(trimmed) || displayed.has(trimmed.replace(TEST_DURATION, "")));
     })
     .join("\n")
     .trim();
