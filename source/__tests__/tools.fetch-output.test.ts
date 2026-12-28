@@ -29,7 +29,7 @@ const execute = () => fetchUrlTool.execute({ url: "https://example.com/private" 
  * path without real network access; the SSRF guard is tested directly against
  * `assertSafeUrl` in utils.safe-url.test.ts.
  */
-function respond(chunks: Uint8Array[], status = 200, statusText = "OK") {
+function respond(chunks: Uint8Array[], status = 200, statusText = "OK", rawHeaders?: string[]) {
   const cancel = vi.fn();
   let cancelled = false;
   async function* body(): AsyncGenerator<Uint8Array> {
@@ -39,7 +39,7 @@ function respond(chunks: Uint8Array[], status = 200, statusText = "OK") {
     }
   }
   const transport = vi.fn<Transport>().mockResolvedValue({
-    status, statusText, body: body(),
+    status, statusText, rawHeaders, body: body(),
     cancel: () => { cancelled = true; cancel(); },
   });
   setFetchTransport(transport);
@@ -127,6 +127,25 @@ describe("bounded streamed HTTP response", () => {
     const bytes = encoder.encode("\ufeff" + expected);
     respond(Array.from(bytes, (byte) => Uint8Array.of(byte)));
     expect(await execute()).toEqual({ output: `HTTP 200 OK\n${expected}`, isError: false });
+  });
+
+  it("decodes a body in the charset of its Content-Type header", async () => {
+    const bytes = Uint8Array.of(0xf0, 0xd2, 0xc9, 0xd7, 0xc5, 0xd4);
+    respond([bytes], 200, "OK", ["Server", "content-type", "content-TYPE", "text/html; charset=koi8-r"]);
+    expect(await execute()).toEqual({ output: "HTTP 200 OK\nПривет", isError: false });
+  });
+
+  it("keeps the start of a page when the read fails before its charset is known", async () => {
+    async function* body(): AsyncGenerator<Uint8Array> {
+      yield Uint8Array.from([...encoder.encode("<meta charset=shift_jis>"), 0x89, 0xbf, 0x8a, 0x69]);
+      throw new Error("socket closed");
+    }
+    setFetchTransport(vi.fn<Transport>().mockResolvedValue({
+      status: 200, statusText: "OK", rawHeaders: ["Content-Type", "text/html"], body: body(), cancel: () => {},
+    }));
+    const result = await execute();
+    expect(result.isError).toBe(true);
+    expect(result.output).toContain("HTTP 200 OK\n<meta charset=shift_jis>価格\nWarning: response read failed: socket closed");
   });
 
   it("flushes an incomplete final UTF8 sequence", async () => {
