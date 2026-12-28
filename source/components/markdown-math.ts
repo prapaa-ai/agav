@@ -4,8 +4,8 @@
 //! block prints verbatim in the terminal. This module masks math spans *before*
 //! markdown parsing and converts a deliberately bounded TeX subset into Unicode:
 //! Greek letters, common operators/relations/arrows, `\frac`, `\sqrt`, `\text`,
-//! super/subscripts, accents, and matrix/alignment environments. Unsupported
-//! formulas stay verbatim so nothing is silently mangled.
+//! `\boxed`, super/subscripts, accents, and matrix/alignment environments.
+//! Unsupported formulas stay verbatim so nothing is silently mangled.
 //!
 //! The conversion is inline-style: `\frac{a}{b}` becomes `(a)/(b)` rather than a
 //! stacked two-row layout, which keeps every rendered formula a single line and
@@ -30,12 +30,12 @@ const SYMBOLS: Record<string, string> = {
   bigcup: "⋃", bigcap: "⋂", bigwedge: "⋀", bigvee: "⋁",
   // Misc symbols
   infty: "∞", partial: "∂", nabla: "∇", hbar: "ℏ", ell: "ℓ", Re: "ℜ", Im: "ℑ",
-  aleph: "ℵ", prime: "′", angle: "∠", dagger: "†", ddagger: "‡",
+  aleph: "ℵ", prime: "′", angle: "∠", triangle: "△", dagger: "†", ddagger: "‡",
   // Binary operators
   pm: "±", mp: "∓", times: "×", cdot: "·", div: "÷", circ: "∘", bullet: "∙",
   oplus: "⊕", otimes: "⊗", odot: "⊙", ast: "∗", star: "⋆",
   // Relations
-  le: "≤", leq: "≤", ge: "≥", geq: "≥", ne: "≠", neq: "≠", approx: "≈",
+  le: "≤", leq: "≤", leqslant: "≤", ge: "≥", geq: "≥", geqslant: "≥", mid: "∣", ne: "≠", neq: "≠", approx: "≈",
   propto: "∝", sim: "∼", simeq: "≃", cong: "≅", equiv: "≡", ll: "≪", gg: "≫",
   lesssim: "≲", gtrsim: "≳", perp: "⊥", parallel: "∥", doteq: "≐",
   // Set theory & logic
@@ -47,8 +47,9 @@ const SYMBOLS: Record<string, string> = {
   to: "→", rightarrow: "→", leftarrow: "←", leftrightarrow: "↔", mapsto: "↦",
   uparrow: "↑", downarrow: "↓", updownarrow: "↕", Leftarrow: "⇐",
   impliedby: "⇐", Rightarrow: "⇒", implies: "⇒", Leftrightarrow: "⇔", iff: "⇔",
+  longrightarrow: "⟶", Longrightarrow: "⟹", Longleftrightarrow: "⟺",
   // Dots
-  ldots: "…", dots: "…", cdots: "⋯", vdots: "⋮", ddots: "⋱",
+  ldots: "…", dots: "…", cdots: "⋯", dotsb: "⋯", dotsm: "⋯", vdots: "⋮", ddots: "⋱",
   // Blackboard-bold shortcuts without an argument are not applicable; handled below.
 };
 
@@ -70,14 +71,14 @@ const MATH_ENVIRONMENTS = new Set([...Object.keys(MATRIX_DELIMITERS), ...EQUATIO
 
 /** `\mathbb{R}` → blackboard-bold letter. */
 const BLACKBOARD: Record<string, string> = {
-  R: "ℝ", C: "ℂ", N: "ℕ", Z: "ℤ", Q: "ℚ", P: "ℙ", H: "ℍ",
+  R: "ℝ", C: "ℂ", N: "ℕ", Z: "ℤ", Q: "ℚ", P: "ℙ", H: "ℍ", E: "𝔼",
 };
 
 /** Function names rendered as-is. */
 const FUNCTIONS = new Set([
   "sin", "cos", "tan", "cot", "sec", "csc", "sinh", "cosh", "tanh",
-  "log", "ln", "exp", "lim", "max", "min", "sup", "inf", "arg", "det",
-  "gcd", "deg", "dim", "ker", "mod",
+  "arcsin", "arccos", "arctan", "log", "lg", "ln", "exp", "lim", "max", "min",
+  "sup", "inf", "arg", "det", "gcd", "deg", "dim", "ker", "Pr",
 ]);
 
 /** Spacing commands that collapse to a single space (or nothing). */
@@ -85,8 +86,14 @@ const SPACING: Record<string, string> = {
   quad: " ", qquad: " ", ",": " ", ";": " ", ":": " ", " ": " ", "!": "",
 };
 
-const SUPERSCRIPT_PLAIN = "0123456789+-=()abcdefghijklmnoprstuvwxyz";
-const SUPERSCRIPT_UNICODE = "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ᵃᵇᶜᵈᵉᶠᵍʰⁱʲᵏˡᵐⁿᵒᵖʳˢᵗᵘᵛʷˣʸᶻ";
+/** Symbols that already sit above the line: `90^\circ` is `90°`. */
+const RAISED: Record<string, string> = { "∘": "°", "′": "′", "′′": "″" };
+
+/** Roots with a character of their own, by their raised index. */
+const ROOTS: Record<string, string> = { "²": "√", "³": "∛", "⁴": "∜" };
+
+const SUPERSCRIPT_PLAIN = "0123456789+-=()abcdefghijklmnoprstuvwxyzABDEGHIJKLMNOPRTUVW";
+const SUPERSCRIPT_UNICODE = "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ᵃᵇᶜᵈᵉᶠᵍʰⁱʲᵏˡᵐⁿᵒᵖʳˢᵗᵘᵛʷˣʸᶻᴬᴮᴰᴱᴳᴴᴵᴶᴷᴸᴹᴺᴼᴾᴿᵀᵁⱽᵂ";
 const SUBSCRIPT_PLAIN = "0123456789+-=()aehijklmnoprstuvx";
 const SUBSCRIPT_UNICODE = "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₕᵢⱼₖₗₘₙₒₚᵣₛₜᵤᵥₓ";
 
@@ -109,6 +116,8 @@ class MathParser {
   private remaining: string;
   private depth = 0;
   private fractionBase = false;
+  /** Whether the text rendered so far in this sequence is empty or ends in a space. */
+  private afterSpace = true;
 
   constructor(source: string) {
     this.remaining = source.trim();
@@ -126,6 +135,7 @@ class MathParser {
     this.depth++;
     let out = "";
     let hasFraction = false;
+    this.afterSpace = true;
     while (this.remaining.length > 0) {
       // Only the outer level of a cell sees alignment and row separators.
       if (context === "cell" && /^(?:&|\\\\|\\end\{)/.test(this.remaining)) break;
@@ -147,6 +157,7 @@ class MathParser {
         atom = `(${atom})`;
       }
       out += atom;
+      this.afterSpace = out === "" || out.endsWith(" ");
     }
     this.depth--;
     this.fractionBase = hasFraction;
@@ -182,10 +193,12 @@ class MathParser {
     const arg = this.compactArgument();
     this.fractionBase = false;
     if (arg === null) return null;
+    if (kind === "^" && Object.hasOwn(RAISED, arg)) return RAISED[arg]!;
     const [plain, unicode] = kind === "^"
       ? [SUPERSCRIPT_PLAIN, SUPERSCRIPT_UNICODE]
       : [SUBSCRIPT_PLAIN, SUBSCRIPT_UNICODE];
-    const mapped = toScript(arg, plain, unicode);
+    // `a_{n + 1}` reads the same as `a_{n+1}`, but the space in `x_{\text{in use}}` counts.
+    const mapped = toScript(arg.replace(/\s*([+=-])\s*/g, "$1"), plain, unicode);
     // Fall back to a readable ASCII form rather than failing the whole formula.
     return mapped ?? `${kind}(${arg})`;
   }
@@ -225,6 +238,36 @@ class MathParser {
     if (/[{\\$#&]/.test(text)) return null;
     this.remaining = this.remaining.slice(end + 1);
     return text;
+  }
+
+  /** The delimiter after `\left`, `\big` and their siblings. */
+  private delimiter(): string | null {
+    const match = /^\s*(?:\\([a-zA-Z]+|[{}|])|([()[\]|<>.]))/.exec(this.remaining);
+    if (!match) return null;
+    this.remaining = this.remaining.slice(match[0].length);
+    const [, command, character] = match;
+    if (character !== undefined) {
+      return character === "." ? "" : character === "<" ? "⟨" : character === ">" ? "⟩" : character;
+    }
+    if (command === "|") return "‖";
+    if (command === "{" || command === "}") return command;
+    return Object.hasOwn(DELIMITERS, command!) ? DELIMITERS[command!]! : null;
+  }
+
+  /** `\sqrt[3]{x}` becomes `∛(x)`, and `\sqrt[n]{x}` becomes `ⁿ√(x)`. */
+  private root(): string | null {
+    this.remaining = this.remaining.replace(/^\s+/, "");
+    let sign = "√";
+    if (this.remaining[0] === "[") {
+      const index = /^\[\s*([0-9a-z]+)\s*\]/.exec(this.remaining);
+      const raised = index && toScript(index[1]!, SUPERSCRIPT_PLAIN, SUPERSCRIPT_UNICODE);
+      if (!raised) return null;
+      this.remaining = this.remaining.slice(index[0].length);
+      sign = Object.hasOwn(ROOTS, raised) ? ROOTS[raised]! : `${raised}√`;
+    }
+    const radicand = this.compactArgument();
+    this.fractionBase = false;
+    return radicand === null ? null : `${sign}(${radicand})`;
   }
 
   private environment(): string | null {
@@ -302,28 +345,63 @@ class MathParser {
       case "begin": return this.environment();
       case "frac":
       case "dfrac":
-      case "tfrac": {
+      case "tfrac":
+      case "cfrac": {
         const numerator = this.compactArgument();
         const denominator = this.compactArgument();
         if (numerator === null || denominator === null) return null;
         this.fractionBase = true;
         return `(${numerator})/(${denominator})`;
       }
-      case "sqrt": {
-        this.remaining = this.remaining.replace(/^\s+/, "");
-        if (this.remaining[0] === "[") return null; // nth-root unsupported
-        const radicand = this.compactArgument();
+      case "sqrt": return this.root();
+      case "binom":
+      case "dbinom":
+      case "tbinom": {
+        const total = this.compactArgument();
+        const chosen = this.compactArgument();
         this.fractionBase = false;
-        if (radicand === null) return null;
-        return `√(${radicand})`;
+        if (total === null || chosen === null) return null;
+        return `(${total} choose ${chosen})`;
       }
+      case "mod":
+      case "bmod":
+      case "pmod": {
+        // Unlike the other function names, these stand between two operands.
+        const gap = this.afterSpace ? "" : " ";
+        this.remaining = this.remaining.replace(/^\s+/, "");
+        if (name !== "pmod") return `${gap}mod `;
+        const modulus = this.compactArgument();
+        this.fractionBase = false;
+        return modulus === null ? null : `${gap}(mod ${modulus})`;
+      }
+      case "not": {
+        // Unicode has a character of its own for most negated relations.
+        const relation = this.compactArgument();
+        if (relation === null) return null;
+        const negated = `${relation}\u0338`.normalize("NFC");
+        return [...negated].length === 1 ? negated : null;
+      }
+      case "displaystyle":
+      case "textstyle":
+      case "limits":
+      case "nolimits":
+        return "";
       case "text":
       case "textbf":
       case "textit":
       case "textrm":
+      case "textnormal":
+      case "mbox":
+        return this.literalGroup();
       case "operatorname": {
+        if (this.remaining[0] === "*") this.remaining = this.remaining.slice(1);
         return this.literalGroup();
       }
+      // The final answer of a worked solution. The box itself is not drawn.
+      case "boxed":
+      case "mathcal":
+      case "boldsymbol":
+      case "bold":
       case "mathrm":
       case "mathbf":
       case "mathit":
@@ -335,6 +413,11 @@ class MathParser {
         const arg = this.compactArgument();
         if (arg === null) return null;
         return Object.hasOwn(BLACKBOARD, arg) ? BLACKBOARD[arg]! : null;
+      }
+      case "overline": {
+        const arg = this.compactArgument();
+        if (arg === null || !/^[A-Za-z0-9]+$/.test(arg)) return null;
+        return arg.replace(/./g, "$&\u0305");
       }
       case "hat":
       case "widehat":
@@ -352,27 +435,18 @@ class MathParser {
         return arg + accent;
       }
       case "left":
+      case "middle":
       case "right":
+      case "big":
       case "bigl":
       case "bigr":
-      case "big":
-      case "Big": {
-        this.remaining = this.remaining.replace(/^\s+/, "");
-        const d = this.remaining[0];
-        if (d === undefined) return null;
-        this.remaining = this.remaining.slice(1);
-        if (d === ".") return "";
-        if (d === "(" || d === ")" || d === "[" || d === "]" || d === "|") return d;
-        if (d === "<") return "⟨";
-        if (d === ">") return "⟩";
-        if (d === "\\") {
-          const dm = this.remaining.match(/^[a-zA-Z]+/);
-          if (!dm) return null;
-          this.remaining = this.remaining.slice(dm[0].length);
-          return Object.hasOwn(DELIMITERS, dm[0]) ? DELIMITERS[dm[0]]! : null;
-        }
-        return null;
-      }
+      case "Big":
+      case "Bigl":
+      case "Bigr":
+      case "bigg":
+      case "biggl":
+      case "biggr":
+        return this.delimiter();
       default: {
         if (Object.hasOwn(SPACING, name)) return SPACING[name]!;
         if (FUNCTIONS.has(name)) return name;
