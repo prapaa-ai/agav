@@ -5,7 +5,7 @@ Part of #1453. Reviewed 27 December 2026. Source review updated with GitHub, Cla
 ## Evidence and limitations
 
 This is a hands-on inspection of public desktop browser documentation pages.
-The screenshots below capture earlier documentation pages. The additional sources were reviewed as text. No native mobile apps, signed-in
+The public documentation pages were inspected in a desktop browser. Sources are linked below. No native mobile apps, signed-in
 agent sessions, physical phones, push delivery or offline transitions were
 tested. Product capabilities below are vendor-documented claims. Unknown
 means unverified, not unsupported. A native-device test remains necessary
@@ -21,7 +21,7 @@ to meet the hands-on mobile acceptance criterion.
 | GitHub Copilot CLI Remote Control | User machine running CLI | Enable remote control; sign into GitHub. Organization policy must allow View and control | Monitor and steer CLI session from GitHub Mobile or web | Respond to prompts and permission requests; diff and merge for this mode unverified | Agent-specific push unverified | Local process and connectivity required; phone offline UI untested | GitHub Mobile and web |
 | Cursor | Cloud agent VM or Remote Control on user's computer | Sign in to Cursor; enable Remote Control from Agents Window for local work. Exact pairing flow untested | Choose repo and launch cloud agent; steer local agent | Review diffs and merge PR in iOS app; tool approval unverified | Push when finished, needs input or ready for review | Cloud runs with laptop closed; local host must remain reachable. Offline phone UI untested | iOS app; Android availability unverified |
 
-## Sources and screenshots
+## Sources
 
 ### Codex
 
@@ -30,7 +30,7 @@ and [remote engineering guide](https://developers.openai.com/blog/mastering-code
 The announcement describes connected environments and approvals. Device
 availability and setup may vary by host and account.
 
-![OpenAI announcement page](screenshots/codex-review.jpg)
+Reference: [OpenAI announcement page](https://openai.com/index/work-with-codex-from-anywhere/).
 
 ### Claude Code
 
@@ -39,7 +39,7 @@ availability and setup may vary by host and account.
 The guide documents local execution, Anthropic-hosted transcript sync,
 mobile pushes and host availability requirements. The [mobile guide](https://code.claude.com/docs/en/mobile) describes the mobile surface. Cloud sessions run separately on cloud infrastructure; Remote Control keeps execution on the host while the transcript is stored on Anthropic servers.
 
-![Claude Remote Control documentation](screenshots/claude-review.jpg)
+Reference: [Claude Remote Control documentation](https://code.claude.com/docs/en/remote-control).
 
 ### GitHub Copilot
 
@@ -47,7 +47,7 @@ mobile pushes and host availability requirements. The [mobile guide](https://cod
 and [GitHub Mobile](https://docs.github.com/en/get-started/using-github/github-mobile).
 The quickstart includes continuing work in GitHub Mobile. The [mobile cloud guide](https://docs.github.com/en/copilot/how-tos/use-copilot-agents/cloud-agent/use-cloud-agent-on-mobile) documents New Session, environment selection, issue assignment and tracking. The environment cannot change after starting. The [remote control guide](https://docs.github.com/en/copilot/concepts/agent-capabilities/agent-powered-workflows-and-operations/about-remote-control) separately documents steering local CLI sessions and responding to permission requests. Organization policy must permit viewing and control.
 
-![GitHub Copilot quickstart](screenshots/github-review.jpg)
+Reference: [GitHub Copilot quickstart](https://docs.github.com/en/copilot/get-started/quickstart-for-using-github-copilot-on-github-com).
 
 ### Cursor
 
@@ -55,7 +55,7 @@ The quickstart includes continuing work in GitHub Mobile. The [mobile cloud guid
 [mobile documentation](https://cursor.com/docs/cloud-agent/mobile).
 The changelog describes cloud and local paths, push notifications and PR merge.
 
-![Cursor mobile announcement](screenshots/cursor-review.jpg)
+Reference: [Cursor mobile announcement](https://cursor.com/changelog/ios-mobile-app).
 
 ### OpenCode — additional source check
 
