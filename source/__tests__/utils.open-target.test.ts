@@ -21,7 +21,7 @@ vi.mock("../utils/path-guard.js", () => ({
 import { execFile } from "node:child_process";
 import { openExternal } from "../utils/open-external.js";
 import { checkPathBoundary } from "../utils/path-guard.js";
-import { openTarget } from "../utils/open-target.js";
+import { openTarget, resetVsCodeCliCacheForTests } from "../utils/open-target.js";
 
 const execFileMock = vi.mocked(execFile);
 const openExternalMock = vi.mocked(openExternal);
@@ -65,6 +65,7 @@ describe("openTarget", () => {
     process.stdout.isTTY = true;
 
     vi.clearAllMocks();
+    resetVsCodeCliCacheForTests();
     checkPathBoundaryMock.mockResolvedValue(null);
     failAllExecFile();
   });
@@ -239,5 +240,109 @@ describe("openTarget", () => {
         await rm(dir, { recursive: true, force: true });
       }
     });
+
+    it.each([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"])(
+      "opens a %s source file in an editor, not the OS media player",
+      async (ext) => {
+        const dir = await mkdtemp(join(tmpdir(), "agav-open-target-"));
+        try {
+          const filePath = join(dir, `sample${ext}`);
+          await writeFile(filePath, "export const x = 1;\n");
+          process.env["TERM_PROGRAM"] = "vscode";
+          if (process.platform === "linux") process.env["DISPLAY"] = ":0";
+
+          execFileMock.mockImplementation((...args: any[]) => {
+            const cb = args[args.length - 1];
+            const cmd = args[0];
+            const cmdArgs = args[1];
+            if ((cmd === "which" || cmd === "where") && cmdArgs?.[0] === "code") {
+              if (typeof cb === "function") cb(null, "/usr/bin/code\n", "");
+            } else if (cmd === "code") {
+              if (typeof cb === "function") cb(null, "", "");
+            } else if (typeof cb === "function") {
+              cb(new Error("not found"));
+            }
+            return undefined as any;
+          });
+
+          const result = await openTarget({ kind: "file", absPath: filePath });
+
+          expect(result.ok).toBe(true);
+          expect(result.message).toContain("VS Code");
+          expect(openExternalMock).not.toHaveBeenCalled();
+        } finally {
+          await rm(dir, { recursive: true, force: true });
+        }
+      },
+    );
+
+    it("opens a .ts file in an editor CLI even outside VS Code's integrated terminal", async () => {
+      const dir = await mkdtemp(join(tmpdir(), "agav-open-target-"));
+      try {
+        const filePath = join(dir, "sample.ts");
+        await writeFile(filePath, "export const x = 1;\n");
+        if (process.platform === "linux") process.env["DISPLAY"] = ":0";
+
+        execFileMock.mockImplementation((...args: any[]) => {
+          const cb = args[args.length - 1];
+          const cmd = args[0];
+          const cmdArgs = args[1];
+          if ((cmd === "which" || cmd === "where") && cmdArgs?.[0] === "code") {
+            if (typeof cb === "function") cb(null, "/usr/bin/code\n", "");
+          } else if (cmd === "code") {
+            if (typeof cb === "function") cb(null, "", "");
+          } else if (typeof cb === "function") {
+            cb(new Error("not found"));
+          }
+          return undefined as any;
+        });
+
+        const result = await openTarget({ kind: "file", absPath: filePath });
+
+        expect(result.ok).toBe(true);
+        expect(result.message).toContain("VS Code");
+        expect(openExternalMock).not.toHaveBeenCalled();
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("refuses a .ts file cleanly when no editor CLI is available", async () => {
+      const dir = await mkdtemp(join(tmpdir(), "agav-open-target-"));
+      try {
+        const filePath = join(dir, "sample.ts");
+        await writeFile(filePath, "export const x = 1;\n");
+        if (process.platform === "linux") process.env["DISPLAY"] = ":0";
+
+        const result = await openTarget({ kind: "file", absPath: filePath });
+
+        expect(result.ok).toBe(false);
+        expect(result.message).toContain("No editor available");
+        expect(result.message).not.toContain("showing it as text");
+        expect(openExternalMock).not.toHaveBeenCalled();
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    it.each([".mp4", ".mov", ".mp3", ".wav"])(
+      "still opens a real media file (%s) via the platform opener",
+      async (ext) => {
+        const dir = await mkdtemp(join(tmpdir(), "agav-open-target-"));
+        try {
+          const filePath = join(dir, `clip${ext}`);
+          await writeFile(filePath, "media");
+          if (process.platform === "linux") process.env["DISPLAY"] = ":0";
+          openExternalMock.mockResolvedValue(true);
+
+          const result = await openTarget({ kind: "file", absPath: filePath });
+
+          expect(result.ok).toBe(true);
+          expect(openExternalMock).toHaveBeenCalledWith(await realpath(filePath));
+        } finally {
+          await rm(dir, { recursive: true, force: true });
+        }
+      },
+    );
   });
 });

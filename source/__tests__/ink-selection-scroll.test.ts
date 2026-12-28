@@ -1,5 +1,5 @@
 import {EventEmitter} from "node:events";
-import {createElement as h, useState} from "react";
+import {createElement as h, useCallback, useState} from "react";
 import {describe, expect, it, vi} from "vitest";
 import Ink from "../ink/ink.js";
 import Box from "../ink/components/Box.js";
@@ -16,7 +16,7 @@ const settle = async (ink: Ink, ms = 100) => {
 	await ink.waitUntilRenderFlush();
 };
 
-async function mount({controlled = false, text = lines.join("\n"), columns = 20, rows = 24, sidebar = false} = {}) {
+async function mount({controlled = false, text = lines.join("\n"), columns = 20, rows = 24, sidebar = false, marker = false} = {}) {
 	const stdout = new EventEmitter() as NodeJS.WriteStream;
 	stdout.isTTY = true;
 	stdout.columns = columns;
@@ -35,11 +35,18 @@ async function mount({controlled = false, text = lines.join("\n"), columns = 20,
 		const [content, setContent] = useState(text);
 		updateText = setContent;
 		const [offset, setOffset] = useState(0);
+		// Mirrors the app's jump-to-bottom control: an overlay on the bottom row whenever scrolled away.
+		const [away, setAway] = useState(false);
+		const onSync = useCallback((next: boolean) => setAway(next), []);
+		const onAway = useCallback(() => setAway(true), []);
+		const onBottom = useCallback(() => setAway(false), []);
+		const markerProps = marker ? {onScrollStateSync: onSync, onScrollAwayFromBottom: onAway, onScrollToBottom: onBottom,
+			marker: away ? h(Box, {flexGrow: 1, onClick: () => setOffset(0)}, h(Text, {copyExclude: true}, "v Jump")) : undefined} : {};
 		return h(Box, {flexDirection: "column"},
 			h(Text, null, "header"),
 			h(Box, {flexDirection: "row"}, h(Box, {width: sidebar ? 8 : columns, flexDirection: "column"},
 			h(ScrollBox, {height: 5, ...(controlled ? {scrollOffset: offset, onScrollChange: setOffset} : {}),
-				children: h(Text, null, content)})),
+				...markerProps, children: h(Text, null, content)})),
 				sidebar ? h(Text, null, "side 0\nside 1\nside 2\nside 3\nside 4") : null),
 			h(Text, null, "footer"));
 	}
@@ -124,6 +131,49 @@ describe("selection edge auto-scroll", () => {
 			await vi.waitFor(() => expect(frame()[5]).toBe("row 15"), {timeout: 2500});
 			mouse(0, 6, 5, true);
 			expect(writeClipboard).toHaveBeenLastCalledWith(stdout, lines.slice(13).join("\n"));
+		} finally { ink.unmount(); }
+	});
+
+	it.each([false, true])("keeps scrolling upward past a jump-to-bottom marker that appears mid-drag (controlled: %s)", async controlled => {
+		const {ink, stdout, mouse, frame} = await mount({controlled, marker: true});
+		try {
+			mouse(0, 6, 5);
+			mouse(32, 0, 1);
+			await vi.waitFor(() => expect(frame()[1]).toBe("row 00"), {timeout: 2500});
+			expect(frame()[5]).toBe("v Jump");
+			expect((ink as any).selectionRange).not.toBeNull();
+			expect((ink as any).displayedLines[5]).not.toContain("\x1b[7m");
+			mouse(0, 0, 1, true);
+			expect(writeClipboard).toHaveBeenLastCalledWith(stdout, lines.join("\n"));
+		} finally { ink.unmount(); }
+	});
+
+	it("keeps scrolling down onto a jump-to-bottom marker without dropping the selection", async () => {
+		const {ink, stdout, mouse, frame} = await mount({controlled: true, marker: true});
+		try {
+			for (let i = 0; i < 5; i++) mouse(64, 0, 2);
+			await settle(ink);
+			expect(frame()[1]).toBe("row 00");
+			expect(frame()[5]).toBe("v Jump");
+			mouse(0, 0, 1);
+			mouse(32, 6, 5); // drag onto the marker row
+			await vi.waitFor(() => expect(frame()[5]).toBe("row 15"), {timeout: 2500});
+			mouse(0, 6, 5, true);
+			expect(writeClipboard).toHaveBeenLastCalledWith(stdout, lines.join("\n"));
+		} finally { ink.unmount(); }
+	});
+
+	it("still jumps to the bottom when the marker is clicked with no selection", async () => {
+		const {ink, mouse, frame} = await mount({controlled: true, marker: true});
+		try {
+			for (let i = 0; i < 5; i++) mouse(64, 0, 2);
+			await settle(ink);
+			expect(frame()[5]).toBe("v Jump");
+			mouse(0, 2, 5);
+			mouse(0, 2, 5, true);
+			await settle(ink);
+			expect(frame().slice(1, 6)).toEqual(lines.slice(11));
+			expect((ink as any).selectionRange).toBeNull();
 		} finally { ink.unmount(); }
 	});
 

@@ -12,6 +12,7 @@ order: 2
 agav                         # Interactive terminal UI
 agav run "prompt"            # Non-interactive agent mode with dynamic context
 agav -P "prompt"             # Print one final response and exit
+agav app-server --stdio      # Long-lived JSON-RPC 2.0 server over stdio
 agav update [version]        # Update the installed release
 ```
 
@@ -41,7 +42,7 @@ agav -P -c provider=ollama "summarize this repo"
 - `true`/`false` and numbers are coerced; object and array values are JSON: `-c 'hooks={"afterEdit":"npm test"}'`. Under a dotted path, a JSON string literal keeps the value a string: `-c 'theme.promptColor="false"'`. Any dotted value starting with `"` is parsed as JSON, so a command that begins with a quoted path must be wrapped as a JSON string: `-c 'hooks.afterEdit="\"/opt/my tools/lint\" --fix"'`.
 - Unknown keys, malformed entries, or invalid values fail fast with a clear error, including a "did you mean" hint for typos.
 - Dedicated flags still win on conflict (`-c effort=low --effort high` → `high`), and overrides are never written back to `config.json`.
-- `agav login`, `agav logout`, `agav job`, `agav cloud`, `agav mcp`, and `agav workflows` reject `-c` outright: they dispatch before any session exists, so an override would be silently dropped. Use `agav login --control-plane <url>` (or `agav cloud --server <url>`) to point at a server.
+- `agav login`, `agav logout`, `agav job`, `agav cloud`, `agav mcp`, `agav workflows`, and `agav app-server` reject `-c` outright: they dispatch before any session exists, so an override would be silently dropped. Use `agav login --control-plane <url>` (or `agav cloud --server <url>`) to point at a server.
 - Organization-managed policy outranks `-c` on every field it enforces; enforcement keys such as `orgManagedProvider` or `orgPermissionFloor` are rejected outright.
 
 Registered overrides also propagate privately to interactive session workers, using their effective values after dedicated flags and organization policy are applied. See [Detached sessions](/features/detached-sessions#security-and-process-lifetime).
@@ -62,12 +63,17 @@ Registered overrides also propagate privately to interactive session workers, us
 | `--provider`, `-p` | `anthropic`, `openai`, `openrouter`, `nvidia`, `deepseek`, `gemini`, `vertex-ai`, or `ollama` |
 | `--model`, `-m` | Provider model identifier |
 | `--effort` | `minimal`, `low`, `medium`, `high`, or `max` |
+| `--cost-efficient` | Enable cost-efficient (Lean) mode for this invocation. Also accepted as `-c optimizationMode=lean`. Never saved. |
 | `--ollama-host` | Ollama host when no complete endpoint is set |
 | `--ollama-port` | Ollama port |
 | `--ollama-endpoint` | Complete Ollama base URL |
 | `--ollama-api-key` | Ollama bearer token |
 | `--print`, `-P` | Print mode |
 | `--stream` | Stream print-mode response text |
+| `--output-format <format>` | Headless output format for `run` and `--print`/`-P`: `text` (default), `json`, or `stream-json` (NDJSON `v: 1` events). `stream-json` cannot be combined with `--stream` or `--output-schema`. |
+| `--input-format <format>` | Headless stdin format for `run` and `--print`/`-P`: `text` (default) or `stream-json` (NDJSON `message`, `command`, and `control` events). |
+| `--include-partial-messages` | Accepted with `--output-format stream-json` (`streaming_text` and `thinking` deltas are emitted by default). |
+| `--replay-user-messages` | Re-emit user inputs as `{v:1, type:"message", role:"user", text}` lines in `stream-json` mode. |
 | `--output-schema <json\|@file>` | Validate print-mode output against JSON Schema |
 | `--permission <json>` | JSON tool policy for `agav run` (distinct from the interactive [`/permission`](/reference/slash-commands) session mode) |
 | `--max-turns <number>` | Limit the number of agent iterations per prompt in interactive, print, and run modes |
@@ -85,8 +91,22 @@ Registered overrides also propagate privately to interactive session workers, us
 | `--version`, `-v` | Print the version |
 | `--help`, `-h` | Print help |
 
-Both `--option value` and `--option=value` are accepted for provider, model, effort, Ollama values, output schema, permissions, and max turns  and provider idle timeout. 
+Both `--option value` and `--option=value` are accepted for provider, model, effort, Ollama values, output/input formats, output schema, permissions, max turns, and provider idle timeout.
 `--config` accepts `--config key=value` and `--config=key=value`; `-c` takes its `key=value` argument as a single token.
+
+### Streaming JSON I/O
+
+For programmatic automation and SDK consumers, `agav -P` and `agav run` accept `--output-format` and `--input-format`:
+
+```bash
+agav -P --output-format json "summarize this repository"
+agav -P --output-format stream-json "list the main modules"
+agav -P --input-format stream-json --output-format stream-json < events.ndjson
+```
+
+- **`--output-format json`** writes a single versioned `result` JSON object (`{ v: 1, type: "result", status, text, usage, durationMs, error?, structuredOutput? }`) to `stdout`; composes with `--output-schema`.
+- **`--output-format stream-json`** writes one versioned (`v: 1`) JSON object per line to `stdout` for each agent event (`streaming_text`, `thinking`, `tool_call_start`, `tool_call_input_delta`, `tool_output`, `tool_result` with `diffLines`, `hook_start`, `hook_end`, `usage`, `retry`, `compacted`, `planning`, `steer_applied`, `assistant_message_complete`, `turn_complete`, `error`), ending with a `result` line. Diagnostics stay on `stderr`.
+- **`--input-format stream-json`** reads NDJSON events from `stdin`: `{"type":"message","text":"..."}` (queued sequentially across turns), `{"type":"command","command":"/clear"|"/compact"}`, and `{"type":"control","action":"abort"|"shutdown"}`.
 
 ## Startup provider and model selection
 
@@ -263,3 +283,42 @@ Configure the sink (an HTTPS endpoint) by either:
 - the `AGAV_AUDIT_SINK` environment variable (local/dev).
 
 With no sink configured, no events are emitted.
+
+## App server subcommand
+
+`agav app-server --stdio` starts a long-lived JSON-RPC 2.0 server over stdin and stdout for desktop apps and other external clients. It does not load the TUI or Ink.
+
+```bash
+agav app-server --stdio
+```
+
+- **Transport:** One JSON-RPC 2.0 message per line (NDJSON; `\r\n` accepted on input). `stdout` carries only protocol responses; logs and CLI errors go to `stderr`. Blank lines are ignored.
+- **Flags:** `--stdio` is required. Unknown flags, extra arguments, and `-c`/`--config` exit with status `1` and print an error to `stderr`.
+- **Notifications:** Messages without an `id` field never receive a response.
+- **Exit:** `shutdown` responds with `result: null`, flushes `stdout`, and exits with status `0`. Closing `stdin` (EOF) also exits with status `0`.
+
+### Methods
+
+| Method | When allowed | Params | Result |
+| --- | --- | --- | --- |
+| `initialize` | Must be the first request (calling it a second time returns `-32600`) | Optional JSON object | `{ protocolVersion: 1, agavVersion, platform, capabilities: {} }` |
+| `shutdown` | After `initialize` | Optional JSON object | `null`, then exits with status `0` |
+
+### Error codes
+
+| Code | Meaning |
+| --- | --- |
+| `-32700` | Parse error — malformed JSON (`id` is `null`) |
+| `-32600` | Invalid Request — non-object or batch array, missing `jsonrpc: "2.0"`, invalid `method`/`id`, or duplicate `initialize` |
+| `-32601` | Method not found — unknown method after `initialize` |
+| `-32602` | Invalid params — `params` provided on `initialize` or `shutdown` is not a plain object |
+| `-32002` | Server not initialized — any request sent before `initialize` |
+
+### Example session
+
+```json
+-> {"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}
+<- {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agavVersion":"0.3.0-beta.1","platform":"linux","capabilities":{}}}
+-> {"jsonrpc":"2.0","id":2,"method":"shutdown"}
+<- {"jsonrpc":"2.0","id":2,"result":null}
+```

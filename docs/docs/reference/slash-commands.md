@@ -36,6 +36,7 @@ Ordinary immediate slash dispatch requires **no pending attachments**. With atta
 | `/clear`, `/new` | Start a clean chat without deleting saved sessions. |
 | `/model [name]` | Open the model picker or switch to a specific model. In the picker, press Ctrl+Y to copy the highlighted model ID or drag to copy selected text. Each provider's model list is reused for 10 minutes within a session, also by `/model <name>`; press Ctrl+R in the picker to refetch the lists, and changed credentials or provider settings refetch automatically. Enter selects the model and switches provider when needed. If the conversation already fills 80% or more of the new model's known context window, the confirmation includes a warning to run `/compact`. |
 | `/effort [minimal\|low\|medium\|high\|max]` | Show or set reasoning effort. Run bare `/effort` to open an interactive picker with the current level highlighted; without an interactive terminal it prints the current level. |
+| `/cost-efficient [on\|off]` | Show, enable or disable cost-efficient (Lean) mode. `on` and `off` apply from the next turn and are saved as your default for future sessions; without a save they are session-only. The status bar shows **⚡ Lean** when on. |
 | `/fast`, `/deep` | Switch to the current provider's fast or most capable model shortcut, or to the model set as `fastModel` or `deepModel` in the config. Vertex AI `/deep` requires location `global`, `us`, or `eu`; regional locations are rejected without changing the model or location. Like `/model`, warns when the conversation nearly fills or exceeds the new model's context window. |
 | `/compact [instructions]` | Summarize older conversation content to free context-window space. Optional instructions say what the summary must keep, e.g. `/compact keep the API design decisions`. They only shape the summary; which messages are dropped does not change. |
 | `/context` | Show the estimated current context-window occupancy: a breakdown for the system prompt, tools, MCP tools, skills, and messages, with Used and Free totals. While a turn is running, it excludes in-flight output. Session totals are cumulative across requests and can exceed the context window. |
@@ -53,7 +54,7 @@ Ordinary immediate slash dispatch requires **no pending attachments**. With atta
 
 | Command | Purpose |
 | --- | --- |
-| `/resume [id]` | Open the saved/live session picker or resume one by ID or prefix match, including worker progress and pending approvals. An ambiguous prefix lists up to 10 matching IDs without loading a session. |
+| `/resume [id]` | Open the saved/live session picker or resume one by ID or prefix match, including worker progress and pending approvals. Navigate long lists with `Home`, `End`, `PgUp`, and `PgDn` (also while searching). An ambiguous prefix lists up to 10 matching IDs without loading a session. |
 | `/history [list [--limit <count>]]` | Browse saved sessions, or list them in plain text with an optional limit. |
 | `/detach` | Close the UI while the current worker-owned turn continues locally. Requires `backgroundJobsEnabled: true` before starting the task; the configurable `detachSession` shortcut (default Ctrl+D) also works at approval prompts. See [Detached sessions](/features/detached-sessions). |
 | `/search [--limit N] <query>` | Search saved session messages, names, and titles. Shows up to 10 sessions by default. Use `--limit` to show 1–100. Alias: `/search-history`. |
@@ -71,7 +72,7 @@ Ordinary immediate slash dispatch requires **no pending attachments**. With atta
 | `/schedule update <id> [--cron "<five-field cron>"] [--prompt <text>]` | Change the cron expression, prompt, or both. At least one flag is required. Use the full ID or a unique prefix; exact matches take precedence, and ambiguous prefixes are rejected. See [Automation](/workflows/automation#schedule-persistent-tasks) for examples. |
 | `/job` | Open the background-jobs manager (requires `backgroundJobsEnabled`). Subcommands: `list`, `poll <id>`, `log <id> [--stderr] [--tail N]`, `stop <id>`, `schedule list\|create\|revoke`, and `capabilities`. See [Background jobs](/features/background-jobs). |
 | `/watch <path\|glob> <command>` | Run a shell command after matching files change. `/watch stop` cancels it; glob patterns are supported. |
-| `/undo`, `/undo list`, `/undo show <n>` | Revert the most recent tracked file change, inspect the current in-memory undo stack, or preview the diff that reverting entry `<n>` would apply. Unknown arguments show usage without changing files or consuming an undo entry. |
+| `/undo`, `/undo list`, `/undo show <n>` | Revert the most recent tracked file change (`write_file`, `edit_file`, or `edit_notebook`), inspect the current in-memory undo stack, or preview the diff that reverting entry `<n>` would apply. Unknown arguments show usage without changing files or consuming an undo entry. |
 
 ## Memory and skills
 
@@ -108,6 +109,15 @@ Ordinary immediate slash dispatch requires **no pending attachments**. With atta
 | --- | --- |
 | `/customize` | Open the customization interface to show, hide, and reorder footer (status bar) segments. Use the mouse wheel to move through entries, left-click an entry to open/select it, and left-click a checkbox to toggle it. Changes apply to the footer live and persist across sessions in the `statusBar` config field. If saving fails, a warning appears and the layout applies to this session only. Interactive terminal sessions only. |
 
+## Integrations
+
+| Command | Purpose |
+| --- | --- |
+| `/mcp`, `/mcp list` | List configured MCP servers and their connection state. |
+| `/mcp tools <name>` | List the allowlist tool names and first-line descriptions for a connected MCP server (works mid-turn). |
+| `/mcp reconnect <name>` | Restart a configured MCP server and refresh its live tool list. |
+| `/mcp auth <name>`, `/mcp logout <name>` | Sign in to a remote MCP server in your browser or remove its cached OAuth credentials. |
+
 ## Account
 
 | Command | Purpose |
@@ -119,7 +129,7 @@ Ordinary immediate slash dispatch requires **no pending attachments**. With atta
 
 | Command | Purpose |
 | --- | --- |
-| `/debug` | Show conversation, plan, sandbox, token, plugin, MCP, undo, and memory state. |
+| `/debug` | Show conversation, plan, sandbox, token, plugin (loaded and failed/rejected), MCP, undo, and memory state. |
 | `/changelog [on\|off\|status]` | Show release notes from the latest update. Agav also shows the changelog automatically once on the first launch after an update. `/changelog off` stops that automatic display and `/changelog on` restores it; the choice persists across sessions. `/changelog status` reports the current choice without changing it or fetching notes. Bare `/changelog` shows the notes either way. |
 | `/exit` | Save the current session and exit Agav. |
 
