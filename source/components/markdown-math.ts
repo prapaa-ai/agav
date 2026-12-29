@@ -107,12 +107,14 @@ interface DisplayLayout {
 
 /** Align text and adjacent matrices on their middle row. */
 function joinDisplay(parts: string[][], layout: DisplayLayout): string | null {
-  const widths = parts.map(part => layout.measure(part[0]!));
+  const lineWidths = parts.map(part => part.map(line => layout.measure(line)));
+  const widths = lineWidths.map(lines => Math.max(...lines));
   if (widths.reduce((a, b) => a + b, 0) > layout.width) return null;
   const height = Math.max(...parts.map(part => part.length));
   return Array.from({ length: height }, (_, row) => parts.map((part, i) => {
-    const offset = Math.floor((height - part.length) / 2);
-    return part[row - offset] ?? " ".repeat(widths[i]!);
+    const index = row - Math.floor((height - part.length) / 2);
+    const padding = widths[i]! - (lineWidths[i]![index] ?? 0);
+    return (part[index] ?? "") + " ".repeat(padding);
   }).join("").trimEnd()).join("\n");
 }
 

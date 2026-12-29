@@ -72,6 +72,14 @@ $$`;
     expect(new Set(rows.map(line => stringWidth(line))).size).toBe(1);
   });
 
+  it("budgets and pads each factor using its widest row", () => {
+    const input = String.raw`$$\begin{bmatrix}x\\y\end{bmatrix}+z$$`;
+    // A fallback font can give individual bracket glyphs different advances.
+    const measure = (text: string) => stringWidth(text) + (text.includes("⎣") ? 1 : 0);
+    expect(renderMathInMarkdown(input, undefined, { width: 8, measure })).toBe("⎡ x ⎤ +z\n⎣ y ⎦");
+    expect(renderMathInMarkdown(input, undefined, { width: 7, measure })).toBe("[x; y]+z");
+  });
+
   it("reserves multiline layout for standalone displays that fit", () => {
     const small = String.raw`\begin{bmatrix}1 & 2 \\ 3 & 4\end{bmatrix}`;
     expect(plain(`Before $$${small}$$ after`)).toBe("Before [1, 2; 3, 4] after");
