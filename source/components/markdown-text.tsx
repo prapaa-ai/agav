@@ -683,7 +683,7 @@ function renderText(text: string, part: boolean): RenderedPart | null {
   const literalCharacters = new Map<string, string>();
   const placeholders = new Map<string, string>();
   let nextPlaceholder = 0xe000;
-  const protectLiteral = (rendered: string) => rendered.replace(/[!-/:-@\[-`{-~]/g, (character) => {
+  const placeholderFor = (character: string) => {
     let placeholder = placeholders.get(character);
     if (placeholder === undefined) {
       while (text.includes(String.fromCodePoint(nextPlaceholder))) nextPlaceholder++;
@@ -695,9 +695,12 @@ function renderText(text: string, part: boolean): RenderedPart | null {
       literalCharacters.set(placeholder, character);
     }
     return placeholder;
-  });
+  };
+  const protectLiteral = (rendered: string) => rendered.replace(/[!-/:-@\[-`{-~]/g, placeholderFor);
+  // Preserve leading matrix padding: Markdown strips it or treats it as code.
+  const protectMath = (rendered: string) => protectLiteral(rendered).replace(/^ +/gm, spaces => placeholderFor(" ").repeat(spaces.length));
   const marked = getMarked();
-  const lexed = renderMathInMarkdown(stripUnsupportedFenceLanguages(text), protectLiteral);
+  const lexed = renderMathInMarkdown(stripUnsupportedFenceLanguages(text), protectMath, { width: currentWidth(), measure: stringWidth });
   const tokens = marked.lexer(lexed);
   // A link reference definition changes links in every other block.
   if (part && Object.keys(tokens.links).length > 0) return null;
