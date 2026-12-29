@@ -47,3 +47,9 @@ describe("system message plain text", () => {
     expect(text).toContain("notesdraft2024 · Fix the build script");
   });
 });
+
+it("aligns every row when a saved reply starts with display math", async () => {
+  const content = String.raw`\[\boxed{K^T}\]`;
+  const text = await renderText([{ id: "a1", role: "assistant", content }]);
+  expect(text.replaceAll("\r", "")).toContain("  ┌────┐\n  │ Kᵀ │\n  └────┘");
+});

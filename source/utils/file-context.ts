@@ -404,7 +404,8 @@ async function readPdfContext(path: string, size: number, options: FileContextOp
       const viewport = page.getViewport({ scale: 1 });
       viewports.set(pageNumber, { width: viewport.width, height: viewport.height });
       const textContent = await page.getTextContent();
-      const pageText = textContent.items.map((item) => "str" in item ? item.str : "").filter(Boolean).join(" ");
+      // pdf.js splits words wherever the font or a ligature changes, and has items of its own for spaces.
+      const pageText = textContent.items.map((item) => "str" in item ? item.str + (item.hasEOL ? "\n" : "") : "").join("");
       textSections.push(`--- Page ${pageNumber} ---\n${pageText}`);
       page.cleanup();
     }
