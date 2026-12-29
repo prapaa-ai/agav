@@ -6,8 +6,9 @@ export class BedrockStreamError extends Error {}
 type Block =
   | { type: "text" }
   | { type: "reasoning"; text: string; signature: string }
-  | { type: "redacted"; chunks: Uint8Array[] }
-  | { type: "tool"; id: string; tool: ToolSchema; input: string };
+  | { type: "redacted"; chunks: Uint8Array[] };
+
+type ToolBlock = { type: "tool"; id: string; tool: ToolSchema; input: string };
 
 function check(condition: unknown, detail = "unexpected stream event"): asserts condition {
   if (!condition) throw new BedrockStreamError(`Bedrock returned an invalid response (${detail}).`);
@@ -47,7 +48,7 @@ class NovaPrefix {
   }
 }
 
-async function toolEvents({ id, tool, input }: Extract<Block, { type: "tool" }>): Promise<StreamEvent[]> {
+async function toolEvents({ id, tool, input }: ToolBlock): Promise<StreamEvent[]> {
   // Claude sends an empty delta for a zero-argument call. Never turn a
   // truncated JSON fragment or a missing required field into an executable call.
   const argsJson = input || "{}";
@@ -80,7 +81,8 @@ export async function* readBedrockStream(
   let hasText = false;
   const nova = /(?:^|[/.])amazon\.nova-lite-v1:0$/.test(params.model) ? new NovaPrefix() : undefined;
   const ids = new Set<string>();
-  const pending: StreamEvent[] = [];
+  const openTools = new Map<number, ToolBlock>();
+  const pending: (StreamEvent | ToolBlock)[] = [];
 
   for await (const event of stream) {
     params.signal?.throwIfAborted();
@@ -103,7 +105,7 @@ export async function* readBedrockStream(
     check(started && !stop);
     if (event.messageStop) {
       const reason = event.messageStop.stopReason;
-      check(!block && reason && ["end_turn", "stop_sequence", "max_tokens", "tool_use"].includes(reason),
+      check(!block && !openTools.size && reason && ["end_turn", "stop_sequence", "max_tokens", "tool_use"].includes(reason),
         "blocked or incomplete turn");
       check((reason === "tool_use") === (ids.size > 0), "mismatched tool stop");
       stop = reason;
@@ -116,9 +118,17 @@ export async function* readBedrockStream(
       continue;
     }
 
-    const part = event.contentBlockStart ?? event.contentBlockDelta ?? event.contentBlockStop;
-    check(part && part.contentBlockIndex === nextIndex, "missing or out-of-order content block");
+    const index = (event.contentBlockStart ?? event.contentBlockDelta ?? event.contentBlockStop)?.contentBlockIndex;
+    check(index !== undefined, "missing content block index");
     const delta = event.contentBlockDelta?.delta;
+    if (delta?.toolUse) {
+      const call = openTools.get(index);
+      check(call && typeof delta.toolUse.input === "string", "unexpected tool delta");
+      call.input += delta.toolUse.input;
+      continue;
+    }
+    if (event.contentBlockStop && openTools.delete(index)) continue;
+    check(index === nextIndex, "missing or out-of-order content block");
     const thought = delta?.reasoningContent;
     let output: StreamEvent | undefined;
     if (event.contentBlockStart) {
@@ -128,10 +138,11 @@ export async function* readBedrockStream(
       const id = call?.toolUseId;
       check(!block && tool && id && /^[a-zA-Z0-9_-]{1,64}$/.test(id) && !ids.has(id), "unknown or duplicate tool call");
       ids.add(id);
-      block = { type: "tool", id, tool, input: "" };
-    } else if (delta?.toolUse) {
-      check(block?.type === "tool" && typeof delta.toolUse.input === "string");
-      block.input += delta.toolUse.input;
+      // Reserve the call's position now. Other tools may finish before it.
+      const entry: ToolBlock = { type: "tool", id, tool, input: "" };
+      openTools.set(index, entry);
+      pending.push(entry);
+      nextIndex++;
     } else if (delta?.text !== undefined) {
       check(!block || block.type === "text");
       block = { type: "text" };
@@ -160,9 +171,7 @@ export async function* readBedrockStream(
       }
     } else if (event.contentBlockStop) {
       check(block, "unexpected block stop");
-      if (block.type === "tool") {
-        pending.push(...await toolEvents(block));
-      } else if (block.type === "reasoning") {
+      if (block.type === "reasoning") {
         check(block.signature, "missing thinking signature");
         output = { type: "thinking_block", block: { type: "thinking", thinking: block.text, signature: block.signature } };
       } else if (block.type === "redacted") {
@@ -183,7 +192,13 @@ export async function* readBedrockStream(
   params.signal?.throwIfAborted();
   check(stop && usage && usage.inputTokens !== undefined && usage.outputTokens !== undefined, "stream ended early");
   check(hasText || ids.size, "no text or tool calls");
-  yield* pending;
+  const validated: StreamEvent[] = [];
+  for (const item of pending) {
+    if (item.type === "tool") validated.push(...await toolEvents(item));
+    else validated.push(item);
+  }
+  params.signal?.throwIfAborted();
+  yield* validated;
   yield {
     type: "usage", inputTokens: usage.inputTokens, outputTokens: usage.outputTokens,
     cacheReadTokens: usage.cacheReadInputTokens, cacheWriteTokens: usage.cacheWriteInputTokens,

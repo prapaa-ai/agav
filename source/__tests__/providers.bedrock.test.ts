@@ -226,6 +226,54 @@ describe("Bedrock provider", () => {
     ]);
   });
 
+  it("keeps tool result IDs, status and nonblank media when a tool has no text", async () => {
+    const ids = ["empty", "whitespace", "mixed", "plain"];
+    const image = { type: "image", imageData: "AQID", imageMediaType: "image/png" } as const;
+    reply(start, text(), end(), done, metadata);
+    await collect(createProvider(config).stream({ ...params, messages: [
+      ...params.messages,
+      { role: "assistant", content: ids.map(toolCallId => ({
+        type: "tool_use", toolName: "echo", toolCallId, toolInput: { word: "test" },
+      })) },
+      { role: "user", content: [
+        { type: "tool_result", toolCallId: "empty", toolResult: "" },
+        { type: "tool_result", toolCallId: "whitespace", isError: true, toolResultContent: [{ type: "text", text: " \n" }] },
+        { type: "tool_result", toolCallId: "mixed", toolResultContent: [
+          { type: "text", text: "" }, image, { type: "text", text: " caption " },
+        ] },
+        { type: "tool_result", toolCallId: "plain", toolResult: "fallback", toolResultContent: [{ type: "text", text: " " }] },
+      ] },
+    ] }));
+    expect(JSON.parse(transport.handle.mock.calls[0]![0].body).messages[2].content).toEqual([
+      { toolResult: { toolUseId: "empty", status: "success", content: [{ text: "(empty result)" }] } },
+      { toolResult: { toolUseId: "whitespace", status: "error", content: [{ text: "(empty result)" }] } },
+      { toolResult: { toolUseId: "mixed", status: "success", content: [
+        { image: { format: "png", source: { bytes: "AQID" } } }, { text: " caption " },
+      ] } },
+      { toolResult: { toolUseId: "plain", status: "success", content: [{ text: "fallback" }] } },
+    ]);
+  });
+
+  it("omits a blank assistant separator while preserving the tool and rejecting wholly blank turns", async () => {
+    const provider = createProvider(config);
+    reply(start, text(), end(), done, metadata);
+    await collect(provider.stream({ ...params, messages: [
+      ...params.messages,
+      { role: "assistant", content: [
+        { type: "text", text: " \n" },
+        { type: "tool_use", toolName: "echo", toolCallId: "first", toolInput: { word: "test" } },
+      ] },
+      { role: "user", content: [{ type: "tool_result", toolCallId: "first", toolResult: "ok" }] },
+    ] }));
+    expect(JSON.parse(transport.handle.mock.calls[0]![0].body).messages[1].content).toEqual([
+      { toolUse: { name: "echo", toolUseId: "first", input: { word: "test" } } },
+    ]);
+    await expect(collect(provider.stream({ ...params, messages: [
+      { role: "user", content: [{ type: "text", text: " " }] },
+    ] }))).rejects.toThrow(/non-empty/);
+    expect(transport.handle).toHaveBeenCalledOnce();
+  });
+
   it("cancels before sending, closes the client on failure and sanitizes SDK errors", async () => {
     const provider = createProvider(config);
     await expect(collect(provider.stream({ ...params, signal: AbortSignal.abort() }))).rejects.toMatchObject({ name: "AbortError" });
@@ -275,7 +323,29 @@ describe("Bedrock stream integrity", () => {
     expect(tool.at(-1)).toEqual({ type: "message_end", stopReason: "tool_use" });
   });
 
+  it("assembles interleaved calls in index order when the second finishes first", async () => {
+    const first = call("one", 0, '{"word":"first"}');
+    const second = call("two", 1, '{"word":"second"}');
+    reply(start, first[0]!, second[0]!, second[1]!, first[1]!, end(1), end(), toolStop, metadata);
+    const events = await collect(createProvider(config).stream(params));
+    expect(events.filter(e => e.type === "tool_call_delta")).toEqual([
+      { type: "tool_call_delta", toolCallId: "one", argsJson: '{"word":"first"}' },
+      { type: "tool_call_delta", toolCallId: "two", argsJson: '{"word":"second"}' },
+    ]);
+  });
+
+  it("rejects a user-role stream before the first tool", async () => {
+    reply({ messageStart: { role: "user" } }, ...call("one"), toolStop, metadata);
+    const stream = createProvider(config).stream(params)[Symbol.asyncIterator]();
+    await expect(stream.next()).rejects.toThrow(/Bedrock/);
+  });
+
   it.each<[string, ConverseStreamOutput[]]>([
+    ["invalid interleaved tool", [...call("one").slice(0, 2), ...call("two", 1, "{}"), end(), toolStop, metadata]],
+    ["unclosed first tool", [...call("one").slice(0, 2), ...call("two", 1), toolStop, metadata]],
+    ["reused index", [...call("one"), ...call("two"), toolStop, metadata]],
+    ["delta after close", [...call("one"), call("one")[1]!, toolStop, metadata]],
+    ["second message start", [{ messageStart: { role: "user" } }, ...call("one"), toolStop, metadata]],
     ["bad JSON", [...call("one"), ...call("two", 1, "{"), toolStop, metadata]],
     ["invalid shape", [...call("one", 0, "[]"), toolStop, metadata]],
     ["missing argument", [...call("one", 0, "{}"), toolStop, metadata]],

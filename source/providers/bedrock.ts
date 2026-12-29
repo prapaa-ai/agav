@@ -74,6 +74,10 @@ function decodeBase64(value?: string): Buffer {
   return bytes;
 }
 
+function hasContent(block: ContentBlock) {
+  return block.type !== "text" || Boolean(block.text?.trim());
+}
+
 function media(block: ContentBlock): { text: string } | { image: ImageBlock } {
   if (block.type === "text" && block.text?.trim()) return { text: block.text };
   const format = block.imageMediaType?.split("/")[1];
@@ -87,9 +91,9 @@ function media(block: ContentBlock): { text: string } | { image: ImageBlock } {
 function toBlock(block: ContentBlock, role: Message["role"]): BedrockBlock {
   if (block.type === "text" || (role === "user" && block.type === "image")) return media(block);
   if (role === "user" && block.type === "tool_result" && block.toolCallId) {
-    const content = block.toolResultContent?.length
-      ? block.toolResultContent.map(media)
-      : [media({ type: "text", text: block.toolResult })];
+    const content = block.toolResultContent?.filter(hasContent).map(media) ?? [];
+    // An empty tool output still needs a nonblank result with the original ID.
+    if (!content.length) content.push({ text: block.toolResult?.trim() ? block.toolResult : "(empty result)" });
     return { toolResult: { toolUseId: block.toolCallId, content, status: block.isError ? "error" : "success" } };
   }
   if (role === "assistant") {
@@ -114,13 +118,15 @@ function request(params: StreamParams): ConverseStreamCommandInput {
   }
   const native = info?.adaptive && effort;
   const system = native ? params.systemPrompt : applyEffortPrompt(params.systemPrompt, effort ?? "medium");
-  if (!messages.length || messages.some(message => !message.content.length)) {
+  if (!messages.length || messages.some(message => !message.content.some(hasContent))) {
     throw new Error("Bedrock requires non-empty messages.");
   }
   return {
     modelId: model,
     system: system ? [{ text: system }] : undefined,
-    messages: messages.map(({ role, content }) => ({ role, content: content.map(block => toBlock(block, role)) })),
+    messages: messages.map(({ role, content }) => ({
+      role, content: content.filter(hasContent).map(block => toBlock(block, role)),
+    })),
     inferenceConfig: { maxTokens: Math.min(maxTokens ?? 16384, info?.output ?? Infinity) },
     additionalModelRequestFields: native
       ? { thinking: { type: "adaptive" }, output_config: { effort: mapAnthropicEffort(native) } }

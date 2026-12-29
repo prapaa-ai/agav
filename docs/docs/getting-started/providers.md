@@ -255,6 +255,11 @@ does not guarantee invoke access. With invoke-only permissions, use
 `--provider bedrock --model <id>`. Other IDs require ConverseStream and
 tool support. Image inputs depend on the model.
 
+Agav checks the whole streamed tool request before running any tool.
+Calls keep their original order even when their arguments arrive
+interleaved. If a tool produces no output, Agav sends `(empty result)`
+with the original call ID so the model can continue.
+
 Sonnet and Opus 4.6 use adaptive thinking with native effort. `minimal`
 maps to `low`. Other models use Agav's prompt guidance and reject `max`.
 The Nova Lite output limit is 10,000 tokens. For Claude inference profiles,
