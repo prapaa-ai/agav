@@ -192,7 +192,8 @@ const ClickableMarkdown = React.memo(function ClickableMarkdown({
 
   if ((targets.length === 0 || !onOpenRef) && copyBlocks.length === 0) {
     if (activeRow === undefined) {
-      return <Text dimColor={dimColor}>{indent}{styledText}</Text>;
+      // Match the per-row indentation used by clickable and highlighted replies.
+      return <Box paddingLeft={visualLen(indent)}><Text dimColor={dimColor}>{styledText}</Text></Box>;
     }
     const wrapped = wrapStyled(styledText, width);
     const padIndent = " ".repeat(visualLen(indent));

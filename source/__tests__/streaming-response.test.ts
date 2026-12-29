@@ -108,3 +108,37 @@ it("counts the retry down on one line in place of the thinking line", async () =
     ink.unmount();
   }
 });
+
+it.each(["reply", "thinking"])("reflows unchanged streaming %s on terminal resize", async (kind) => {
+  const formula = String.raw`\[\boxed{12345678901234567890}\]`;
+  const stdout = Object.assign(new PassThrough(), { columns: 60, rows: 24, isTTY: true });
+  let output = "";
+  stdout.on("data", (chunk) => { output += chunk.toString(); });
+  const original = process.stdout.columns;
+  const instance = render(null, { stdout: stdout as unknown as NodeJS.WriteStream, patchConsole: false, exitOnCtrlC: false });
+  const renderAt = async (columns: number) => {
+    // Ink lays out the frame using stdout; Markdown reads process.stdout directly.
+    stdout.columns = columns;
+    process.stdout.columns = columns;
+    output = "";
+    instance.rerender(createElement(StreamingResponse, {
+      text: kind === "reply" ? formula : "", thinkingText: kind === "thinking" ? formula : "",
+      isLoading: true, showThinking: true, isPaused: true,
+    }));
+    await instance.waitUntilRenderFlush();
+    return stripAnsi(output);
+  };
+  try {
+    expect(await renderAt(60)).toContain("│ 12345678901234567890 │");
+    expect(await renderAt(26)).toContain("[12345678901234567890]");
+    expect(await renderAt(60)).toContain("│ 12345678901234567890 │");
+  } finally {
+    process.stdout.columns = original;
+    instance.unmount();
+  }
+});
+
+it("keeps matrix brackets aligned at the start of a streaming reply", async () => {
+  const text = String.raw`\[\begin{bmatrix}1&2\\3&4\end{bmatrix}\]`;
+  await expectResponse({ text }, "  ⎡ 1  2 ⎤\n  ⎣ 3  4 ⎦");
+});
