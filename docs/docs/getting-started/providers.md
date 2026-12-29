@@ -238,10 +238,11 @@ profile destinations. Sign in again outside Agav when an SSO session expires.
 Agav uses `-c bedrockProfile=...`, then `bedrockProfile` in your user config,
 then `AWS_PROFILE`. A named profile must work on its own. Without one, the
 SDK uses the normal AWS credential chain, including environment credentials,
-the default profile and container or instance roles. Include `AWS_SESSION_TOKEN`
-with temporary keys. Keep keys out of Agav config. AWS variables alone do
-not enable Bedrock. Existing OpenAI-compatible endpoints still use the
-OpenAI provider.
+the default profile and container or instance roles. For temporary keys
+in the environment, set `AWS_SESSION_TOKEN` alongside the access key and
+secret. Agav checks for a missing token before listing or calling models.
+Keep keys out of Agav config. AWS variables alone do not enable Bedrock.
+Existing OpenAI-compatible endpoints still use the OpenAI provider.
 
 In `us-east-1`, `us-east-2` and `us-west-2`, the default is the US
 cross-region profile `us.anthropic.claude-sonnet-4-6`. Elsewhere, pass

@@ -23,12 +23,16 @@ export function bedrockConfigurationError(model: string, selectedProfile?: strin
   if (profile !== undefined && (typeof profile !== "string" || !profile.trim() || profile.trim() !== profile)) {
     return "Set bedrockProfile or AWS_PROFILE to a valid profile name, or unset both to use the AWS credential chain.";
   }
-  if (profile === undefined && (process.env.AWS_ACCESS_KEY_ID !== undefined
-    || process.env.AWS_SECRET_ACCESS_KEY !== undefined || process.env.AWS_SESSION_TOKEN !== undefined)
-    && (!process.env.AWS_ACCESS_KEY_ID || !process.env.AWS_SECRET_ACCESS_KEY)) {
-    return "Incomplete AWS environment credentials. Set both AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY.";
+  if (profile === undefined) {
+    const { AWS_ACCESS_KEY_ID: id, AWS_SECRET_ACCESS_KEY: secret, AWS_SESSION_TOKEN: token } = process.env;
+    if ((id !== undefined || secret !== undefined || token !== undefined) && (!id?.trim() || !secret?.trim())) {
+      return "Incomplete AWS environment credentials. Set both AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY.";
+    }
+    if (id?.startsWith("ASIA") && !token?.trim()) {
+      return "Set AWS_SESSION_TOKEN when using temporary AWS credentials.";
+    }
   }
-  if (typeof model !== "string" || !model.trim() || /\s/.test(model)) {
+  if (typeof model !== "string" || !model || model === "." || model === ".." || /\s/.test(model)) {
     return "Choose a Bedrock model or inference profile for this region with --model.";
   }
   return null;

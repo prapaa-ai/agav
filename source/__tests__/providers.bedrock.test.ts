@@ -133,6 +133,8 @@ describe("Bedrock provider", () => {
       const file = join(root, "credentials");
       await writeFile(file, "[work]\naws_access_key_id=work-id\naws_secret_access_key=fixture\n");
       vi.stubEnv("AWS_PROFILE", "missing-profile");
+      vi.stubEnv("AWS_ACCESS_KEY_ID", "ASIA-ignored");
+      vi.stubEnv("AWS_SESSION_TOKEN", undefined);
       vi.stubEnv("AWS_CONFIG_FILE", join(root, "config"));
       vi.stubEnv("AWS_SHARED_CREDENTIALS_FILE", file);
       const selected = { ...config };
@@ -162,6 +164,38 @@ describe("Bedrock provider", () => {
     vi.stubEnv("AWS_CONFIG_FILE", "missing-config-file");
     vi.stubEnv("AWS_SHARED_CREDENTIALS_FILE", "missing-credentials-file");
     await expect(collect(createProvider(config).stream(params))).rejects.toThrow(/AWS credentials/);
+    expect(transport.handle).not.toHaveBeenCalled();
+  });
+
+  it.each([".", ".."])("rejects the model path segment %s before sending", async model => {
+    reply(start, text(), end(), done, metadata);
+    await expect(collect(createProvider(config).stream({ ...params, model }))).rejects.toThrow(/--model/);
+    expect(transport.handle).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, "", "  "])("requires a session token for temporary environment keys (%j)", async token => {
+    const provider = createProvider(config);
+    vi.stubEnv("AWS_ACCESS_KEY_ID", "ASIA-fixture");
+    vi.stubEnv("AWS_SESSION_TOKEN", token);
+    expect(() => createProvider(config)).toThrow(/AWS_SESSION_TOKEN/);
+    await fetchAvailableModels(config);
+    await expect(collect(provider.stream(params))).rejects.toThrow(/AWS_SESSION_TOKEN/);
+    expect(transport.handle).not.toHaveBeenCalled();
+  });
+
+  it.each([["ASIA-fixture", "session"], ["AKIA-fixture", undefined]])(
+    "signs with complete environment credentials for %s", async (id, token) => {
+      vi.stubEnv("AWS_ACCESS_KEY_ID", id);
+      vi.stubEnv("AWS_SESSION_TOKEN", token);
+      reply(start, text(), end(), done, metadata);
+      await collect(createProvider(config).stream(params));
+      expect(transport.handle.mock.calls[0]![0].headers["x-amz-security-token"]).toBe(token);
+    });
+
+  it("rejects an empty environment secret before discovery and inference", async () => {
+    vi.stubEnv("AWS_SECRET_ACCESS_KEY", "  ");
+    await fetchAvailableModels(config);
+    expect(() => createProvider(config)).toThrow(/AWS_SECRET_ACCESS_KEY/);
     expect(transport.handle).not.toHaveBeenCalled();
   });
 
