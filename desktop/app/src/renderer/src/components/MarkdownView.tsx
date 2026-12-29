@@ -1,17 +1,12 @@
 import DOMPurify from "dompurify";
 import { marked } from "marked";
-import { useMemo } from "react";
-import { renderMathInMarkdown } from "../../../../../../source/components/markdown-math";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { prepareMathForHtml } from "../../../../../../source/components/markdown-math-html";
 
 marked.setOptions({
   gfm: true,
   breaks: true,
 });
-
-// Encode ASCII punctuation so marked treats math as text, even pipes in table cells.
-function protectMath(rendered: string): string {
-  return rendered.replace(/[!-/:-@\[-`{-~]/g, (ch) => `&#${ch.charCodeAt(0)};`);
-}
 
 interface MarkdownViewProps {
   content: string;
@@ -19,11 +14,41 @@ interface MarkdownViewProps {
 }
 
 export function MarkdownView({ content, streaming = false }: MarkdownViewProps) {
+  const body = useRef<HTMLDivElement>(null);
+  const [layout, setLayout] = useState<Parameters<typeof prepareMathForHtml>[1]>();
+  const hasDisplay = content.includes("$$") || content.includes("\\[");
+  useLayoutEffect(() => {
+    const element = body.current;
+    if (!hasDisplay || !element) return;
+    const ctx = document.createElement("canvas").getContext("2d");
+    if (!ctx) return;
+    // Measure the same font as the reply, including fallback glyphs and accents.
+    const measure = (text: string) => ctx.measureText(text).width;
+    const update = () => {
+      const style = getComputedStyle(element);
+      ctx.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+      setLayout({ width: element.getBoundingClientRect().width, measure });
+    };
+    update();
+    const observer = new ResizeObserver(([entry]) => {
+      const width = entry.contentRect.width;
+      // Streaming changes the height frequently without changing the width.
+      setLayout(prev => prev?.width === width ? prev : { width, measure });
+    });
+    observer.observe(element);
+    document.fonts.addEventListener("loadingdone", update);
+    return () => {
+      observer.disconnect();
+      document.fonts.removeEventListener("loadingdone", update);
+    };
+  }, [hasDisplay]);
+
   const sanitizedHtml = useMemo(() => {
     if (!content) return "";
-    const raw = marked.parse(renderMathInMarkdown(content, protectMath), { async: false });
+    const math = prepareMathForHtml(content, hasDisplay ? layout : undefined);
+    const raw = marked.parse(math, { async: false });
     return DOMPurify.sanitize(typeof raw === "string" ? raw : "");
-  }, [content]);
+  }, [content, hasDisplay, layout]);
 
   if (!content && streaming) {
     return (
@@ -34,7 +59,7 @@ export function MarkdownView({ content, streaming = false }: MarkdownViewProps) 
   }
 
   return (
-    <div className={streaming ? "markdown-body is-streaming" : "markdown-body"}>
+    <div ref={body} className={streaming ? "markdown-body is-streaming" : "markdown-body"}>
       <div dangerouslySetInnerHTML={{ __html: sanitizedHtml }} />
     </div>
   );

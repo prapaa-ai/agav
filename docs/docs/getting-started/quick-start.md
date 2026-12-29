@@ -65,7 +65,9 @@ Markdown links in terminal replies display as `label (URL)`, with a bare URL sho
 
 Terminal and desktop replies render a subset of LaTeX math as Unicode. For example, `$E = mc^2$` becomes `E = mc²`. Inline `$...$` and `\(...\)`, and display `$$...$$` and `\[...\]`, support common Greek letters, operators, fractions, roots, and superscripts/subscripts.
 
-Matrices use commas between columns and semicolons between rows: `\begin{bmatrix}1 & 2 \\ 3 & 4\end{bmatrix}` becomes `[1, 2; 3, 4]`. Common matrix, aligned equation, and `cases` environments also work without surrounding math delimiters. This is not full LaTeX typesetting: unsupported formulas remain literal, and code spans, code blocks, and link destinations are left unchanged.
+On their own line, `$$...$$` and `\[...\]` can show `\boxed{...}` with a border and matrices with aligned rows and columns. `$K^T$` renders as `Kᵀ`. In prose, table cells, or narrow terminals, matrices use compact notation: `\begin{bmatrix}1 & 2 \\ 3 & 4\end{bmatrix}` becomes `[1, 2; 3, 4]`.
+
+Common matrix, aligned equation, and `cases` environments also work without surrounding math delimiters. This is not full LaTeX typesetting: unsupported formulas remain literal, and code spans, code blocks, and link destinations are left unchanged.
 
 ## 5. Make one controlled change
 
