@@ -60,10 +60,12 @@ export default function StreamingResponse({ text, thinkingText, isLoading, showT
   // Hooks run before any early return — bailing out first would change the hook
   // count between renders and crash the reconciler.
   const [renderReply] = useState(createStreamingMarkdown);
+  // App rerenders on resize; both Markdown renderers read stdout.columns internally.
+  const columns = process.stdout.columns;
   const rendered = useMemo(() => {
     if (!text) return "";
     return renderReply(terminalRelativePaths(text));
-  }, [text]);
+  }, [text, columns, renderReply]);
 
   const renderedThinking = useMemo(() => {
     if (!thinkingText) return "";
@@ -71,7 +73,7 @@ export default function StreamingResponse({ text, thinkingText, isLoading, showT
       ? thinkingText.slice(-500).trimStart()
       : thinkingText;
     return renderMarkdown(terminalRelativePaths(truncated));
-  }, [thinkingText]);
+  }, [thinkingText, columns]);
 
   if (!isLoading && !text && !thinkingText) {
     return null;
@@ -110,7 +112,7 @@ export default function StreamingResponse({ text, thinkingText, isLoading, showT
           ) : null}
         </Box>
       ) : null}
-      {rendered ? <Text>{"  "}{rendered}</Text> : null}
+      {rendered ? <Box paddingLeft={2}><Text>{rendered}</Text></Box> : null}
       {isLoading && text ? (
         <Text dimColor>{"  "}{isPaused ? "[PAUSED]" : "▊"}</Text>
       ) : null}
