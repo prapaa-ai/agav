@@ -7,6 +7,8 @@ import type { SlashCommand, CommandResult, CommandContext } from "./types.js"
 import { type AgavConfig } from "../config/config.js";
 import { providerSetupHints, orgPolicyError } from "../config/startup.js";
 import { fetchVertexAIModels } from "../providers/vertex-ai.js";
+import { fetchBedrockModels } from "../providers/bedrock.js";
+import { bedrockConfigurationError } from "../config/bedrock.js";
 import { contextWindowSwitchWarning } from "./context-usage.js";
 import { loadRecentModels, recordRecentModel } from "../config/recent-models.js";
 import { parseMouseEvent, type ParsedMouse } from "../ink/parse-mouse.js";
@@ -335,6 +337,16 @@ export async function fetchAvailableModels(
   if (nvidiaApiKey) list("nvidia", [nvidiaApiKey], () => fetchNvidiaModels(nvidiaApiKey));
   if (deepseekApiKey) list("deepseek", [deepseekApiKey], () => fetchDeepSeekModels(deepseekApiKey));
   if (geminiApiKey) list("gemini", [geminiApiKey], (state) => fetchGeminiModels(geminiApiKey, state));
+  // Ambient credentials may rotate between commands. Open a fresh catalog
+  // only for opted-in sessions and keep other providers independent of IAM.
+  if (config.provider === "bedrock" && !orgPolicyError(config) && !bedrockConfigurationError(config.model, config.bedrockProfile)) {
+    fetches.push(fetchBedrockModels(config.bedrockProfile)
+      .then(models => models.map(model => ({ ...model, provider: "bedrock" })))
+      .catch(() => {
+        warnings.push("Bedrock discovery failed. Check AWS credentials and list permissions, or specify --provider bedrock --model <id>.");
+        return [];
+      }));
+  }
   if (vertexAICredentialsPath) {
     let credentialsMtime = 0;
     try { credentialsMtime = statSync(vertexAICredentialsPath).mtimeMs; } catch { /* Listing reports file errors. */ }

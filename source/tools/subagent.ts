@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { bedrockRoute } from "../config/bedrock.js";
 import { realpath, stat } from "node:fs/promises";
 import { extname, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -355,6 +356,7 @@ export function createSubagentTool(deps: SubagentToolDeps): ToolDefinition & { c
           geminiApiKey: providerConfig.geminiApiKey,
           vertexAICredentialsPath: providerConfig.vertexAICredentialsPath,
           vertexAILocation: providerConfig.vertexAILocation,
+          bedrock: providerConfig.provider === "bedrock" ? bedrockRoute(providerConfig.bedrockProfile) : undefined,
           ollamaEndpoint: providerConfig.ollamaEndpoint,
           ollamaHost: providerConfig.ollamaHost,
           ollamaPort: providerConfig.ollamaPort,

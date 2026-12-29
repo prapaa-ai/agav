@@ -29,6 +29,7 @@ interface KeySpec {
 
 /** AgavConfig keys missing from PROJECT_CONFIG_TEMPLATE (which documents project config). */
 const SESSION_ONLY_KEY_SPECS = {
+  bedrockProfile: { type: "string" },
   openaiApi: { type: "string", enum: ["chat", "responses"] },
   optimizationMode: { type: "string" },
   agentMarketplace: { type: "string" },

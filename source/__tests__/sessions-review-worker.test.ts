@@ -141,6 +141,18 @@ describe("reviewed worker delegation", () => {
   });
 });
 
+it("refuses to resume Bedrock with a changed region or profile", async () => {
+  vi.stubEnv("AWS_REGION", "us-east-1");
+  vi.stubEnv("AWS_PROFILE", "selected");
+  const record = await runtime({ ...config, provider: "bedrock" });
+  expect(sessionExecutionConfig(record, config).provider).toBe("bedrock");
+  vi.stubEnv("AWS_PROFILE", "changed");
+  expect(() => sessionExecutionConfig(record, config)).toThrow(/profile changed/);
+  vi.stubEnv("AWS_PROFILE", "selected");
+  vi.stubEnv("AWS_REGION", "us-west-2");
+  expect(() => sessionExecutionConfig(record, config)).toThrow(/region/);
+});
+
 describe("Ollama credential routing", () => {
   it.each([
     { env: { OLLAMA_ENDPOINT: "https://env.example" }, stored: { ollamaEndpoint: "https://file.example" }, changed: true },

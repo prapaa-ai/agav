@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { appendFile } from "node:fs/promises";
 import type { AgavConfig } from "../config/config.js";
 import { loadConfig } from "../config/config.js";
+import { bedrockRoute } from "../config/bedrock.js";
 import { clampPermissionMode } from "../config/org-config.js";
 import { isProviderName, orgPolicyError } from "../config/startup.js";
 import type { LLMProvider } from "../providers/types.js";
@@ -89,7 +90,8 @@ export async function createSessionExecution(store: SessionRuntimeStore, config:
     connection: { openaiApi: config.openaiApi, openaiBaseURL: config.openaiBaseURL ?? (config.provider === "openai" ? process.env["OPENAI_BASE_URL"] : undefined),
       openaiChatOutputLimitField: config.openaiChatOutputLimitField,
       ollamaEndpoint: config.ollamaEndpoint, ollamaHost: config.ollamaHost, ollamaPort: config.ollamaPort,
-      vertexAILocation: config.vertexAILocation },
+      vertexAILocation: config.vertexAILocation,
+      bedrock: config.provider === "bedrock" ? bedrockRoute(config.bedrockProfile) : undefined },
     // This is a new request. Restored prompt metadata describes the last request only.
     systemPrompt: config.systemPrompt, systemPromptSegments: input.systemPromptSegments,
     permissionMode: clampPermissionMode(input.permissionMode ?? config.permissionMode, config.orgPermissionFloor),
@@ -108,6 +110,13 @@ export function sessionExecutionConfig(record: SessionRuntimeRecord, local: Agav
   if (!isProviderName(record.provider)) throw new Error(`Unsupported session provider: ${record.provider}`);
   // Credentials and org gateway headers come from the current trusted configuration.
   // Never redirect them to a previously selected endpoint after routing policy changes.
+  if (record.provider === "bedrock") {
+    const route = bedrockRoute(local.bedrockProfile);
+    const selected = record.connection?.bedrock;
+    if (!selected || selected.region !== route.region || selected.profile !== route.profile) {
+      throw new Error("The Bedrock region or profile changed. Restart the session with the intended AWS settings.");
+    }
+  }
   if (record.provider === "openai" && record.connection &&
       record.connection.openaiBaseURL !== (local.openaiBaseURL ?? process.env["OPENAI_BASE_URL"])) {
     throw new Error("Session endpoint routing changed; refusing to send current credentials to the stored endpoint.");

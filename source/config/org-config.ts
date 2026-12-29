@@ -80,13 +80,13 @@ const PERMISSION_STRICTNESS: PermissionMode[] = ["deny-writes", "ask", "auto-acc
  * this set exactly matches the union.
  */
 const VALID_PROVIDERS = [
-  "anthropic", "openai", "openrouter", "nvidia", "deepseek", "ollama", "gemini", "vertex-ai",
+  "anthropic", "openai", "openrouter", "nvidia", "deepseek", "ollama", "gemini", "vertex-ai", "bedrock",
 ] as const;
 type ValidProvider = (typeof VALID_PROVIDERS)[number];
 // Fails to compile if AgavConfig["provider"] and VALID_PROVIDERS drift apart.
 const _providerExhaustiveness: Record<AgavConfig["provider"], true> = {
   anthropic: true, openai: true, openrouter: true, nvidia: true,
-  deepseek: true, ollama: true, gemini: true, "vertex-ai": true,
+  deepseek: true, ollama: true, gemini: true, "vertex-ai": true, bedrock: true,
 };
 void _providerExhaustiveness;
 

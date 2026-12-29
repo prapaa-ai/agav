@@ -2,6 +2,7 @@ import type { SlashCommand, CommandResult, CommandContext } from "./types.js"
 import { contextWindowSwitchWarning } from "./context-usage.js"
 import type { AgavConfig, ModelChoice } from "../config/config.js"
 import { recordRecentModel } from "../config/recent-models.js"
+import { BEDROCK_HAIKU, BEDROCK_OPUS } from "../config/bedrock.js"
 
 /** Default fast-model choices keyed by provider name. */
 const FAST_MODELS: Record<string, string> = {
@@ -39,6 +40,11 @@ function chooseModel(
   if (typeof configured === "string" && configured.trim()) {
     return { model: configured.trim(), source: `${key} in your config` }
   }
+  if (config.provider === "bedrock") {
+    const scope = /^(us|eu|apac|global)\.anthropic\./.exec(config.model)?.[1]
+    const id = key === "fastModel" ? BEDROCK_HAIKU : BEDROCK_OPUS
+    return { model: scope ? `${scope}.${id}` : "", source: "built-in default" }
+  }
   return { model: defaults[config.provider] ?? defaults.openai!, source: "built-in default" }
 }
 
@@ -50,6 +56,7 @@ export const fastCommand: SlashCommand = {
   usage: "Usage: /fast\n\nSwitches to the fastest model for the current provider.\nSet fastModel in config.json to choose the model yourself.\nUse for simple questions, quick lookups, or when speed matters more than depth.",
   async execute(_args: string, context: CommandContext): Promise<CommandResult> {
     const { model, source } = chooseModel("fastModel", context.config, FAST_MODELS)
+    if (!model) return { type: "message", text: "Set fastModel.bedrock to a model ID or inference profile first." }
     const error = context.setModel(model)
     if (error) return { type: "message", text: error }
     await recordRecentModel(context.config.provider, model)
@@ -66,6 +73,7 @@ export const deepCommand: SlashCommand = {
   usage: "Usage: /deep\n\nSwitches to the most capable model for the current provider.\nSet deepModel in config.json to choose the model yourself.\nUse for complex reasoning, large refactors, or architecture decisions.",
   async execute(_args: string, context: CommandContext): Promise<CommandResult> {
     const { model, source } = chooseModel("deepModel", context.config, DEEP_MODELS)
+    if (!model) return { type: "message", text: "Set deepModel.bedrock to a model ID or inference profile first." }
     const location = context.config.vertexAILocation || "global"
     if (context.config.provider === "vertex-ai" && model === DEEP_MODELS["vertex-ai"] && !["global", "us", "eu"].includes(location)) {
       return { type: "message", text: `Cannot select ${model} with vertexAILocation "${location}". Opus 5.5 requires a global or multi-region endpoint. Set vertexAILocation to "global", "us", or "eu", or select a regional model with /model. Your location has not been changed.` }

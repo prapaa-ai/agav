@@ -8,6 +8,7 @@ import type { ContentBlock, Message, ToolSchema } from "../providers/types.js";
 import { LIST_CONCURRENCY, SessionRuntimeStore, assertSessionRuntimeId, type SessionRuntimeRecord, type SessionRuntimeStatus } from "../sessions/store.js";
 import type { PermissionMode } from "./config.js";
 import { getAgavDir } from "./config.js";
+import { isProviderName } from "./provider-defaults.js";
 import { isInternalUserMessage } from "../agent/internal-prompts.js";
 import { ensureDir } from "../utils/fs.js";
 import { writeAtomic } from "../background-jobs/storage/atomic-file.js";
@@ -372,8 +373,8 @@ export async function saveSession(
         current.tokenUsage = tokenUsage;
         current.usageAttribution = usageAttribution;
         current.model = model;
-        if (["anthropic", "openai", "openrouter", "nvidia", "deepseek", "ollama", "gemini", "vertex-ai"].includes(provider)) {
-          current.provider = provider as typeof current.provider;
+        if (isProviderName(provider)) {
+          current.provider = provider;
         }
         current.title = record.title;
         current.name = sessionName;

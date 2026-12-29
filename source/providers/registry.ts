@@ -8,6 +8,7 @@ import { DeepSeekProvider } from "./deepseek.js";
 import { OllamaProvider } from "./ollama.js";
 import { GeminiProvider } from "./gemini.js";
 import { VertexAIProvider } from "./vertex-ai.js";
+import { BedrockProvider } from "./bedrock.js";
 import { RetryProvider } from "./retry.js";
 import { providerConfigurationError } from "../config/startup.js";
 
@@ -29,6 +30,9 @@ export function createProvider(config: AgavConfig): LLMProvider {
   let provider: LLMProvider;
 
   switch (config.provider) {
+    case "bedrock":
+      provider = new BedrockProvider(config.bedrockProfile);
+      break;
     case "anthropic": {
       const key = required(config.anthropicApiKey, "Anthropic API key");
       provider = new AnthropicProvider(key);

@@ -161,6 +161,17 @@ describe("subagent model selection", () => {
     expect(runAgentLoop).not.toHaveBeenCalled();
   });
 
+  it("reloads the Bedrock catalog after a profile switch", async () => {
+    const id = "us.anthropic.claude-sonnet-4-6";
+    const { tool, providerConfig } = makeTool([{ id, provider: "bedrock" }], "bedrock");
+    Object.assign(providerConfig, { bedrockProfile: "one" });
+    await spawn(tool, id);
+    Object.assign(providerConfig, { bedrockProfile: "two" });
+    await spawn(tool, id);
+    expect(fetchAvailableModels).toHaveBeenCalledTimes(2);
+    expect(createProvider).toHaveBeenLastCalledWith(expect.objectContaining({ provider: "bedrock", bedrockProfile: "two", model: id }));
+  });
+
   it("reuses a model catalog for multiple different-model spawns with unchanged config", async () => {
     const { tool } = makeTool([
       { id: "router/model-one", provider: "openrouter" },

@@ -125,6 +125,19 @@ describe("interactive owner launch consent and private environment", () => {
     expect((await store.read(published!.id))?.status).toBe("starting");
   });
 
+  it("inherits IAM credentials privately only for a Bedrock session", async () => {
+    const names = ["AWS_REGION", "AWS_PROFILE", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"];
+    for (const name of names) vi.stubEnv(name, `private-value-${name}`);
+    vi.stubEnv("AWS_BEARER_TOKEN_BEDROCK", "unrelated");
+    expect(sessionWorkerEnvironmentNames("anthropic")).not.toContain("AWS_SECRET_ACCESS_KEY");
+    config.provider = "bedrock";
+    await launch();
+    const request = start.mock.calls[0]![0] as StartJobRequest;
+    expect(request.envInherit).toEqual(expect.arrayContaining(names));
+    expect(request.envInherit).not.toContain("AWS_BEARER_TOKEN_BEDROCK");
+    expect(JSON.stringify(request)).not.toContain("private-value");
+  });
+
   it("forwards SDK routing, proxy and trust settings by name only", async () => {
     const names = ["OPENAI_BASE_URL", "ANTHROPIC_BASE_URL", "OPENAI_ORG_ID", "OPENAI_PROJECT_ID", "ANTHROPIC_AUTH_TOKEN",
       "ANTHROPIC_CUSTOM_HEADERS", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy",

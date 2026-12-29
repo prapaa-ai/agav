@@ -1,6 +1,6 @@
 {
   "name": "agav-cli",
-  "version": "0.3.0-beta.2",
+  "version": "0.3.0-beta.3",
   "description": "Terminal-native AI coding assistant for real repositories",
   "type": "module",
   "bin": {
@@ -30,6 +30,9 @@
   "dependencies": {
     "@alcalzone/ansi-tokenize": "^0.4.0",
     "@anthropic-ai/sdk": "^1.25.0",
+    "@aws-sdk/client-bedrock": "^3.1199.0",
+    "@aws-sdk/client-bedrock-runtime": "^3.1199.0",
+    "@aws-sdk/credential-provider-ini": "^3.974.4",
     "@modelcontextprotocol/sdk": "^1.32.3",
     "ajv": "^8.21.0",
     "ansi-escapes": "^7.3.0",

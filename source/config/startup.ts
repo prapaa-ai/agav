@@ -2,6 +2,7 @@ import { type AgavConfig, type PermissionMode } from "./config.js";
 import type { SessionRecord } from "./history.js";
 import { agavHomePath, examplePath, setEnvHint } from "../utils/shell-hints.js";
 import { findLatestSession } from "./history.js";
+import { bedrockConfigurationError } from "./bedrock.js";
 import { clampPermissionMode, managedPinError } from "./org-config.js";
 import {
   PROVIDERS,
@@ -147,6 +148,9 @@ export function hasProviderConfiguration(config: AgavConfig, provider: ProviderN
     case "deepseek": return Boolean(config.deepseekApiKey);
     case "gemini": return Boolean(config.geminiApiKey);
     case "vertex-ai": return Boolean(config.vertexAICredentialsPath);
+    // Ambient AWS variables alone are not consent to use Bedrock. An explicit
+    // selection reports its own IAM/region errors instead of changing vendors.
+    case "bedrock": return config.provider === "bedrock" || config.bedrockProfile !== undefined;
     case "ollama": return true;
   }
 }
@@ -193,6 +197,7 @@ export function providerSetupHints(): string {
     `    ${setEnvHint(PROVIDER_KEY_SETTINGS["gemini"].envVar, "...")}`,
     `    ${setEnvHint(PROVIDER_KEY_SETTINGS["vertex-ai"].envVar, examplePath("path", "to", "service-account.json"))}`,
     "  Or start Ollama: agav --provider ollama",
+    "  Or configure AWS credentials and AWS_REGION, then run agav --provider bedrock",
   ].join("\n");
 }
 
@@ -234,7 +239,7 @@ export function orgPolicyError(config: AgavConfig): string | null {
  * Shared by the missing-key startup errors and the rejected-key hint so both
  * name the same settings.
  */
-const PROVIDER_KEY_SETTINGS: Record<ProviderName, { envVar: string; configKey: keyof AgavConfig }> = {
+const PROVIDER_KEY_SETTINGS: Record<Exclude<ProviderName, "bedrock">, { envVar: string; configKey: keyof AgavConfig }> = {
   anthropic: { envVar: "ANTHROPIC_API_KEY", configKey: "anthropicApiKey" },
   openai: { envVar: "OPENAI_API_KEY", configKey: "openaiApiKey" },
   openrouter: { envVar: "OPENROUTER_API_KEY", configKey: "openrouterApiKey" },
@@ -265,6 +270,7 @@ export function isAuthFailure(error: unknown): boolean {
  */
 export function rejectedKeyHint(config: Pick<AgavConfig, "provider" | "openaiGatewayAuth">): string {
   const { provider } = config;
+  if (provider === "bedrock") return "Check AWS_PROFILE, your SSO session and bedrock:InvokeModelWithResponseStream access";
   // An org gateway token, not a personal key, authenticates these requests.
   if (provider === "openai" && config.openaiGatewayAuth) {
     return "Your organization's gateway token was rejected; it may have expired or been revoked. Run /login --auth-code (or /login --device on a headless machine) to re-enroll";
@@ -278,6 +284,7 @@ export function providerConfigurationError(config: AgavConfig): string | null {
   if (policyError) return policyError;
 
   switch (config.provider) {
+    case "bedrock": return bedrockConfigurationError(config.model, config.bedrockProfile);
     case "anthropic":
       return config.anthropicApiKey ? null
         : `Anthropic API key not found. Run ${setEnvHint(PROVIDER_KEY_SETTINGS["anthropic"].envVar, "sk-ant-...")} or add it to ${agavHomePath("config.json")}`;
