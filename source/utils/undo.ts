@@ -12,17 +12,45 @@ interface UndoEntry {
 const undoStack: UndoEntry[] = [];
 const MAX_UNDO = 20;
 
-export async function pushUndo(path: string, tool: string): Promise<void> {
-  let content: Buffer | null = null;
+/** The file's bytes, or null when there is no file. Any other failure throws. */
+async function readIfPresent(path: string): Promise<Buffer | null> {
   try {
-    content = await readFile(path);
-  } catch {
-    // New file — undo will delete it
+    return await readFile(path);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+    return null;
   }
+}
+
+export async function pushUndo(path: string, tool: string): Promise<void> {
+  // Only a missing file counts as new: undo deletes a new file, so a file that
+  // exists but cannot be read must not be recorded as one.
+  const content = await readIfPresent(path);
   undoStack.push({ path, content, timestamp: Date.now(), tool });
   if (undoStack.length > MAX_UNDO) {
     undoStack.shift();
   }
+}
+
+/**
+ * Remove the newest entry of `path` after its write failed without changing the file, so
+ * that `/undo` reverts the change before it. An entry whose file did change (a write cut
+ * short by a full disk) stays, because it is the way back.
+ */
+export async function discardUnchangedUndo(path: string): Promise<void> {
+  const entry = undoStack.filter((candidate) => candidate.path === path).pop();
+  if (!entry) return;
+  let current: Buffer | null;
+  try {
+    current = await readIfPresent(path);
+  } catch {
+    return;
+  }
+  const unchanged = entry.content === null || current === null
+    ? entry.content === current
+    : entry.content.equals(current);
+  const index = undoStack.indexOf(entry);
+  if (unchanged && index !== -1) undoStack.splice(index, 1);
 }
 
 export async function performUndo(): Promise<{ path: string; tool: string; deleted?: boolean } | null> {
