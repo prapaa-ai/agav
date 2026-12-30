@@ -87,6 +87,16 @@ describe("export command", () => {
     expect(open).toHaveBeenCalledWith(expect.stringMatching(/\.md$/), "wx", 0o600);
   });
 
+  it("keeps every line of a tool result inside its quoted code block", async () => {
+    const input = messages();
+    input[2].content[0].toolResult = "# Title\n```sh\nls\n```\nlast line";
+    await exportCommand.execute("", context(input));
+    expect(output()).toContain([
+      "> **Tool Result** (call-1): OK",
+      "> ````", "> # Title", "> ```sh", "> ls", "> ```", "> last line", "> ````", "",
+    ].join("\n"));
+  });
+
   it("preserves JSON data, ordering and session usage without Markdown truncation", async () => {
     const input = messages();
     input[1].content[1].toolInput = { text: "x".repeat(800), number: 1, bool: false, nil: null, array: ["one"] };
@@ -362,7 +372,7 @@ describe("export command", () => {
       expect(json().messages[2].content[0].toolResult).toBe("api_key:\r\npassword: ***REDACTED***");
     } else {
       expect(output()).toContain('OPENAI_API_KEY=\nCLIENT_SECRET = "***REDACTED***"');
-      expect(output()).toContain("api_key:\r\npassword: ***REDACTED***");
+      expect(output()).toContain("> api_key:\n> password: ***REDACTED***\n");
     }
   });
 

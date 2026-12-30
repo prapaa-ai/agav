@@ -130,7 +130,7 @@ function markdown(messages: ExportMessage[], model: string, provider: string, ex
         if (full) {
           lines.push(quotedCode(toolResultText(tr).join("\n")));
         } else {
-          lines.push(`> \`\`\`\n> ${(tr.toolResult ?? "").slice(0, 500)}\n> \`\`\`\n`);
+          lines.push(quotedCode((tr.toolResult ?? "").slice(0, 500)));
         }
       }
     } else if (msg.role === "assistant") {
