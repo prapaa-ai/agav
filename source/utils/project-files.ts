@@ -187,17 +187,31 @@ export function peekProjectFileIndex(root: string): readonly IndexedFile[] {
  */
 export function rankProjectFiles(files: readonly IndexedFile[], query: string, limit: number): string[] {
   const needle = query.toLowerCase();
-  if (!needle || needle.includes("/")) return [];
+  if (!needle || needle.includes("/") || limit <= 0) return [];
   const includeHidden = needle.startsWith(".");
   const ranked: Array<{ path: string; tier: number }> = [];
+  const compare = (path: string, tier: number, other: { path: string; tier: number }): number =>
+    tier - other.tier
+    || path.length - other.path.length
+    || (path < other.path ? -1 : path > other.path ? 1 : 0);
+
   for (const file of files) {
     if (!includeHidden && file.hidden) continue;
     const tier = file.name.startsWith(needle) ? 0 : file.name.includes(needle) ? 1 : -1;
-    if (tier >= 0) ranked.push({ path: file.path, tier });
+    if (tier < 0) continue;
+    if (ranked.length === limit && compare(file.path, tier, ranked[limit - 1]) >= 0) continue;
+
+    // Keep only the best `limit` matches in sorted order as the index is scanned,
+    // so broad queries do not collect and sort every match.
+    let low = 0;
+    let high = ranked.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (compare(file.path, tier, ranked[mid]) < 0) high = mid;
+      else low = mid + 1;
+    }
+    ranked.splice(low, 0, { path: file.path, tier });
+    if (ranked.length > limit) ranked.pop();
   }
-  ranked.sort((a, b) =>
-    a.tier - b.tier
-    || a.path.length - b.path.length
-    || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  return ranked.slice(0, limit).map((item) => item.path);
+  return ranked.map((item) => item.path);
 }
