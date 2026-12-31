@@ -35,6 +35,7 @@ export function sessionWorkerEnvironmentNames(provider?: AgavConfig["provider"])
 /** Start execution in its permanent owner before tools or model streaming begin. */
 export async function startInteractiveSessionWorker(config: AgavConfig, conversation: ConversationState,
   options: { id?: string; previousGeneration?: string; permissionMode: AgavConfig["permissionMode"]; iterationsBudget: { remaining: number; total: number }; signal: AbortSignal; onCreated?: (record: import("./store.js").SessionRuntimeRecord) => void | Promise<void>;
+    confirmedBedrockRoute?: import("../config/bedrock.js").BedrockRoute;
     /** Snapshot already captured by the submitter before planning. */
     optimizationPolicy?: OptimizationPolicy;
     /** Component spans of `config.systemPrompt`, for `/usage`. */

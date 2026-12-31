@@ -6,13 +6,15 @@ import { crc32 } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConverseStreamOutput } from "@aws-sdk/client-bedrock-runtime";
 import type { AgavConfig } from "../config/config.js";
+import * as configModule from "../config/config.js";
+import { saveSession } from "../config/history.js";
 import type { StreamEvent, StreamParams } from "../providers/types.js";
 import { createProvider } from "../providers/registry.js";
 import { readBedrockStream } from "../providers/bedrock-stream.js";
 import { fetchAvailableModels } from "../commands/model.js";
 import { parseArgs } from "../main.js";
 import { applyConfigOverrides, parseConfigOverride } from "../config/cli-overrides.js";
-import { isProviderName, resolveStartupSelection, selectConfiguredProvider } from "../config/startup.js";
+import { isProviderName, providerConfigurationError, resolveStartupSelection, selectConfiguredProvider } from "../config/startup.js";
 
 // Replace only the SDK's transport. Exercise endpoint resolution, serialization,
 // signing and event-stream decoding without opening any network connections.
@@ -33,6 +35,10 @@ vi.mock("@aws-sdk/client-bedrock", async original => {
     }
   } };
 });
+
+function requestText(body: string | Uint8Array): string {
+  return typeof body === "string" ? body : new TextDecoder().decode(body);
+}
 
 function frame(event: ConverseStreamOutput): Buffer {
   const [type, value] = Object.entries(event)[0]!;
@@ -103,6 +109,12 @@ afterEach(() => {
 });
 
 describe("Bedrock provider", () => {
+  it("reads both string and byte request bodies as UTF-8", () => {
+    const payload = '{"word":"héllo"}';
+    expect(requestText(payload)).toBe(payload);
+    expect(requestText(new TextEncoder().encode(payload))).toBe(payload);
+  });
+
   it("routes the CLI selection to an IAM-signed regional stream and decodes usage", async () => {
     const flags = parseArgs(["--provider", "bedrock"]);
     if (!isProviderName(flags.provider)) throw new Error("unknown provider");
@@ -117,7 +129,7 @@ describe("Bedrock provider", () => {
     expect(request.path).toBe(`/model/${model}/converse-stream`);
     expect(request.headers.authorization).toContain("AWS4-HMAC-SHA256 Credential=fixture-id/");
     expect(request.headers["x-amz-security-token"]).toBe("fixture-session");
-    expect(JSON.parse(request.body)).toMatchObject({
+    expect(JSON.parse(requestText(request.body))).toMatchObject({
       system: [{ text: "system" }], messages: [{ role: "user", content: [{ text: "ping" }] }],
       additionalModelRequestFields: { thinking: { type: "adaptive" }, output_config: { effort: "high" } },
     });
@@ -144,7 +156,7 @@ describe("Bedrock provider", () => {
       const request = transport.handle.mock.calls[0]![0];
       expect(request.headers.authorization).toContain("Credential=work-id/");
       expect(request.headers["x-amz-security-token"]).toBeUndefined();
-      expect(request.body).not.toContain("fixture");
+      expect(requestText(request.body)).not.toContain("fixture");
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -165,6 +177,28 @@ describe("Bedrock provider", () => {
     vi.stubEnv("AWS_SHARED_CREDENTIALS_FILE", "missing-credentials-file");
     await expect(collect(createProvider(config).stream(params))).rejects.toThrow(/AWS credentials/);
     expect(transport.handle).not.toHaveBeenCalled();
+  });
+
+  it("reuses recent Bedrock history only on the same profile and region", async () => {
+    const root = await mkdtemp(join(tmpdir(), "agav-bedrock-history-"));
+    const home = vi.spyOn(configModule, "getAgavDir").mockReturnValue(root);
+    try {
+      const recent = "us.amazon.nova-lite-v1:0";
+      await saveSession(params.messages, recent, "bedrock");
+      expect((await resolveStartupSelection(config, {})).model).toBe(recent);
+      vi.stubEnv("AWS_PROFILE", "other");
+      expect((await resolveStartupSelection(config, {})).model).toBe(model);
+      vi.stubEnv("AWS_PROFILE", undefined);
+      vi.stubEnv("AWS_REGION", "eu-west-1");
+      const fresh = { ...config, model: "" };
+      expect(providerConfigurationError(await resolveStartupSelection(fresh, {}))).toMatch(/--model/);
+      const eu = "eu.anthropic.claude-sonnet-4-6";
+      expect((await resolveStartupSelection(fresh, { cliModel: eu })).model).toBe(eu);
+      expect((await resolveStartupSelection({ ...config, model: eu }, {})).model).toBe(eu);
+    } finally {
+      home.mockRestore();
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it.each([".", ".."])("rejects the model path segment %s before sending", async model => {
@@ -208,7 +242,7 @@ describe("Bedrock provider", () => {
     await collect(provider.stream({ ...params, model: arn }));
     const request = transport.handle.mock.calls[0]![0];
     expect(decodeURIComponent(request.path)).toBe(`/model/${arn}/converse-stream`);
-    const body = JSON.parse(request.body);
+    const body = JSON.parse(requestText(request.body));
     expect(body.inferenceConfig).toEqual({ maxTokens: 10000 });
     expect(body.additionalModelRequestFields).toBeUndefined();
     expect(body.system[0].text).toContain("Think carefully.");
@@ -222,7 +256,9 @@ describe("Bedrock provider", () => {
     const first = { inferenceProfileSummaries: [{ inferenceProfileId: model, status: "ACTIVE" }], nextToken: "another" };
     transport.handle.mockResolvedValueOnce(page(direct)).mockResolvedValueOnce(page(first))
       .mockRejectedValueOnce(new Error("private profile details"));
-    expect((await fetchAvailableModels(config)).warnings).toEqual([expect.stringMatching(/list permissions/)]);
+    expect(await fetchAvailableModels(config)).toMatchObject({
+      incomplete: true, warnings: [expect.stringMatching(/list permissions/)],
+    });
     transport.handle.mockResolvedValueOnce(page(direct)).mockResolvedValueOnce(page(first))
       .mockResolvedValueOnce(page({ inferenceProfileSummaries: [{ inferenceProfileId: "global.anthropic.claude-sonnet-4-6", status: "ACTIVE" }] }));
     const { models } = await fetchAvailableModels(config);
@@ -252,7 +288,7 @@ describe("Bedrock provider", () => {
         toolResultContent: [{ type: "text", text: "error" }, image] }] },
     ] }));
     const wireImage = { image: { format: "png", source: { bytes: "AQID" } } };
-    expect(JSON.parse(transport.handle.mock.calls[1]![0].body).messages).toEqual([
+    expect(JSON.parse(requestText(transport.handle.mock.calls[1]![0].body)).messages).toEqual([
       { role: "user", content: [{ text: "describe" }, wireImage] },
       { role: "assistant", content: [{ reasoningContent: { reasoningText: { text: "fixture", signature: "signed" } } },
         { reasoningContent: { redactedContent: "BAUG" } }, { toolUse: { name: "echo", toolUseId: "first", input: { word: "test" } } }] },
@@ -278,7 +314,7 @@ describe("Bedrock provider", () => {
         { type: "tool_result", toolCallId: "plain", toolResult: "fallback", toolResultContent: [{ type: "text", text: " " }] },
       ] },
     ] }));
-    expect(JSON.parse(transport.handle.mock.calls[0]![0].body).messages[2].content).toEqual([
+    expect(JSON.parse(requestText(transport.handle.mock.calls[0]![0].body)).messages[2].content).toEqual([
       { toolResult: { toolUseId: "empty", status: "success", content: [{ text: "(empty result)" }] } },
       { toolResult: { toolUseId: "whitespace", status: "error", content: [{ text: "(empty result)" }] } },
       { toolResult: { toolUseId: "mixed", status: "success", content: [
@@ -299,7 +335,7 @@ describe("Bedrock provider", () => {
       ] },
       { role: "user", content: [{ type: "tool_result", toolCallId: "first", toolResult: "ok" }] },
     ] }));
-    expect(JSON.parse(transport.handle.mock.calls[0]![0].body).messages[1].content).toEqual([
+    expect(JSON.parse(requestText(transport.handle.mock.calls[0]![0].body)).messages[1].content).toEqual([
       { toolUse: { name: "echo", toolUseId: "first", input: { word: "test" } } },
     ]);
     await expect(collect(provider.stream({ ...params, messages: [
@@ -326,6 +362,39 @@ describe("Bedrock provider", () => {
 });
 
 describe("Bedrock stream integrity", () => {
+  const draft2020 = "https://json-schema.org/draft/2020-12/schema";
+  const echo = params.tools![0]!;
+  it.each(["http://json-schema.org/draft-07/schema#", "https://json-schema.org/draft/2019-09/schema", draft2020])(
+    "accepts MCP calls declaring %s", async $schema => {
+      reply(start, ...call("one", 0, '{"word":"hello"}'), toolStop, metadata);
+      const events = await collect(createProvider(config).stream({ ...params,
+        tools: [{ ...echo, inputSchema: { ...echo.inputSchema, $schema } }],
+      }));
+      expect(events).toContainEqual({ type: "tool_call_delta", toolCallId: "one", argsJson: '{"word":"hello"}' });
+    });
+
+  it.each([
+    [{ $schema: "https://example.invalid/schema" }, /unsupported.*dialect.*second/i],
+    [{ $schema: draft2020, required: 42 }, /invalid.*schema.*second/i],
+    [{ $schema: draft2020, unevaluatedProperties: false, properties: {} }, /invalid arguments for second/i],
+    [{ $schema: draft2020, $async: true, required: ["missing"] }, /invalid arguments for second/i],
+  ] as const)("withholds the whole batch for a bad second tool (%j)", async (schema, error) => {
+    const second = { ...echo, name: "second", inputSchema: { ...echo.inputSchema, ...schema } };
+    const emitted: StreamEvent[] = [];
+    async function* input() {
+      yield start;
+      yield* call("one");
+      yield* call("two", 1, '{"word":"hello"}', "second");
+      yield toolStop;
+      yield metadata;
+    }
+    async function run() {
+      for await (const event of readBedrockStream(input(), { ...params, tools: [echo, second] })) emitted.push(event);
+    }
+    await expect(run()).rejects.toThrow(error);
+    expect(emitted.some(event => event.type.startsWith("tool_call"))).toBe(false);
+  });
+
   const nova = { ...params, model: "us.amazon.nova-lite-v1:0" };
   async function* novaReply(chunks: string[], ending: ConverseStreamOutput[] = [done, metadata]) {
     yield start;

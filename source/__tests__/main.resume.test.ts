@@ -36,6 +36,26 @@ beforeEach(() => {
 afterEach(() => { process.argv = argv; setSessionConfigOverrides(undefined); vi.restoreAllMocks(); });
 const record = (id: string) => ({ id, title: id, provider: "ollama", model: "test", messages: [], createdAt: "2026-01-01" });
 describe("resume ID selection", () => {
+  it("requires explicit confirmation before sending a resumed generation to a different AWS profile", async () => {
+    vi.stubEnv("AWS_REGION", "us-east-1");
+    vi.stubEnv("AWS_PROFILE", "other");
+    const selected = { ...record("aws"), provider: "bedrock", bedrock: { region: "us-east-1", profile: "work" },
+      runtime: { generation: "g", status: "completed" as const, pendingCount: 0, cwd: process.cwd() } };
+    vi.mocked(listResumableSessions).mockResolvedValue([selected]);
+    vi.mocked(loadResumableSession).mockResolvedValue(selected);
+    try {
+      process.argv.push("--resume", selected.id);
+      await expect(main()).rejects.toThrow(/--provider bedrock/);
+      expect(render).not.toHaveBeenCalled();
+      process.argv.push("--provider", "bedrock");
+      await expect(main()).rejects.toBe(exited);
+      expect(vi.mocked(render).mock.calls[0]![0]).toHaveProperty("props.resumeRuntime.confirmedBedrockRoute",
+        { region: "us-east-1", profile: "other" });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("rejects ambiguous prefixes in CLI and slash resume without loading", async () => {
     vi.mocked(listResumableSessions).mockResolvedValue([record("abc-two"), record("abc-one")]);
     process.argv.push("--resume", "abc");

@@ -1507,8 +1507,9 @@ export async function main() {
   // name one, treat that provider as the selection. This keeps the single allowed
   // provider authoritative through startup routing, so an in-policy --model does
   // not get re-routed to a disallowed provider by the model catalog.
-  if (!cliProvider && config.orgAllowedProviders?.length === 1) {
-    cliProvider = config.orgAllowedProviders[0];
+  const providerFromPolicy = !cliProvider && config.orgAllowedProviders?.length === 1;
+  if (providerFromPolicy) {
+    cliProvider = config.orgAllowedProviders?.[0];
   }
 
   // Apply explicit CLI connection overrides last so they win over config and environment defaults.
@@ -1674,9 +1675,14 @@ export async function main() {
 
   Object.assign(config, await resolveStartupSelection(config, {
     cliProvider,
+    providerFromPolicy,
     cliModel: typeof flags.model === "string" ? flags.model : configOverrideModel,
     session: resumeSelection,
   }));
+  if (resumeRuntime && cliProvider === "bedrock" && !providerFromPolicy) {
+    const { bedrockRoute } = await import("./config/bedrock.js");
+    resumeRuntime = { ...resumeRuntime, confirmedBedrockRoute: bedrockRoute(config.bedrockProfile) };
+  }
 
   // An explicit provider and a provider-qualified model remain authoritative.
   // Otherwise, reuse the /model catalog to route an explicit model to the

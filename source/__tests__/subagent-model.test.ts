@@ -161,6 +161,19 @@ describe("subagent model selection", () => {
     expect(runAgentLoop).not.toHaveBeenCalled();
   });
 
+  it("retries incomplete discovery on the same AWS route and then reuses the result", async () => {
+    const id = "us.anthropic.claude-sonnet-4-6";
+    const { tool } = makeTool([{ id, provider: "bedrock" }], "bedrock");
+    vi.mocked(fetchAvailableModels).mockResolvedValueOnce({
+      models: [{ id: "other", provider: "openai" }], warnings: ["Bedrock discovery failed."], incomplete: true,
+    });
+    expect(await tool.execute({ title: "test", task: "inspect", model: id })).toMatchObject({ isError: true });
+    expect(runAgentLoop).not.toHaveBeenCalled();
+    expect((await spawn(tool, id)).model).toBe(id);
+    expect((await spawn(tool, id)).model).toBe(id);
+    expect(fetchAvailableModels).toHaveBeenCalledTimes(2);
+  });
+
   it("reloads the Bedrock catalog after a profile switch", async () => {
     const id = "us.anthropic.claude-sonnet-4-6";
     const { tool, providerConfig } = makeTool([{ id, provider: "bedrock" }], "bedrock");

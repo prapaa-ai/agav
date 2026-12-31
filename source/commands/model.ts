@@ -8,7 +8,7 @@ import { type AgavConfig } from "../config/config.js";
 import { providerSetupHints, orgPolicyError } from "../config/startup.js";
 import { fetchVertexAIModels } from "../providers/vertex-ai.js";
 import { fetchBedrockModels } from "../providers/bedrock.js";
-import { bedrockConfigurationError } from "../config/bedrock.js";
+import { bedrockConnectionError, bedrockDiscoveryEnabled, defaultBedrockModel } from "../config/bedrock.js";
 import { contextWindowSwitchWarning } from "./context-usage.js";
 import { loadRecentModels, recordRecentModel } from "../config/recent-models.js";
 import { parseMouseEvent, type ParsedMouse } from "../ink/parse-mouse.js";
@@ -261,7 +261,7 @@ async function fetchVertexModels(
   }
 }
 
-interface FetchAllResult {
+interface FetchAllResult extends ListingState {
   models: FetchedModel[];
   /** Actionable problems to append to whatever the command reports back. */
   warnings: string[];
@@ -299,6 +299,7 @@ export async function fetchAvailableModels(
   const warnings: string[] = [];
   const fetches: Promise<FetchedModel[]>[] = [];
   let cached = false;
+  let incomplete = false;
 
   // `settings`: everything the provider's listing depends on.
   const list = (
@@ -317,6 +318,7 @@ export async function fetchAvailableModels(
     const state: ListingState = {};
     fetches.push(fetchModels(state).then((models) => {
       // A provider that failed or returned nothing is asked again next time.
+      if (state.incomplete) incomplete = true;
       if (models.length > 0 && !state.incomplete) catalogCache.set(provider, { key, fetchedAt: Date.now(), models });
       else catalogCache.delete(provider);
       return models;
@@ -339,10 +341,15 @@ export async function fetchAvailableModels(
   if (geminiApiKey) list("gemini", [geminiApiKey], (state) => fetchGeminiModels(geminiApiKey, state));
   // Ambient credentials may rotate between commands. Open a fresh catalog
   // only for opted-in sessions and keep other providers independent of IAM.
-  if (config.provider === "bedrock" && !orgPolicyError(config) && !bedrockConfigurationError(config.model, config.bedrockProfile)) {
+  const allowed = (model: string) => !orgPolicyError({ ...config, provider: "bedrock", model });
+  // Listing needs no default model (some regions have none). Check the
+  // proposed provider before contacting AWS and each returned ID afterwards.
+  const candidate = config.orgManagedModel ?? config.orgAllowedModels?.[0] ?? defaultBedrockModel();
+  if (bedrockDiscoveryEnabled(config) && allowed(candidate) && !bedrockConnectionError(config.bedrockProfile)) {
     fetches.push(fetchBedrockModels(config.bedrockProfile)
-      .then(models => models.map(model => ({ ...model, provider: "bedrock" })))
+      .then(models => models.filter(model => allowed(model.id)).map(model => ({ ...model, provider: "bedrock" })))
       .catch(() => {
+        incomplete = true;
         warnings.push("Bedrock discovery failed. Check AWS credentials and list permissions, or specify --provider bedrock --model <id>.");
         return [];
       }));
@@ -359,7 +366,7 @@ export async function fetchAvailableModels(
   list("ollama", [ollamaBase], () => fetchOllamaModels(ollamaBase), OLLAMA_CATALOG_TTL_MS);
 
   const results = await Promise.all(fetches);
-  return { models: results.flat(), warnings, cached };
+  return { models: results.flat(), warnings, cached, incomplete };
 }
 
 /** Render warnings as a trailing block, or nothing at all when there are none. */

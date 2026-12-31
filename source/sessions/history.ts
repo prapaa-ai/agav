@@ -143,6 +143,7 @@ async function runtimeSession(
     createdAt: saved?.createdAt ?? saved?.updatedAt ?? record.createdAt,
     model: record.model,
     provider: record.provider,
+    bedrock: record.connection?.bedrock,
     ...(record.title ? { name: record.title } : {}),
     title: record.title ?? saved?.title ?? (text?.slice(0, 80) || "Empty session"),
     transcriptHead: record.transcriptHead, transcriptTailStart: record.transcriptTailStart, transcriptComplete: record.transcriptComplete,

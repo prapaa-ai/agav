@@ -78,6 +78,8 @@ export interface AgavConfig {
   vertexAILocation?: string;
   /** A trusted named AWS profile, never a key or path supplied by a project. */
   bedrockProfile?: string;
+  /** Session-only consent to keep listing Bedrock after switching providers. */
+  bedrockOptedIn?: boolean;
   ollamaEndpoint?: string;  // e.g. "http://192.168.1.5:11434" — takes precedence over host+port
   ollamaHost?: string;
   ollamaPort?: number;
@@ -982,6 +984,8 @@ export async function loadConfig({ writeTemplate = true } = {}): Promise<AgavCon
   // user can tighten (e.g. a stricter permissionMode) but never loosen it.
   const org = await loadOrgPolicy();
   applyOrgConfig(merged, org.config);
+  // Never trust an opt-in flag read from a file, especially a project config.
+  merged.bedrockOptedIn = globalConfig.provider === "bedrock" || merged.provider === "bedrock";
   // openaiGatewayAuth is a trusted marker that must originate ONLY from an
   // authenticated enrollment. Reset any file-supplied value before the overlay so
   // neither project nor global config can forge it; applyGatewayToken re-sets it
@@ -1051,6 +1055,7 @@ export async function saveConfig(config: AgavConfig): Promise<string | undefined
   return withConfigLock(async () => {
     const { anthropicApiKey, openaiApiKey, openrouterApiKey, nvidiaApiKey, deepseekApiKey, geminiApiKey, ollamaApiKey, ...safe } = config;
     const out: Record<string, unknown> = { ...safe };
+    delete out.bedrockOptedIn;
 
     // Session `-c` values must never reach disk: restore each overridden path's
     // stored value (and drop it entirely when the path is absent on disk), so a

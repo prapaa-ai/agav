@@ -88,6 +88,22 @@ describe("commands/model-routing", () => {
     expect(context.setModel).toHaveBeenCalledOnce();
   });
 
+  it("keeps system profile ARN scope, but requires mappings for application profiles", async () => {
+    const context = createContext("bedrock");
+    const prefix = "arn:aws:bedrock:us-east-1:123456789012:";
+    context.config.model = prefix + "inference-profile/us.anthropic.claude-sonnet-4-6";
+    await fastCommand.execute("", context);
+    await deepCommand.execute("", context);
+    expect(context.setModel).toHaveBeenNthCalledWith(1, "us.anthropic.claude-haiku-4-5-20251001-v1:0");
+    expect(context.setModel).toHaveBeenNthCalledWith(2, "us.anthropic.claude-opus-4-6-v1");
+    context.config.model = prefix + "application-inference-profile/us.anthropic.claude-sonnet-4-6";
+    expect(await deepCommand.execute("", context)).toMatchObject({ text: expect.stringContaining("deepModel.bedrock") });
+    expect(context.setModel).toHaveBeenCalledTimes(2);
+    context.config.fastModel = { bedrock: "custom-fast" };
+    await fastCommand.execute("", context);
+    expect(context.setModel).toHaveBeenLastCalledWith("custom-fast");
+  });
+
   it("addresses Vertex AI models with the vertex/ prefix the provider expects", async () => {
     await expect(route(fastCommand, "vertex-ai")).resolves.toMatch(/^vertex\//);
     await expect(route(deepCommand, "vertex-ai")).resolves.toMatch(/^vertex\//);

@@ -118,7 +118,7 @@ describe("config", () => {
   it("uses a regional Bedrock default only when explicitly configured by the user", async () => {
     const mod = await import("../config/config.js");
     vi.stubEnv("AWS_REGION", "us-east-1");
-    const settings = JSON.stringify({ provider: "bedrock", bedrockProfile: "selected" });
+    const settings = JSON.stringify({ provider: "bedrock", bedrockProfile: "selected", bedrockOptedIn: true });
     let projectOnly = true;
     readFile.mockImplementation(async file => {
       if (!String(file).endsWith("config.json")) return "{}";
@@ -128,9 +128,10 @@ describe("config", () => {
       const project = await mod.loadConfig({ writeTemplate: false });
       expect(project.provider).toBe("anthropic");
       expect(project.bedrockProfile).toBeUndefined();
+      expect(project.bedrockOptedIn).toBe(false);
       projectOnly = false;
       expect(await mod.loadConfig({ writeTemplate: false })).toMatchObject({
-        provider: "bedrock", model: "us.anthropic.claude-sonnet-4-6", bedrockProfile: "selected",
+        provider: "bedrock", model: "us.anthropic.claude-sonnet-4-6", bedrockProfile: "selected", bedrockOptedIn: true,
       });
     } finally {
       vi.unstubAllEnvs();

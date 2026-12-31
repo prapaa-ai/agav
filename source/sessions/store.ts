@@ -6,6 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
 import { getAgavDir, type PermissionMode, type EffortLevel, type AgavConfig } from "../config/config.js";
 import type { SessionTokenUsage } from "../config/history.js";
+import { BEDROCK_ROUTE_ERROR, sameBedrockRoute, type BedrockRoute } from "../config/bedrock.js";
 import type { Message, ToolSchema } from "../providers/types.js";
 import { createExclusive, readJsonIfExists, writeAtomic } from "../background-jobs/storage/atomic-file.js";
 import { BackgroundJobError } from "../background-jobs/types.js";
@@ -39,7 +40,7 @@ export interface SessionRuntimeRecord extends TranscriptCheckpoint {
   maxTokens?: number;
   /** Non-secret provider routing selected by the ongoing session. Headers/credentials are reloaded. */
   connection?: Pick<AgavConfig, "openaiApi" | "openaiBaseURL" | "openaiChatOutputLimitField" | "ollamaEndpoint" | "ollamaHost" | "ollamaPort" | "vertexAILocation">
-    & { bedrock?: { region: string; profile?: string } };
+    & { bedrock?: BedrockRoute };
   systemPrompt?: string;
   /** Component spans of `systemPrompt` for `/usage` attribution. */
   systemPromptSegments?: import("../utils/usage-attribution.js").PromptSegment[];
@@ -145,7 +146,7 @@ export class SessionRuntimeStore {
     if (record !== undefined) validate(record, id);
     return record;
   }
-  async create(input: CreateSessionRuntime, previousGeneration?: string): Promise<SessionRuntimeRecord> {
+  async create(input: CreateSessionRuntime, previousGeneration?: string, confirmedBedrockRoute?: BedrockRoute): Promise<SessionRuntimeRecord> {
     const now = new Date().toISOString();
     const record: SessionRuntimeRecord = { ...input, version: 1, id: input.id ?? randomUUID(), generation: input.generation ?? randomUUID(),
       backgroundPermissionMode: input.backgroundPermissionMode ?? input.permissionMode, messages: input.messages ?? [], status: "starting", createdAt: now, updatedAt: now };
@@ -158,6 +159,11 @@ export class SessionRuntimeStore {
           throw new Error(`Missing, stale or active session runtime generation: ${record.id}`);
         }
         if (record.generation === previousGeneration) throw new Error("A new execution requires a fresh generation.");
+        if (previous.provider === "bedrock" && record.provider === "bedrock" &&
+            !sameBedrockRoute(previous.connection?.bedrock, record.connection?.bedrock) &&
+            !sameBedrockRoute(confirmedBedrockRoute, record.connection?.bedrock)) {
+          throw new Error(BEDROCK_ROUTE_ERROR);
+        }
         record.createdAt = previous.createdAt;
         record.title ??= previous.title;
         record.name ??= previous.name;

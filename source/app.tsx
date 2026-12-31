@@ -1932,7 +1932,9 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
               const policyError = orgPolicyError({ ...config, provider });
               if (policyError) return policyError;
               modelSelectionVersion.current++;
-              setConfig((prev) => ({ ...prev, provider }));
+              setConfig((prev) => ({
+                ...prev, provider, bedrockOptedIn: prev.bedrockOptedIn || prev.provider === "bedrock" || provider === "bedrock",
+              }));
               return null;
             },
             optimization: optimizationRef.current,

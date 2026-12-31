@@ -8,6 +8,19 @@ import { terminalRelativePaths } from "../utils/display-path.js";
 vi.mock("../sessions/history.js", () => ({ listResumableSessions: vi.fn(), loadResumableSession: vi.fn() }));
 vi.mock("../utils/session-picker.js", () => ({ pickSession: vi.fn(), START_NEW_SESSION: "new" }));
 describe("resume working directory", () => {
+  it("leaves the active chat intact when the Bedrock profile differs", async () => {
+    const session = { id: "demo", title: "Demo", createdAt: new Date().toISOString(), messages: [],
+      model: "mock", provider: "bedrock", bedrock: { region: "us-east-1", profile: "work" } };
+    vi.mocked(listResumableSessions).mockResolvedValue([session]);
+    vi.mocked(loadResumableSession).mockResolvedValue(session);
+    const context = { config: { bedrockProfile: "other" }, loadSession: vi.fn(), setProvider: vi.fn(),
+      setModel: vi.fn() } as unknown as CommandContext;
+    expect(await resumeCommand.execute("demo", context)).toMatchObject({ text: expect.stringContaining("--provider bedrock") });
+    expect(context.loadSession).not.toHaveBeenCalled();
+    expect(context.setProvider).not.toHaveBeenCalled();
+    expect(context.setModel).not.toHaveBeenCalled();
+  });
+
   it.each(["", "demo"])("preserves the absolute path when resuming with %j", async args => {
     for (const cwd of [process.cwd(), join(process.cwd(), "child")]) {
       const session = { id: "demo", title: "Demo", createdAt: new Date().toISOString(), messages: [], model: "mock", provider: "openai",

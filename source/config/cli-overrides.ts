@@ -42,6 +42,7 @@ const SESSION_ONLY_KEY_SPECS = {
  * get a precise message, but never settable — forging them would bypass org policy.
  */
 const BLOCKED_KEYS = [
+  "bedrockOptedIn",
   "orgAllowedModels", "orgAllowedProviders", "orgManagedProvider",
   "orgManagedModel", "orgPermissionFloor", "openaiGatewayAuth",
   "auditSink",

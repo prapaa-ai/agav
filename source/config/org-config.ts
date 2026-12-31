@@ -367,19 +367,14 @@ async function loadOrgConfigFromFile(): Promise<OrgConfig | undefined> {
 export function applyOrgConfig(merged: AgavConfig, org: OrgConfig | undefined): AgavConfig {
   if (!org) return merged;
 
-  if (org.provider !== undefined) {
-    const providerChanged = merged.provider !== org.provider;
-    merged.provider = org.provider;
-    // Record the pin so later startup routing / interactive changes can't drop it.
-    merged.orgManagedProvider = org.provider;
-    // Establish a compatible pair: when the pin changes the provider and the org
-    // does not also pin a model, the carried model belonged to the old provider
-    // (e.g. anthropic/claude-sonnet -> openai/claude-sonnet). Reset it to the
-    // pinned provider's default so the pair is coherent rather than mismatched.
-    if (providerChanged && org.model === undefined) {
-      merged.model = defaultModelForProvider(org.provider);
-    }
+  // A pin and a single allowed provider both change the effective pair. Only
+  // the pin is mandatory independently of the allowlist at later selections.
+  const provider = org.provider ?? (org.allowedProviders?.length === 1 ? org.allowedProviders[0] : undefined);
+  if (provider !== undefined && provider !== merged.provider) {
+    merged.provider = provider;
+    if (org.model === undefined) merged.model = defaultModelForProvider(provider);
   }
+  if (org.provider !== undefined) merged.orgManagedProvider = org.provider;
   if (org.model !== undefined) {
     merged.model = org.model;
     merged.orgManagedModel = org.model;
@@ -410,14 +405,7 @@ export function applyOrgConfig(merged: AgavConfig, org: OrgConfig | undefined): 
   if (org.controlPlane !== undefined) merged.controlPlane = org.controlPlane;
   if (org.auditSink !== undefined) merged.auditSink = org.auditSink;
 
-  // Convenience: when the org allows exactly one provider (or model) and has not
-  // already hard-pinned it, adopt it as the effective value. With only one choice
-  // there is nothing to preserve, so this spares the user from passing
-  // --provider/--model just to match a single-option allowlist. A multi-option
-  // allowlist is left untouched — the user's selection is enforced later.
-  if (org.provider === undefined && org.allowedProviders?.length === 1) {
-    merged.provider = org.allowedProviders[0]!;
-  }
+  // A single allowed model takes precedence over the new provider's default.
   if (org.model === undefined && org.allowedModels?.length === 1) {
     merged.model = org.allowedModels[0]!;
   }

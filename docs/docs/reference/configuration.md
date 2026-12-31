@@ -158,6 +158,8 @@ Vertex AI authenticates with a service-account JSON file referenced by `vertexAI
 
 [Amazon Bedrock](/getting-started/providers#amazon-bedrock) uses AWS credentials outside Agav. Set `AWS_REGION` and select the provider on the command line or in your user config. A project cannot opt you into Bedrock or choose a named profile through `bedrockProfile`.
 
+When your organization allows only Bedrock, Agav uses the regional Bedrock default unless you or the organization select a model. Outside the supported US regions, choose a model with `--model`.
+
 Prefer environment variables on shared machines. Values in `config.json` are convenient but tied to a single account and easier to leak into backups or version control.
 
 ### Project config restrictions

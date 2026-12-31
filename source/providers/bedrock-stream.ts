@@ -1,4 +1,5 @@
 import type { ConverseStreamOutput, TokenUsage } from "@aws-sdk/client-bedrock-runtime";
+import type { AsyncValidateFunction, ValidateFunction } from "ajv";
 import type { StreamEvent, StreamParams, ToolSchema } from "./types.js";
 
 export class BedrockStreamError extends Error {}
@@ -48,15 +49,40 @@ class NovaPrefix {
   }
 }
 
+async function toolValidator(tool: ToolSchema): Promise<ValidateFunction | AsyncValidateFunction> {
+  const { $schema, ...schema } = tool.inputSchema;
+  const dialect = typeof $schema === "string" ? $schema.replace(/^https:/, "http:").replace(/#$/, "") : $schema;
+  const options = { strict: false, logger: false } as const;
+  let ajv;
+  switch (dialect) {
+    case undefined:
+    case "http://json-schema.org/draft-07/schema":
+      ajv = new (await import("ajv")).Ajv(options);
+      break;
+    case "http://json-schema.org/draft/2019-09/schema":
+      ajv = new (await import("ajv/dist/2019.js")).Ajv2019(options);
+      break;
+    case "http://json-schema.org/draft/2020-12/schema":
+      ajv = new (await import("ajv/dist/2020.js")).Ajv2020(options);
+      break;
+    default:
+      throw new BedrockStreamError(`Unsupported JSON Schema dialect for ${tool.name}. Use Draft-07, 2019-09 or 2020-12.`);
+  }
+  try {
+    return ajv.compile(schema);
+  } catch {
+    throw new BedrockStreamError(`Invalid Bedrock tool schema for ${tool.name}. Check the tool's input schema.`);
+  }
+}
+
 async function toolEvents({ id, tool, input }: ToolBlock): Promise<StreamEvent[]> {
   // Claude sends an empty delta for a zero-argument call. Never turn a
   // truncated JSON fragment or a missing required field into an executable call.
   const argsJson = input || "{}";
-  const { Ajv } = await import("ajv");
+  const validate = await toolValidator(tool);
   try {
     const args: unknown = JSON.parse(argsJson);
-    const validate = new Ajv({ strict: false, logger: false }).compile(tool.inputSchema);
-    check(args && typeof args === "object" && !Array.isArray(args) && validate(args));
+    check(args && typeof args === "object" && !Array.isArray(args) && await validate(args));
   } catch {
     throw new BedrockStreamError(`Bedrock returned invalid arguments for ${tool.name}.`);
   }

@@ -41,7 +41,10 @@ function chooseModel(
     return { model: configured.trim(), source: `${key} in your config` }
   }
   if (config.provider === "bedrock") {
-    const scope = /^(us|eu|apac|global)\.anthropic\./.exec(config.model)?.[1]
+    // Only system inference profiles carry a scope. Never infer one from
+    // the suffix of an application profile or change the actual request ARN.
+    const idOrArn = config.model.replace(/^arn:aws(?:-[a-z0-9-]+)?:bedrock:[a-z0-9-]+:\d{12}:inference-profile\//, "")
+    const scope = /^(us|eu|apac|jp|au|global)\.anthropic\./.exec(idOrArn)?.[1]
     const id = key === "fastModel" ? BEDROCK_HAIKU : BEDROCK_OPUS
     return { model: scope ? `${scope}.${id}` : "", source: "built-in default" }
   }

@@ -249,22 +249,34 @@ cross-region profile `us.anthropic.claude-sonnet-4-6`. Elsewhere, pass
 `--model` explicitly. Choose a profile whose destination regions meet your
 data requirements. Agav sends the ID or ARN exactly as entered.
 
-Within a Bedrock session, `/model` lists supported regional Claude 4.6,
+Agav saves the source region and profile name with a Bedrock conversation.
+It reloads credentials from your current AWS settings. If the route changed
+or an older session has no route, restore the original settings or confirm
+the current route with `agav --resume <id> --provider bedrock`. Repeat
+`-c bedrockProfile=work` if you used a session-only profile. Add `--model`
+when the new region has no default. Plain startup only reuses a recent
+Bedrock model when the region and profile match.
+
+Selecting Bedrock or setting `bedrockProfile` keeps it available in
+`/model` after you switch providers. The picker lists regional Claude 4.6,
 Haiku 4.5 and Nova Lite candidates. Listing requires
 `bedrock:ListFoundationModels` and `bedrock:ListInferenceProfiles`, and
 does not guarantee invoke access. With invoke-only permissions, use
 `--provider bedrock --model <id>`. Other IDs require ConverseStream and
-tool support. Image inputs depend on the model.
+tool support. Image inputs depend on the model. After renewing SSO, retry
+the model selection or subagent request to refresh an incomplete listing.
 
 Agav checks the whole streamed tool request before running any tool.
+MCP tools can declare JSON Schema Draft-07, 2019-09 or 2020-12.
 Calls keep their original order even when their arguments arrive
 interleaved. If a tool produces no output, Agav sends `(empty result)`
 with the original call ID so the model can continue.
 
 Sonnet and Opus 4.6 use adaptive thinking with native effort. `minimal`
 maps to `low`. Other models use Agav's prompt guidance and reject `max`.
-The Nova Lite output limit is 10,000 tokens. For Claude inference profiles,
-`/fast` and `/deep` keep the active `us.`, `eu.`, `apac.` or `global.` scope.
+The Nova Lite output limit is 10,000 tokens. For Claude system inference
+profile IDs and ARNs, `/fast` and `/deep` keep the active geographic or
+global scope.
 For custom IDs, set `fastModel.bedrock` and `deepModel.bedrock` explicitly.
 
 ## Ollama
