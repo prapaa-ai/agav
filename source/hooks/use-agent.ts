@@ -414,7 +414,9 @@ export function useAgent(
   const [streamingText, applyStreamingText] = useState("");
   const [setStreamingText] = useState(() => clockPaced(applyStreamingText));
   useEffect(() => setStreamingText.cancel, [setStreamingText]);
-  const [thinkingText, setThinkingText] = useState("");
+  const [thinkingText, applyThinkingText] = useState("");
+  const [setThinkingText] = useState(() => clockPaced(applyThinkingText));
+  useEffect(() => setThinkingText.cancel, [setThinkingText]);
   const [isLoading, setIsLoading] = useState(false);
   const [turnStartTime, setTurnStartTime] = useState<number | null>(null);
   const turnStartTimeRef = useRef<number | null>(null);
@@ -1891,7 +1893,7 @@ export function useAgent(
               case "thinking":
                 responseFirstTokenAt ??= Date.now();
                 currentThinking += event.text;
-                setThinkingText(currentThinking);
+                setThinkingText.queue(currentThinking);
                 break;
 
               case "streaming_text":

@@ -32,13 +32,15 @@ function mount(provider: LLMProvider) {
   Object.assign(stdin, { isTTY: true, setRawMode: () => stdin, resume: () => stdin, pause: () => stdin, read: () => null });
   let agent: ReturnType<typeof useAgent>;
   const shown: string[] = [];
+  const shownThinking: string[] = [];
   function App() {
     agent = useAgent(provider, { provider: "anthropic", model: "model-a", effort: "low", maxTokens: 1000, maxIterations: 2, errorRetries: 0, permissionMode: "auto-accept", systemPrompt: "You are Agav." });
     if (agent.streamingText !== shown.at(-1)) shown.push(agent.streamingText);
+    if (agent.thinkingText !== shownThinking.at(-1)) shownThinking.push(agent.thinkingText);
     return null;
   }
   const instance = render(createElement(App), { stdout, stdin, patchConsole: false, exitOnCtrlC: false });
-  return { instance, agent: () => agent!, shown };
+  return { instance, agent: () => agent!, shown, shownThinking };
 }
 
 it("shows streamed text about once per animation-clock tick and drops nothing", async () => {
@@ -97,6 +99,66 @@ it("clears a queued update when the turn ends within the same clock tick", async
     await sleep(2 * FRAME_MS);
     expect(ui.agent().streamingText).toBe("");
     expect(ui.shown.every((text) => text === "" || text === "Short reply")).toBe(true);
+  } finally {
+    ui.instance.unmount();
+  }
+});
+
+it("batches streamed thinking deltas per animation-clock tick and cancels on turn end", async () => {
+  let streamStart = 0;
+  let streamEnd = 0;
+  const provider: LLMProvider = {
+    name: "mock",
+    stream: () => (async function* (): AsyncGenerator<StreamEvent> {
+      streamStart = Date.now();
+      for (let i = 0; i < DELTAS; i++) {
+        yield { type: "thinking_delta", text: `word${i} ` };
+        await nextTask();
+      }
+      streamEnd = Date.now();
+      await sleep(4 * FRAME_MS);
+      yield { type: "text_delta", text: "Final answer" };
+      yield { type: "usage", inputTokens: 10, outputTokens: 20 };
+      yield { type: "message_end", stopReason: "end_turn" };
+    })(),
+  };
+  const ui = mount(provider);
+  try {
+    await ui.instance.waitUntilRenderFlush();
+    void ui.agent().submit("first");
+    await vi.waitFor(() => expect(ui.agent().thinkingText).toBe(FULL_TEXT));
+    const updates = ui.shownThinking.filter((text) => text !== "");
+    expect(updates.length).toBeLessThanOrEqual(Math.ceil((streamEnd - streamStart) / FRAME_MS) + 2);
+    expect(updates.length).toBeLessThan(DELTAS / 4);
+
+    await vi.waitFor(() => expect(ui.agent().isLoading).toBe(false));
+    expect(ui.agent().thinkingText).toBe("");
+    await sleep(2 * FRAME_MS);
+    expect(ui.agent().thinkingText).toBe("");
+  } finally {
+    ui.instance.unmount();
+  }
+});
+
+it("cancels a queued thinking update when the turn ends within the same clock tick", async () => {
+  const provider: LLMProvider = {
+    name: "mock",
+    stream: () => (async function* (): AsyncGenerator<StreamEvent> {
+      yield { type: "thinking_delta", text: "Brief thought" };
+      yield { type: "text_delta", text: "Reply" };
+      yield { type: "usage", inputTokens: 10, outputTokens: 2 };
+      yield { type: "message_end", stopReason: "end_turn" };
+    })(),
+  };
+  const ui = mount(provider);
+  try {
+    await ui.instance.waitUntilRenderFlush();
+    void ui.agent().submit("first");
+    await vi.waitFor(() => expect(ui.agent().messages).toContainEqual(expect.objectContaining({ role: "assistant", content: "Reply" })));
+    await vi.waitFor(() => expect(ui.agent().isLoading).toBe(false));
+    await sleep(2 * FRAME_MS);
+    expect(ui.agent().thinkingText).toBe("");
+    expect(ui.shownThinking.every((text) => text === "" || text === "Brief thought")).toBe(true);
   } finally {
     ui.instance.unmount();
   }

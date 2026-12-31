@@ -68,12 +68,12 @@ export default function StreamingResponse({ text, thinkingText, isLoading, showT
   }, [text, columns, renderReply]);
 
   const renderedThinking = useMemo(() => {
-    if (!thinkingText) return "";
+    if (!showThinking || !thinkingText) return "";
     const truncated = thinkingText.length > 500
       ? thinkingText.slice(-500).trimStart()
       : thinkingText;
     return renderMarkdown(terminalRelativePaths(truncated));
-  }, [thinkingText, columns]);
+  }, [showThinking, thinkingText, columns]);
 
   if (!isLoading && !text && !thinkingText) {
     return null;

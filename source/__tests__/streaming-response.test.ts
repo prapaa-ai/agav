@@ -142,3 +142,30 @@ it("keeps matrix brackets aligned at the start of a streaming reply", async () =
   const text = String.raw`\[\begin{bmatrix}1&2\\3&4\end{bmatrix}\]`;
   await expectResponse({ text }, "  ⎡ 1  2 ⎤\n  ⎣ 3  4 ⎦");
 });
+
+it("skips Markdown lexing for hidden thinking and renders immediately when shown", async () => {
+  const stdout = Object.assign(new PassThrough(), { columns: 80, rows: 24, isTTY: true });
+  let output = "";
+  stdout.on("data", (chunk) => { output += chunk.toString(); });
+  const thinkingText = "Inspecting **important** step in source/app.ts";
+  const instance = render(createElement(StreamingResponse, {
+    text: "", thinkingText, isLoading: true, showThinking: false,
+  }), { stdout: stdout as unknown as NodeJS.WriteStream, patchConsole: false, exitOnCtrlC: false });
+  const lexed = vi.spyOn(Lexer, "lex");
+  try {
+    await instance.waitUntilRenderFlush();
+    expect(lexed).not.toHaveBeenCalled();
+    expect(stripAnsi(output)).toContain(`Thinking (${thinkingText.length} chars)`);
+
+    instance.rerender(createElement(StreamingResponse, {
+      text: "", thinkingText, isLoading: true, showThinking: true,
+    }));
+    await vi.waitFor(() => {
+      expect(lexed).toHaveBeenCalled();
+      expect(stripAnsi(output)).toContain("important");
+    });
+  } finally {
+    lexed.mockRestore();
+    instance.unmount();
+  }
+});
