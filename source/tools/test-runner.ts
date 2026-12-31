@@ -126,8 +126,57 @@ function getCommand(framework: Framework, testPath?: string): { cmd: string; arg
   }
 }
 
-function parsePytest(output: string): TestResults {
-  const failures: TestFailure[] = [];
+/** The first line of the error that a pytest report ends with, and the frame that raised it. */
+function pytestError(report: string[]): Pick<TestFailure, "error" | "traceback"> {
+  const captured = report.findIndex((line) => /^-+ Captured .+ -+$/.test(line));
+  const lines = captured < 0 ? report : report.slice(0, captured);
+  const last = lines.map((line) => /^E\s/.test(line)).lastIndexOf(true);
+  // Without a traceback, as after pytest.fail(pytrace=False), the report is the message.
+  if (last < 0) return { error: lines.find((line) => line.trim())?.trim() ?? "Test failed" };
+  let first = last;
+  while (first > 0 && /^E(?:\s|$)/.test(lines[first - 1]!)) first--;
+  const frame = lines.slice(0, first).map((line) => /^\S.*:\d+: in /.test(line)).lastIndexOf(true);
+  return {
+    // The code of a SyntaxError comes first and is indented further.
+    error: (lines.slice(first, last + 1).find((line) => /^E {3}\S/.test(line)) ?? lines[first]!).slice(1).trim(),
+    traceback: lines.slice(frame < 0 ? first : frame, last + 1).join("\n"),
+  };
+}
+
+/**
+ * The reports under the heading ERRORS or FAILURES, with the test's full name from the short
+ * summary at the end. Either part can be missing, depending on the project's options.
+ */
+function pytestFailures(output: string, heading: string, label: string): TestFailure[] {
+  const lines = output.split(/\r?\n/);
+  const summaryStart = lines.map((line) => /^=+ short test summary info =+$/.test(line)).lastIndexOf(true);
+  const summary = (summaryStart < 0 ? [] : lines.slice(summaryStart + 1))
+    .filter((line) => line.startsWith(`${label} `)).map((line) => line.slice(label.length + 1).trim());
+  const start = lines.findIndex((line) => new RegExp(`^=+ ${heading} =+$`).test(line));
+  const reports: { title: string; lines: string[] }[] = [];
+  for (const line of start < 0 ? [] : lines.slice(start + 1)) {
+    if (/^=+ (?:FAILURES|PASSES|warnings summary|short test summary info|\d+ .+ in .+) =+$/.test(line)) break;
+    const title = /^_+ (\S.*) _+$/.exec(line)?.[1];
+    if (title) reports.push({ title, lines: [] });
+    else reports.at(-1)?.lines.push(line);
+  }
+
+  const failures = reports.map(({ title, lines: report }) => {
+    const [, phase, name] = /^ERROR (at \w+ of|collecting) (.+)$/.exec(title) ?? [undefined, "", title];
+    // The title of `test_a.py::TestGroup::test_x[1.5]` is `TestGroup.test_x[1.5]`.
+    const test = name!.replace(/^[^[]*\./, "");
+    const index = summary.findIndex((line) => phase === "collecting" ? line.startsWith(name!) : line.includes(`::${test}`));
+    const [line] = index < 0 ? [] : summary.splice(index, 1);
+    const id = !line || phase === "collecting" ? name! : line.slice(0, line.indexOf(`::${test}`) + 2 + test.length);
+    return { test: phase ? `${id} (error ${phase.replace(/ of$/, "")})` : id, ...pytestError(report) };
+  });
+  return [...failures, ...summary.map((line) => {
+    const [test, ...reason] = line.split(" - ");
+    return { test: test!, error: reason.join(" - ") || "Test failed" };
+  })];
+}
+
+export function parsePytest(output: string): TestResults {
   let passed = 0;
   let failed = 0;
   let errors = 0;
@@ -140,35 +189,7 @@ function parsePytest(output: string): TestResults {
   errors = Number(summary.match(/(\d+)\s+errors?/)?.[1] ?? 0);
   const skipped = Number(summary.match(/(\d+)\s+skipped/)?.[1] ?? 0);
 
-  const failureBlocks = output.split(/^FAILED\s+/m).slice(1);
-  for (const block of failureBlocks) {
-    const lines = block.split("\n");
-    const testName = lines[0]?.split(" ")[0]?.trim() ?? "unknown";
-    const errorLines = lines.slice(0, 10).filter((l) => l.includes("Error") || l.includes("assert") || l.includes("Assert"));
-    failures.push({
-      test: testName,
-      error: errorLines[0] ?? "Test failed",
-      traceback: lines.slice(0, 8).join("\n").trim(),
-    });
-  }
-
-  if (failures.length === 0 && failed > 0) {
-    const sections = output.split(/^_{3,}\s+/m);
-    for (const section of sections) {
-      const nameMatch = section.match(/^(\S+)/);
-      if (!nameMatch) continue;
-      const errLine = section.split("\n").find((l) =>
-        l.includes("Error") || l.includes("assert") || l.includes("Assert"),
-      );
-      if (errLine) {
-        failures.push({
-          test: nameMatch[1]!,
-          error: errLine.trim(),
-          traceback: section.slice(0, 500).trim(),
-        });
-      }
-    }
-  }
+  const failures = [...pytestFailures(output, "ERRORS", "ERROR"), ...pytestFailures(output, "FAILURES", "FAILED")];
 
   return { framework: "pytest", passed, failed, errors, skipped, failures };
 }
