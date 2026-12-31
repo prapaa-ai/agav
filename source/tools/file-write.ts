@@ -1,4 +1,4 @@
-import { readFile, mkdir } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { resolve, dirname } from "node:path";
 import type { ToolDefinition, ToolResult } from "./types.js";
 import { computeDiff } from "../utils/diff.js";
@@ -32,18 +32,11 @@ export const fileWriteTool: ToolDefinition = {
 
     try {
       return await withFileMutationLock(filePath, async (): Promise<ToolResult> => {
-        let oldContent: string | null = null;
-        try {
-          oldContent = await readFile(filePath, "utf-8");
-        } catch {
-          // New file
-        }
-
         await mkdir(dirname(filePath), { recursive: true });
-        await writeTracked(filePath, "write_file", content);
+        const before = await writeTracked(filePath, "write_file", content);
 
-        if (oldContent !== null) {
-          const diffLines = computeDiff(oldContent, content);
+        if (before !== null) {
+          const diffLines = computeDiff(before.toString("utf-8"), content);
           return {
             output: filePath,
             isError: false,
