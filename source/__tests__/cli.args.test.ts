@@ -151,12 +151,12 @@ describe("CLI argument parsing", () => {
   });
 
   it.each([
-    ["--openai-api", "chta"],
-    ["--openai-api=chta"],
-    ["--openai-api="],
-    ["--openai-api"],
-    ["--openai-api", "--provider", "openai"],
-  ])("rejects a bad --openai-api value in %j without echoing it", (argv) => {
+    { argv: ["--openai-api", "chta"] },
+    { argv: ["--openai-api=chta"] },
+    { argv: ["--openai-api="] },
+    { argv: ["--openai-api"] },
+    { argv: ["--openai-api", "--provider", "openai"] },
+  ])("rejects a bad --openai-api value in $argv without echoing it", ({ argv }) => {
     const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     const exitSpy = vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
       throw new Error(`EXIT:${code}`);
