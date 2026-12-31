@@ -6,6 +6,7 @@ settings:
 
 overrides:
   vite: 8.4.4
+  ws@^8: ^8.23.4
   sharp: '-'
 
 importers:
@@ -868,8 +869,8 @@ packages:
     engines: {node: '>=22.19.0'}
     hasBin: true
 
-  ws@8.23.1:
-    resolution: {integrity: sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==}
+  ws@8.23.4:
+    resolution: {integrity: sha512-fCvBW950sCPQdxt9hnxMvBNfEuoVX+yoX47AfFV1lrNkH2UVa51ek9M44MbNYqJ8yL6akB3JNdzSYGjeDv3DMw==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -1312,7 +1313,7 @@ snapshots:
       '@types/ws': 8.5.10
       undici: 8.13.1
       workerd: 1.20261217.1
-      ws: 8.23.1
+      ws: 8.23.4
       youch: 4.1.0-beta.10
       zod: 4.6.6
     transitivePeerDependencies:
@@ -1476,7 +1477,7 @@ snapshots:
       - utf-8-validate
       - vitest
 
-  ws@8.23.1: {}
+  ws@8.23.4: {}
 
   youch-core@0.3.3:
     dependencies:

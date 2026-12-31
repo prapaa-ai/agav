@@ -12,8 +12,8 @@ minimumReleaseAgeExclude:
 # Force patched versions of transitive deps with open advisories
 # (vite GHSA-p4f5-76q4-ffq7 via vitest; vitest's vite peer range still
 # admits vulnerable releases).
-# The undici and ws overrides were dropped: wrangler/miniflare now pin
-# undici 8.13.1 and ws 8.23.1 (>= 8.23.0, GHSA-37g9-w4hg-h9qr) themselves.
+# Wrangler's Miniflare pins ws 8.23.1, affected by GHSA-w7p6-25gg-jppr
+# and GHSA-25qv-j4h4-x525. Both are fixed in 8.23.4.
 # sharp is removed entirely ("-"): miniflare only uses it for local Cloudflare
 # Images emulation via a guarded dynamic import (503 if missing), which this
 # Worker does not use. This drops libvips (LGPL) and the sharp advisory
@@ -21,4 +21,5 @@ minimumReleaseAgeExclude:
 # Remove an entry once every dependent requires a patched version on its own.
 overrides:
   vite: 8.4.4
+  ws@^8: ^8.23.4
   sharp: "-"

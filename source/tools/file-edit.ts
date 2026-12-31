@@ -1,8 +1,8 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { ToolDefinition, ToolResult } from "./types.js";
 import { computeDiff, computeEditDiffAt, findEditOccurrence, replaceAllMatches } from "../utils/diff.js";
-import { pushUndo } from "../utils/undo.js";
+import { writeTracked } from "../utils/tracked-write.js";
 import { withFileMutationLock } from "../utils/file-mutation-lock.js";
 import { canEncode, decodeEditableText } from "../utils/editable-text.js";
 
@@ -85,8 +85,7 @@ export const editFileTool: ToolDefinition = {
 
         if (replaceAll) {
           const updated = replaceAllMatches(content, oldString, newString);
-          await pushUndo(filePath, "edit_file");
-          await writeFile(filePath, updated, encoding);
+          await writeTracked(filePath, "edit_file", updated, encoding);
           return {
             output: `${filePath} (replaced ${count} ${count === 1 ? "occurrence" : "occurrences"})`,
             isError: false,
@@ -107,8 +106,7 @@ export const editFileTool: ToolDefinition = {
 
         const diffLines = computeEditDiffAt(content, oldString, newString, position);
         const updated = content.slice(0, position) + newString + content.slice(position + oldString.length);
-        await pushUndo(filePath, "edit_file");
-        await writeFile(filePath, updated, encoding);
+        await writeTracked(filePath, "edit_file", updated, encoding);
 
         return {
           output: filePath,

@@ -5,7 +5,8 @@ import { createHash } from "node:crypto";
 import { getAgavDir } from "./config.js";
 import { ensureDir } from "../utils/fs.js";
 
-export type MemoryType = "user" | "feedback" | "project" | "reference";
+const MEMORY_TYPES = ["user", "feedback", "project", "reference"] as const;
+export type MemoryType = (typeof MEMORY_TYPES)[number];
 
 export interface MemoryFrontmatter {
   name: string;
@@ -90,7 +91,11 @@ function parseMemoryFile(text: string, filePath: string): MemoryEntry | null {
     const val = line.slice(colonIdx + 1).trim();
     if (key === "name") name = val;
     else if (key === "description") description = val;
-    else if (key === "type") type = val as MemoryType;
+    else if (key === "type") {
+      // Memory files can be edited by hand: accept a quoted type, and keep the default for an unknown one.
+      const unquoted = val.replace(/^(["'])(.*)\1$/, "$2");
+      type = MEMORY_TYPES.find((known) => known === unquoted) ?? type;
+    }
   }
 
   return { name, description, type, content, filePath };
