@@ -299,7 +299,7 @@ describe("commands/search-history", () => {
   it.each(["0 bug", "-1 bug", "1.5 bug", "2x bug", "101 bug", ""])(
     "rejects invalid --limit arguments before loading sessions: %s", async (args) => {
       expect(await run(`--limit ${args}`)).toMatchObject({
-        text: "--limit must be a whole number from 1 to 100.\nUsage: /search [--limit 1-100] <query>",
+        text: "--limit must be a whole number from 1 to 100.\nUsage: /search [--limit 1-100] [--titles-only] <query>",
       });
       expect(listSessionsMock).not.toHaveBeenCalled();
     },
@@ -307,7 +307,7 @@ describe("commands/search-history", () => {
 
   it.each(["--limit 25", "--limit=25"])("asks for a query after a valid limit: %s", async (args) => {
     expect(await run(args)).toMatchObject({
-      text: "Enter a search query after --limit.\nUsage: /search [--limit 1-100] <query>",
+      text: "Enter a search query after --limit.\nUsage: /search [--limit 1-100] [--titles-only] <query>",
     });
     expect(listSessionsMock).not.toHaveBeenCalled();
   });
@@ -340,5 +340,44 @@ describe("commands/search-history", () => {
 
     const text = (await searchHistoryCommand.execute("alias probe", context)) as { text: string };
     expect(text.text).toContain('matched name "alias probe"');
+  });
+
+  it("matches only names and titles with --titles-only and skips message hits", async () => {
+    listSessionsMock.mockResolvedValue([
+      session({
+        id: "11111111-aaaa-bbbb-cccc-000000000001",
+        name: "release-prep",
+        title: "Prep notes",
+        messages: [textMessage("release appears inside a message too")],
+      }),
+      session({
+        id: "22222222-aaaa-bbbb-cccc-000000000002",
+        name: "unrelated",
+        title: "Daily log",
+        messages: [textMessage("mentioned release in tool log")],
+      }),
+      session({
+        id: "33333333-aaaa-bbbb-cccc-000000000003",
+        title: "Q4 Release Plan",
+        messages: [textMessage("nothing here")],
+      }),
+    ]);
+
+    const res = (await run("--titles-only --limit=1 release")) as { text: string };
+    expect(res.text).toContain("release-prep");
+    expect(res.text).toContain("More matches available");
+    expect(res.text).not.toContain("Daily log");
+    expect(res.text).not.toMatch(/\b\d+ match(?:es)?\b/);
+    expect(res.text).not.toContain("appears inside");
+
+    const reversed = (await run("--limit 5 --titles-only release")) as { text: string };
+    expect(reversed.text).toContain("2 sessions match");
+    expect(reversed.text).toContain("release-prep");
+    expect(reversed.text).toContain("Q4 Release Plan");
+    expect(reversed.text).not.toContain("Daily log");
+
+    expect(await run("--titles-only")).toMatchObject({
+      text: "Enter a search query.\nUsage: /search [--limit 1-100] [--titles-only] <query>",
+    });
   });
 });
