@@ -72,6 +72,35 @@ describe("rankProjectFiles", () => {
     expect(rankProjectFiles(withHidden, "env", 10)).toEqual(["config/env.ts"]);
     expect(rankProjectFiles(withHidden, ".env", 10)).toEqual([".env.example"]);
     expect(rankProjectFiles(files, "s", 2)).toHaveLength(2);
+    expect(rankProjectFiles(files, "s", 0)).toEqual([]);
+  });
+
+  it("matches full-sort ranking on a 50,000-path query with late best matches", () => {
+    const paths = Array.from({ length: 50_000 }, (_, i) =>
+      i === 49_999 ? "s.ts" : `dir${i % 100}/sub${i % 20}/x_item_${i}_sample.ts`,
+    );
+    const snapshot = [...paths];
+    const large = indexProjectFiles(paths);
+    const fullSort = (query: string, limit: number) => {
+      const needle = query.toLowerCase();
+      return large
+        .filter((f) => !f.hidden && (f.name.startsWith(needle) || f.name.includes(needle)))
+        .map((f) => ({ path: f.path, tier: f.name.startsWith(needle) ? 0 : 1 }))
+        .sort((a, b) =>
+          a.tier - b.tier
+          || a.path.length - b.path.length
+          || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+        .slice(0, limit)
+        .map((x) => x.path);
+    };
+
+    for (const limit of [10, 20]) {
+      const got = rankProjectFiles(large, "s", limit);
+      expect(got).toHaveLength(limit);
+      expect(got[0]).toBe("s.ts");
+      expect(got).toEqual(fullSort("s", limit));
+    }
+    expect(paths).toEqual(snapshot);
   });
 });
 

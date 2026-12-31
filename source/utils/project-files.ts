@@ -179,6 +179,12 @@ export function peekProjectFileIndex(root: string): readonly IndexedFile[] {
   return indexes.get(root)?.files ?? [];
 }
 
+function compareRanked(a: { path: string; tier: number }, b: { path: string; tier: number }): number {
+  return a.tier - b.tier
+    || a.path.length - b.path.length
+    || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+}
+
 /**
  * Ranks indexed paths whose file name matches `query` (case-insensitive).
  * Names starting with the query come first, then names containing it; ties break on
@@ -187,17 +193,25 @@ export function peekProjectFileIndex(root: string): readonly IndexedFile[] {
  */
 export function rankProjectFiles(files: readonly IndexedFile[], query: string, limit: number): string[] {
   const needle = query.toLowerCase();
-  if (!needle || needle.includes("/")) return [];
+  if (!needle || needle.includes("/") || limit <= 0) return [];
   const includeHidden = needle.startsWith(".");
+  // Keep only the best `limit` candidates sorted in place instead of sorting every match.
   const ranked: Array<{ path: string; tier: number }> = [];
   for (const file of files) {
     if (!includeHidden && file.hidden) continue;
     const tier = file.name.startsWith(needle) ? 0 : file.name.includes(needle) ? 1 : -1;
-    if (tier >= 0) ranked.push({ path: file.path, tier });
+    if (tier < 0) continue;
+    const candidate = { path: file.path, tier };
+    if (ranked.length === limit && compareRanked(candidate, ranked[limit - 1]!) >= 0) continue;
+    let lo = 0;
+    let hi = ranked.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (compareRanked(candidate, ranked[mid]!) < 0) hi = mid;
+      else lo = mid + 1;
+    }
+    ranked.splice(lo, 0, candidate);
+    if (ranked.length > limit) ranked.pop();
   }
-  ranked.sort((a, b) =>
-    a.tier - b.tier
-    || a.path.length - b.path.length
-    || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  return ranked.slice(0, limit).map((item) => item.path);
+  return ranked.map((item) => item.path);
 }
