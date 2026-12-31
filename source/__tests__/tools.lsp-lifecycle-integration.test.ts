@@ -11,7 +11,24 @@ vi.mock("node:child_process", async (importOriginal) => {
 });
 
 const children: ChildProcess[] = [];
-const input = { path: "source/example.ts", operation: "definition" };
+const input = { path: "source/tools/types.ts", operation: "definition" };
+// A language server that knows the two requests of a definition query.
+const SERVER = `
+  const send = (id, result, sent) => {
+    const body = JSON.stringify({ jsonrpc: '2.0', id, result });
+    process.stdout.write('Content-Length: ' + Buffer.byteLength(body) + '\\r\\n\\r\\n' + body, sent);
+  };
+  let received = '';
+  const once = (method, act) => {
+    const listener = () => {
+      if (!received.includes('"method":"' + method + '"')) return;
+      process.stdin.off('data', listener);
+      act();
+    };
+    process.stdin.on('data', listener);
+  };
+  process.stdin.on('data', chunk => { received += chunk; });
+`;
 beforeEach(() => { vi.resetModules(); vi.mocked(spawn).mockReset(); });
 afterEach(async () => {
   for (const child of children.splice(0)) {
@@ -25,13 +42,14 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
+/** With pause, what the child writes after its first output is only read once it has exited. */
 async function useChild(script: string, pause = false) {
   const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
   const child = actual.spawn(process.execPath, ["-e", script], { stdio: "pipe" });
   children.push(child);
   vi.mocked(spawn).mockReturnValue(child);
   if (pause) {
-    child.stdout!.pause();
+    child.stdout!.once("data", () => child.stdout!.pause());
     child.once("exit", () => setImmediate(() => child.stdout!.resume()));
   }
   const closed = once(child, "close");
@@ -96,23 +114,24 @@ it("survives a real nonexistent-executable spawn in an isolated process group", 
 }, 10000);
 
 it("drains real Node stdout buffered until after process exit", async () => {
-  const { child, closed, tool } = await useChild(`
-    process.stdin.once('data', () => {
-      const body = JSON.stringify({ jsonrpc: '2.0', id: 2, result: ['café 中 😀'] });
-      process.stdout.write('Content-Length: ' + Buffer.byteLength(body) + '\\r\\n\\r\\n' + body, () => process.exit(0));
-    });
+  const { child, closed, tool } = await useChild(`${SERVER}
+    once('initialize', () => send(1, { capabilities: {} }));
+    once('textDocument/definition', () => send(2, ['café 中 😀'], () => process.exit(0)));
   `, true);
   const order: string[] = [];
   child.once("exit", () => order.push("exit"));
-  child.stdout!.on("data", () => order.push("data"));
+  child.stdout!.on("data", chunk => { if (String(chunk).includes("café")) order.push("data"); });
   expect(await tool.execute(input)).toEqual({ output: '["café 中 😀"]', isError: false });
   await closed;
   expect(order.indexOf("exit")).toBeLessThan(order.indexOf("data"));
   expect(child.stdout!.destroyed).toBe(true);
 });
 
-it("rejects an unanswered request when a real process closes", async () => {
-  const { closed, tool } = await useChild("process.stdin.once('data', () => process.exit(7));", true);
+it.each([
+  ["initialize", "once('initialize', () => process.exit(7));"],
+  ["definition", "once('initialize', () => send(1, {})); once('textDocument/definition', () => process.exit(7));"],
+])("rejects an unanswered %s request when a real process closes", async (_request, script) => {
+  const { closed, tool } = await useChild(SERVER + script, true);
   expect(await tool.execute(input)).toEqual({ output: expect.stringMatching(/exited.*7|stdout ended/), isError: true });
   await closed;
 });

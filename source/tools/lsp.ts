@@ -11,17 +11,39 @@ interface LSPServer {
   pending: Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>;
   // Open diagnostics waits, keyed by document URI.
   diagnostics: Map<string, DiagnosticsWait>;
+  // The last query of each document, keyed by URI. See withDocument.
+  documents: Map<string, Promise<unknown>>;
+  // Settles when the initialize handshake is over. No other message may go out earlier.
+  ready: Promise<void>;
+  // Queries that wait until the project is loaded. Undefined once it is, and
+  // for servers that don't report it.
+  loading?: Set<(error?: Error) => void>;
   failure?: Error;
   fail: (error: Error) => void;
 }
 
 const servers = new Map<string, LSPServer>();
 
-const LANG_SERVERS: Record<string, { cmd: string; args: string[] }> = {
-  typescript: { cmd: "typescript-language-server", args: ["--stdio"] },
-  javascript: { cmd: "typescript-language-server", args: ["--stdio"] },
+interface ServerConfig {
+  cmd: string;
+  args: string[];
+  initializationOptions?: unknown;
+  /** The server answers before it has loaded the project, and says when it has. */
+  reportsLoading?: boolean;
+}
+
+const TYPESCRIPT_SERVER: ServerConfig = {
+  cmd: "typescript-language-server",
+  args: ["--stdio"],
+  // Until the project is loaded, a second server would answer that knows one file only.
+  initializationOptions: { tsserver: { useSyntaxServer: "never" } },
+};
+
+const LANG_SERVERS: Record<string, ServerConfig> = {
+  typescript: TYPESCRIPT_SERVER,
+  javascript: TYPESCRIPT_SERVER,
   python: { cmd: "pylsp", args: [] },
-  rust: { cmd: "rust-analyzer", args: [] },
+  rust: { cmd: "rust-analyzer", args: [], reportsLoading: true },
   go: { cmd: "gopls", args: ["serve"] },
 };
 
@@ -61,6 +83,7 @@ function getOrStartServer(lang: string): LSPServer | null {
     const rejectPending = () => {
       for (const p of server.pending.values()) p.reject(server.failure!);
       for (const wait of server.diagnostics.values()) wait.fail(server.failure!);
+      for (const wait of server.loading ?? []) wait(server.failure!);
     };
     // Failed spawn can leave a handle without a PID; never signal it.
     const hasPid = () => typeof proc.pid === "number" && Number.isInteger(proc.pid) && proc.pid > 0;
@@ -97,7 +120,8 @@ function getOrStartServer(lang: string): LSPServer | null {
       proc.unref?.();
     };
     const server: LSPServer = {
-      process: proc, nextId: 1, pending: new Map(), diagnostics: new Map(),
+      process: proc, nextId: 1, pending: new Map(), diagnostics: new Map(), documents: new Map(),
+      ready: Promise.resolve(), loading: config.reportsLoading ? new Set() : undefined,
       fail(error) {
         // Exit is not a transport failure: stdout may still contain responses.
         if (disposed || finished || exited) return;
@@ -141,13 +165,21 @@ function getOrStartServer(lang: string): LSPServer | null {
         buffer = buffer.subarray(bodyStart + len);
         try {
           const msg = JSON.parse(body);
-          if (msg.id != null && server.pending.has(msg.id)) {
+          if (msg.id != null && msg.method) {
+            // A request from the server, with an id of its own numbering. It can
+            // only be about a feature that initialize did not declare.
+            sendMessage(server, { id: msg.id, error: { code: -32601, message: `Unsupported method: ${msg.method}` } });
+          } else if (msg.id != null && server.pending.has(msg.id)) {
             const p = server.pending.get(msg.id)!;
             if (msg.error) p.reject(new Error(msg.error.message));
             else p.resolve(msg.result);
           } else if (msg.id == null && msg.method === "textDocument/publishDiagnostics") {
             const diagnostics = Array.isArray(msg.params?.diagnostics) ? msg.params.diagnostics : [];
             server.diagnostics.get(String(msg.params?.uri))?.publish(diagnostics);
+          } else if (msg.method === "experimental/serverStatus" && msg.params?.quiescent) {
+            const waiting = server.loading ?? [];
+            server.loading = undefined;
+            for (const wait of waiting) wait();
           }
         } catch {}
       }
@@ -164,8 +196,7 @@ function getOrStartServer(lang: string): LSPServer | null {
 
     servers.set(lang, server);
 
-    // Initialize
-    sendRequest(server, "initialize", {
+    server.ready = sendRequest(server, "initialize", {
       processId: process.pid,
       rootUri: pathToFileURL(process.cwd()).href,
       // Servers only send publishDiagnostics to clients that declare support for it,
@@ -175,8 +206,12 @@ function getOrStartServer(lang: string): LSPServer | null {
           publishDiagnostics: {},
           documentSymbol: { hierarchicalDocumentSymbolSupport: true },
         },
+        ...(config.reportsLoading ? { experimental: { serverStatusNotification: true } } : {}),
       },
-    }).catch(() => {});
+      initializationOptions: config.initializationOptions,
+    }).then(() => sendMessage(server, { method: "initialized", params: {} }));
+    // Without the handshake the server is of no use, so the next query starts another.
+    server.ready.catch(error => server.fail(error));
 
     return server;
   } catch {
@@ -184,6 +219,7 @@ function getOrStartServer(lang: string): LSPServer | null {
   }
 }
 
+const LOADING_WAIT_MS = 30_000;
 const DIAGNOSTICS_WAIT_MS = 5000;
 // Quiet period after the latest publish: servers may publish syntax errors first, then semantic ones.
 const DIAGNOSTICS_SETTLE_MS = 500;
@@ -210,59 +246,105 @@ interface DiagnosticsWait {
   fail: (error: Error) => void;
 }
 
-/** Send a JSON-RPC notification (no response expected). */
-function sendNotification(server: LSPServer, method: string, params: unknown): void {
+/** Send a JSON-RPC message that gets no response: a notification, or the answer to a request. */
+function sendMessage(server: LSPServer, message: Record<string, unknown>): void {
   if (server.failure || !server.process.stdin?.writable) return;
-  const body = JSON.stringify({ jsonrpc: "2.0", method, params });
-  server.process.stdin.write(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`, error => {
-    if (error) server.fail(error);
+  const body = JSON.stringify({ jsonrpc: "2.0", ...message });
+  try {
+    server.process.stdin.write(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`, error => {
+      if (error) server.fail(error);
+    });
+  } catch (error) {
+    server.fail(error instanceof Error ? error : new Error(String(error)));
+  }
+}
+
+/** Wait until the server has loaded the project. Before, it answers as if there were nothing. */
+function projectLoaded(server: LSPServer): Promise<void> {
+  const { loading } = server;
+  if (!loading) return Promise.resolve();
+  if (server.failure) return Promise.reject(server.failure);
+  return new Promise((resolve, reject) => {
+    const settle = (error?: Error) => {
+      clearTimeout(timer);
+      loading.delete(settle);
+      if (error) reject(error);
+      else resolve();
+    };
+    const timer = setTimeout(
+      () => settle(new Error("The language server is still loading the project. Try again later.")),
+      LOADING_WAIT_MS,
+    );
+    loading.add(settle);
   });
 }
 
 /**
- * Open the document with its current text, collect publishDiagnostics for it
- * until the server has been quiet for DIAGNOSTICS_SETTLE_MS, then close it again.
- * Resolves with the latest set. Rejects if nothing arrives within DIAGNOSTICS_WAIT_MS.
- * Never writes to disk.
+ * Run a query while the server has the document open with its current text:
+ * servers may answer only about open documents. Queries about one document take
+ * turns, so that none closes it under another. Never writes to disk.
  */
-async function queryDiagnostics(server: LSPServer, lang: string, uri: string, text: string): Promise<LSPDiagnostic[]> {
+async function withDocument<T>(server: LSPServer, lang: string, path: string, query: (uri: string) => Promise<T>): Promise<T> {
+  const uri = pathToFileURL(path).href;
+  const previous = server.documents.get(uri);
+  const current = (async () => {
+    await previous?.catch(() => {});
+    await server.ready;
+    await projectLoaded(server);
+    const text = await readFile(path, "utf8");
+    sendMessage(server, {
+      method: "textDocument/didOpen",
+      params: { textDocument: { uri, languageId: lang, version: 1, text } },
+    });
+    try {
+      return await query(uri);
+    } finally {
+      sendMessage(server, { method: "textDocument/didClose", params: { textDocument: { uri } } });
+    }
+  })();
+  server.documents.set(uri, current);
+  try {
+    return await current;
+  } finally {
+    if (server.documents.get(uri) === current) server.documents.delete(uri);
+  }
+}
+
+/**
+ * Collect publishDiagnostics for a document that was just opened until the
+ * server has been quiet for DIAGNOSTICS_SETTLE_MS. Resolves with the latest set.
+ * Rejects if nothing arrives within DIAGNOSTICS_WAIT_MS.
+ */
+async function queryDiagnostics(server: LSPServer, uri: string): Promise<LSPDiagnostic[]> {
   if (server.failure) throw server.failure;
   if (!server.process.stdin?.writable) {
     server.fail(new Error("LSP server is not running"));
     throw server.failure;
   }
-  if (server.diagnostics.has(uri)) throw new Error("Diagnostics already in progress for this file");
-  try {
-    return await new Promise<LSPDiagnostic[]>((resolve, reject) => {
-      let latest: LSPDiagnostic[] | undefined;
-      let quiet: ReturnType<typeof setTimeout> | undefined;
-      let cap: ReturnType<typeof setTimeout> | undefined;
-      const wait: DiagnosticsWait = {
-        publish: diagnostics => {
-          latest = diagnostics;
-          clearTimeout(quiet);
-          quiet = setTimeout(() => done(), DIAGNOSTICS_SETTLE_MS);
-        },
-        fail: error => done(error),
-      };
-      const done = (error?: Error) => {
-        if (server.diagnostics.get(uri) !== wait) return;
-        server.diagnostics.delete(uri);
+  return new Promise<LSPDiagnostic[]>((resolve, reject) => {
+    let latest: LSPDiagnostic[] | undefined;
+    let quiet: ReturnType<typeof setTimeout> | undefined;
+    let cap: ReturnType<typeof setTimeout> | undefined;
+    const wait: DiagnosticsWait = {
+      publish: diagnostics => {
+        latest = diagnostics;
         clearTimeout(quiet);
-        clearTimeout(cap);
-        if (error) reject(error);
-        else if (latest) resolve(latest);
-        else reject(new Error(`Timed out after ${DIAGNOSTICS_WAIT_MS}ms waiting for diagnostics from the language server`));
-      };
-      cap = setTimeout(() => done(), DIAGNOSTICS_WAIT_MS);
-      server.diagnostics.set(uri, wait);
-      sendNotification(server, "textDocument/didOpen", {
-        textDocument: { uri, languageId: lang, version: 1, text },
-      });
-    });
-  } finally {
-    sendNotification(server, "textDocument/didClose", { textDocument: { uri } });
-  }
+        quiet = setTimeout(() => done(), DIAGNOSTICS_SETTLE_MS);
+      },
+      fail: error => done(error),
+    };
+    const done = (error?: Error) => {
+      if (server.diagnostics.get(uri) !== wait) return;
+      server.diagnostics.delete(uri);
+      clearTimeout(quiet);
+      clearTimeout(cap);
+      if (error) reject(error);
+      else if (latest) resolve(latest);
+      else reject(new Error(`Timed out after ${DIAGNOSTICS_WAIT_MS}ms waiting for diagnostics from the language server`));
+    };
+    cap = setTimeout(() => done(), DIAGNOSTICS_WAIT_MS);
+    server.diagnostics.set(uri, wait);
+  });
 }
 
 function formatPosition(position: LSPPosition | undefined): string {
@@ -398,46 +480,29 @@ export const lspTool: ToolDefinition = {
       return { output: `Language server for ${lang} not found. Install it first.`, isError: true };
     }
 
-    const uri = pathToFileURL(filePath).href;
     const position = { line, character };
+    const ask = (method: string, params: Record<string, unknown> = {}) =>
+      withDocument(server, lang, filePath, uri => sendRequest(server, method, { textDocument: { uri }, ...params }));
 
     try {
       let result: unknown;
 
       switch (operation) {
         case "diagnostics": {
-          const text = await readFile(filePath, "utf8");
-          const diagnostics = await queryDiagnostics(server, lang, uri, text);
+          const diagnostics = await withDocument(server, lang, filePath, uri => queryDiagnostics(server, uri));
           return { output: formatDiagnostics(filePath, diagnostics), isError: false };
         }
 
         case "definition":
-          result = await sendRequest(server, "textDocument/definition", {
-            textDocument: { uri },
-            position,
-          });
+          result = await ask("textDocument/definition", { position });
           return { output: JSON.stringify(result), isError: false };
 
         case "references":
-          result = await sendRequest(server, "textDocument/references", {
-            textDocument: { uri },
-            position,
-            context: { includeDeclaration: true },
-          });
+          result = await ask("textDocument/references", { position, context: { includeDeclaration: true } });
           return { output: JSON.stringify(result), isError: false };
 
         case "document_symbols": {
-          const text = await readFile(filePath, "utf8");
-          sendNotification(server, "textDocument/didOpen", {
-            textDocument: { uri, languageId: lang, version: 1, text },
-          });
-          try {
-            result = await sendRequest(server, "textDocument/documentSymbol", {
-              textDocument: { uri },
-            });
-          } finally {
-            sendNotification(server, "textDocument/didClose", { textDocument: { uri } });
-          }
+          result = await ask("textDocument/documentSymbol");
           const lines = formatSymbols(result);
           if (lines.length === 0) return { output: "No symbols found.", isError: false };
           const output = lines.join("\n");
@@ -450,10 +515,7 @@ export const lspTool: ToolDefinition = {
         }
 
         case "hover":
-          result = await sendRequest(server, "textDocument/hover", {
-            textDocument: { uri },
-            position,
-          });
+          result = await ask("textDocument/hover", { position });
           if (result && typeof result === "object" && "contents" in result) {
             const contents = (result as any).contents;
             const text = typeof contents === "string"

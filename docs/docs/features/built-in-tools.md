@@ -169,7 +169,7 @@ Use definitions and references to trace where it is declared and called.
 Explain the flow in execution order. Do not change files.
 ```
 
-Agav combines language-server results with file reads and repository search. If the server is unavailable, confirm that its executable is on `PATH` in the shell that started Agav. Diagnostic notifications are not yet fully surfaced, so use the project's normal diagnostic command when complete output matters.
+Agav combines language-server results with file reads and repository search. If the server is unavailable, confirm that its executable is on `PATH` in the shell that started Agav. The first Rust query waits until `rust-analyzer` has loaded the project; if that takes more than 30 seconds, Agav says so and a later query can be answered. Diagnostic notifications are not yet fully surfaced, so use the project's normal diagnostic command when complete output matters.
 
 ## Confirmations and undo
 

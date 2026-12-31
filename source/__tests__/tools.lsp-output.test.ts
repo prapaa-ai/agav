@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { PassThrough, Writable } from "node:stream";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { ToolDefinition } from "../tools/types.js";
@@ -10,6 +10,12 @@ import type { ToolDefinition } from "../tools/types.js";
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
   return { ...actual, spawn: vi.fn() };
+});
+
+// Files that don't exist have some text too, and reading takes no timer or I/O.
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...actual, readFile: async (path: string) => existsSync(path) ? readFileSync(path, "utf8") : "example\n" };
 });
 
 let tool: ToolDefinition;
@@ -83,7 +89,8 @@ const locationLink = {
 const input = { path: "source/example.ts", line: 12, character: 7 };
 
 describe("lsp document and workspace URIs", () => {
-  const sentUri = () => (requests.at(-1)!.params as { textDocument: { uri: string } }).textDocument.uri;
+  const sentUri = () => (requests.find((request) => request.method === "textDocument/definition")!
+    .params as { textDocument: { uri: string } }).textDocument.uri;
 
   it.each([
     ["source/plain.ts", "/source/plain.ts"],
@@ -148,14 +155,19 @@ describe("lsp byte framing", () => {
 
   it.each(["header", "body"])("routes concurrent out-of-order frames and buffers the next partial %s", async (partial) => {
     autoReply = false;
+    // Queries about one document take turns, so these are about three.
     const definition = tool.execute({ ...input, operation: "definition" });
-    const references = tool.execute({ ...input, operation: "references" });
-    const hover = tool.execute({ ...input, operation: "hover" });
+    const references = tool.execute({ ...input, path: "source/second.ts", operation: "references" });
+    const hover = tool.execute({ ...input, path: "source/third.ts", operation: "hover" });
     const completed: string[] = [];
     void definition.then(() => completed.push("definition"));
     void references.then(() => completed.push("references"));
     void hover.then(() => completed.push("hover"));
-    expect(requests.map(({ id }) => id)).toEqual([1, 2, 3, 4]);
+    child.stdout.write(encodeFrame({ jsonrpc: "2.0", id: 1, result: { capabilities: {}, metadata } }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(requests.filter(({ id }) => id !== undefined).map(({ id, method }) => [id, method])).toEqual([
+      [1, "initialize"], [2, "textDocument/definition"], [3, "textDocument/references"], [4, "textDocument/hover"],
+    ]);
     expect(spawn).toHaveBeenCalledTimes(1);
     const next = encodeFrame({ jsonrpc: "2.0", id: 2, result: location });
     const cut = partial === "header" ? 7 : next.indexOf(Buffer.from("é")) + 1;
@@ -163,7 +175,6 @@ describe("lsp byte framing", () => {
       encodeFrame({ jsonrpc: "2.0", id: 4, result: { contents: "hover 中 😀", metadata } }),
       encodeFrame({ jsonrpc: "2.0", method: "textDocument/publishDiagnostics", params: { message: "中 😀" } }),
       encodeFrame({ jsonrpc: "2.0", id: 999, result: "unmatched café" }),
-      encodeFrame({ jsonrpc: "2.0", id: 1, result: { capabilities: {}, metadata } }),
       encodeFrame({ jsonrpc: "2.0", id: 3, result: [locationLink, location] }),
       next.subarray(0, cut),
     ]));
@@ -177,9 +188,6 @@ describe("lsp byte framing", () => {
       { output: "hover 中 😀", isError: false },
     ]);
     expect(completed).toEqual(["hover", "references", "definition"]);
-    expect(requests.map(({ method }) => method)).toEqual([
-      "initialize", "textDocument/definition", "textDocument/references", "textDocument/hover",
-    ]);
   });
 
   it("ignores invalid JSON and headers without a length before a valid Unicode frame", async () => {
@@ -189,6 +197,10 @@ describe("lsp byte framing", () => {
       Buffer.from("Content-Type: application/vscode-jsonrpc\r\n\r\n"),
       Buffer.from("Content-Length: 1\r\n\r\n{"),
       encodeFrame({ jsonrpc: "2.0", id: 1, result: { capabilities: {} } }),
+    ]));
+    await vi.advanceTimersByTimeAsync(0);
+    child.stdout.write(Buffer.concat([
+      Buffer.from("Content-Length: 1\r\n\r\n{"),
       encodeFrame({ jsonrpc: "2.0", id: 2, result: location }),
     ]));
     await vi.advanceTimersByTimeAsync(10000);
@@ -217,8 +229,10 @@ describe("lsp result formatting", () => {
     if (payload !== null && JSON.stringify(payload) !== "[]") {
       expect(Buffer.byteLength(result.output)).toBeLessThan(Buffer.byteLength(JSON.stringify(payload, null, 2)));
     }
-    expect(requests.map((request) => request.method)).toEqual(["initialize", `textDocument/${operation}`]);
-    expect(requests[1].params).toEqual({
+    expect(requests.map((request) => request.method)).toEqual([
+      "initialize", "initialized", "textDocument/didOpen", `textDocument/${operation}`, "textDocument/didClose",
+    ]);
+    expect(requests[3]!.params).toEqual({
       textDocument: { uri: pathToFileURL(resolve(input.path)).href },
       position: { line: input.line, character: input.character },
       ...(operation === "references" ? { context: { includeDeclaration: true } } : {}),
@@ -226,14 +240,18 @@ describe("lsp result formatting", () => {
     expect(spawn).toHaveBeenCalledTimes(1);
   });
 
-  it("reuses the server for definition and references without extra RPCs", async () => {
+  it("reuses the server for definition and references without another handshake", async () => {
     response = location;
     await tool.execute({ ...input, operation: "definition" });
     response = [location];
     expect(await tool.execute({ ...input, operation: "references" })).toEqual({ output: JSON.stringify([location]), isError: false });
     expect(spawn).toHaveBeenCalledTimes(1);
-    expect(requests.map((request) => request.method)).toEqual(["initialize", "textDocument/definition", "textDocument/references"]);
-    expect(requests.map((request) => request.id)).toEqual([1, 2, 3]);
+    expect(requests.map((request) => request.method)).toEqual([
+      "initialize", "initialized",
+      "textDocument/didOpen", "textDocument/definition", "textDocument/didClose",
+      "textDocument/didOpen", "textDocument/references", "textDocument/didClose",
+    ]);
+    expect(requests.flatMap((request) => request.id ?? [])).toEqual([1, 2, 3]);
   });
 
   it.each([
@@ -255,7 +273,6 @@ describe("lsp result formatting", () => {
   });
 
   it("returns one-based diagnostics for the file text and closes the document", async () => {
-    autoReply = false;
     const path = "source/tools/types.ts";
     const uri = pathToFileURL(resolve(path)).href;
     const result = tool.execute({ path, operation: "diagnostics" });
@@ -280,11 +297,12 @@ describe("lsp result formatting", () => {
     expect(didOpen.params).toEqual({
       textDocument: { uri, languageId: "typescript", version: 1, text: readFileSync(resolve(path), "utf8") },
     });
-    expect(requests.map((request) => request.method)).toEqual(["initialize", "textDocument/didOpen", "textDocument/didClose"]);
+    expect(requests.map((request) => request.method)).toEqual([
+      "initialize", "initialized", "textDocument/didOpen", "textDocument/didClose",
+    ]);
   });
 
   it("declares publishDiagnostics support in initialize so real servers publish", async () => {
-    autoReply = false;
     const path = "source/tools/types.ts";
     const result = tool.execute({ path, operation: "diagnostics" });
     await vi.waitFor(() => expect(requests.map((request) => request.method)).toContain("textDocument/didOpen"));
@@ -295,7 +313,6 @@ describe("lsp result formatting", () => {
   });
 
   it("reports no diagnostics only after an empty publish has settled", async () => {
-    autoReply = false;
     const path = "source/tools/types.ts";
     const uri = pathToFileURL(resolve(path)).href;
     const result = tool.execute({ path, operation: "diagnostics" });
@@ -307,7 +324,6 @@ describe("lsp result formatting", () => {
   });
 
   it("reports a timeout error, not a clean result, when the server publishes nothing", async () => {
-    autoReply = false;
     const path = "source/tools/types.ts";
     const result = tool.execute({ path, operation: "diagnostics" });
     await vi.waitFor(() => expect(requests.map((request) => request.method)).toContain("textDocument/didOpen"));
@@ -320,7 +336,6 @@ describe("lsp result formatting", () => {
   });
 
   it("uses the settled full set after a partial syntax-only publish", async () => {
-    autoReply = false;
     const path = "source/tools/types.ts";
     const uri = pathToFileURL(resolve(path)).href;
     const result = tool.execute({ path, operation: "diagnostics" });
@@ -372,7 +387,7 @@ describe("lsp document_symbols", () => {
       textDocument: { uri, languageId: "typescript", version: 1, text: readFileSync(resolve(path), "utf8") },
     });
     expect(requests.map((request) => request.method)).toEqual([
-      "initialize", "textDocument/didOpen", "textDocument/documentSymbol", "textDocument/didClose",
+      "initialize", "initialized", "textDocument/didOpen", "textDocument/documentSymbol", "textDocument/didClose",
     ]);
   });
 
@@ -431,5 +446,111 @@ describe("lsp document_symbols", () => {
     rpcError = "boom";
     expect(await tool.execute({ path, operation: "document_symbols" })).toEqual({ output: "boom", isError: true });
     expect(requests.map((request) => request.method).at(-1)).toBe("textDocument/didClose");
+  });
+});
+
+describe("lsp protocol order", () => {
+  const methods = () => requests.map((request) => request.method);
+  const send = async (message: object) => {
+    child.stdout.write(encodeFrame({ jsonrpc: "2.0", ...message }));
+    await vi.advanceTimersByTimeAsync(0);
+  };
+  beforeEach(() => { autoReply = false; });
+
+  it("sends nothing before the answer to initialize, then initialized before the query", async () => {
+    const result = tool.execute({ ...input, operation: "definition" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(methods()).toEqual(["initialize"]);
+    await send({ id: 1, result: { capabilities: {} } });
+    expect(methods()).toEqual(["initialize", "initialized", "textDocument/didOpen", "textDocument/definition"]);
+    expect(requests[2]!.params).toEqual({
+      textDocument: { uri: pathToFileURL(resolve(input.path)).href, languageId: "typescript", version: 1, text: "example\n" },
+    });
+    await send({ id: 2, result: location });
+    expect(await result).toEqual({ output: JSON.stringify(location), isError: false });
+    expect(methods().at(-1)).toBe("textDocument/didClose");
+  });
+
+  it("reports a refused initialize and starts another server for the next query", async () => {
+    const result = tool.execute({ ...input, operation: "definition" });
+    await send({ id: 1, error: { code: -32603, message: "no workspace" } });
+    expect(await result).toEqual({ output: "no workspace", isError: true });
+    expect(methods()).toEqual(["initialize"]);
+    void tool.execute({ ...input, operation: "definition" });
+    expect(spawn).toHaveBeenCalledTimes(2);
+  });
+
+  it("refuses a request from the server instead of taking it for an answer", async () => {
+    const result = tool.execute({ ...input, operation: "definition" });
+    await send({ id: 1, result: { capabilities: {} } });
+    // Both sides number their requests from their own start, so the ids can be equal.
+    await send({ id: 2, method: "workspace/configuration", params: { items: [] } });
+    expect(requests.at(-1)).toEqual({
+      jsonrpc: "2.0", id: 2, error: { code: -32601, message: "Unsupported method: workspace/configuration" },
+    });
+    await send({ id: 2, result: location });
+    expect(await result).toEqual({ output: JSON.stringify(location), isError: false });
+  });
+
+  it("closes a document before the next query opens it", async () => {
+    const definition = tool.execute({ ...input, operation: "definition" });
+    const hover = tool.execute({ ...input, operation: "hover" });
+    await send({ id: 1, result: { capabilities: {} } });
+    expect(methods().slice(2)).toEqual(["textDocument/didOpen", "textDocument/definition"]);
+    await send({ id: 2, error: { code: -32603, message: "boom" } });
+    expect(methods().slice(4)).toEqual(["textDocument/didClose", "textDocument/didOpen", "textDocument/hover"]);
+    await send({ id: 3, result: { contents: "text" } });
+    expect(await definition).toEqual({ output: "boom", isError: true });
+    expect(await hover).toEqual({ output: "text", isError: false });
+  });
+
+  it("asks typescript-language-server not to answer from a single file", async () => {
+    void tool.execute({ ...input, operation: "definition" });
+    expect(requests[0]!.params).toMatchObject({ initializationOptions: { tsserver: { useSyntaxServer: "never" } } });
+  });
+
+  describe("with rust-analyzer", () => {
+    const rust = { ...input, path: "src/lib.rs", operation: "hover" };
+    const status = (quiescent: boolean) => send({ method: "experimental/serverStatus", params: { health: "ok", quiescent } });
+
+    it("waits until the project is loaded, once", async () => {
+      const first = tool.execute(rust);
+      expect(requests[0]!.params).toMatchObject({ capabilities: { experimental: { serverStatusNotification: true } } });
+      await send({ id: 1, result: { capabilities: {} } });
+      await status(false);
+      expect(methods()).toEqual(["initialize", "initialized"]);
+      await status(true);
+      expect(methods().at(-1)).toBe("textDocument/hover");
+      await send({ id: 2, result: { contents: "fn add" } });
+      expect(await first).toEqual({ output: "fn add", isError: false });
+
+      const second = tool.execute(rust);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(methods().at(-1)).toBe("textDocument/hover");
+      await send({ id: 3, result: { contents: "fn add" } });
+      expect(await second).toEqual({ output: "fn add", isError: false });
+    });
+
+    it("says that the project is still loading after 30 seconds, and keeps the server", async () => {
+      const first = tool.execute(rust);
+      await send({ id: 1, result: { capabilities: {} } });
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(await first).toEqual({
+        output: "The language server is still loading the project. Try again later.", isError: true,
+      });
+      const second = tool.execute(rust);
+      await status(true);
+      await send({ id: 2, result: { contents: "fn add" } });
+      expect(await second).toEqual({ output: "fn add", isError: false });
+      expect(spawn).toHaveBeenCalledTimes(1);
+    });
+
+    it("reports a server that stops while it loads", async () => {
+      const result = tool.execute(rust);
+      await send({ id: 1, result: { capabilities: {} } });
+      child.emit("exit", 101, null);
+      child.emit("close", 101, null);
+      expect(await result).toEqual({ output: "LSP server rust exited (code=101, signal=null)", isError: true });
+    });
   });
 });
