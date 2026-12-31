@@ -73,6 +73,8 @@ function endsRetry(event: AgentEvent): boolean {
     case "usage":
     case "error":
       return false;
+    case "failover":
+      return true;
     case "planning":
     case "compacted":
     case "tool_call_start":
@@ -1646,16 +1648,18 @@ export function useAgent(
             const planMessages: import("../providers/types.js").Message[] = [{ role: "user", content: [{ type: "text", text: trimmed }] }];
             // The planning instruction is Agav's; the user's request is conversation.
             addUsageAttribution(attributeRequest({ systemPrompt: planPrompt, systemPromptFallback: "other", messages: planMessages }));
+            let planProviderName = provider.name;
+            let planModel = config.model;
             const startPlanAttempt = (
               phase: AttemptPhase,
               retryNumber?: number,
             ): AttemptHandle | undefined => turnAttemptLedger?.startAttempt({
               phase,
               ...(retryNumber !== undefined ? { originPhase: "planning" as const, retryNumber } : {}),
-              provider: provider.name,
-              model: config.model,
+              provider: planProviderName,
+              model: planModel,
               effort: config.effort,
-              cachedInputReportedSeparately: provider.reportsCachedInputSeparately?.(config.model) ?? false,
+              cachedInputReportedSeparately: provider.reportsCachedInputSeparately?.(planModel) ?? false,
               optimizationMode: optimizationPolicy.mode,
               policyVersion: optimizationPolicy.version,
             });
@@ -1678,6 +1682,16 @@ export function useAgent(
                 if (event.type === "retry") {
                   planAttempt?.finish("retry");
                   planAttempt = startPlanAttempt("retry", ++planRetryNumber);
+                  continue;
+                }
+                if (event.type === "failover") {
+                  planProviderName = event.to.provider;
+                  planModel = event.to.model;
+                  planAttempt?.finish("retry");
+                  planAttempt = startPlanAttempt("retry", ++planRetryNumber);
+                  setMessages((prev) => [...prev, {
+                    id: nextId(), role: "system", content: event.message,
+                  }]);
                   continue;
                 }
                 if (event.type === "text_delta") planJson += event.text;
@@ -2172,6 +2186,16 @@ export function useAgent(
                     content: `\x1b[2mDelivered ${count} steer${count === 1 ? "" : "s"} to the running agent.\x1b[0m`,
                   },
                 ]);
+                break;
+              }
+
+              case "failover": {
+                resetSpeedWindow();
+                lastRetryAttempt = 0;
+                setRetryStatus(null);
+                setMessages((prev) => [...prev, {
+                  id: nextId(), role: "system", content: event.message,
+                }]);
                 break;
               }
 

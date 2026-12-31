@@ -47,6 +47,15 @@ agav -P -c provider=ollama "summarize this repo"
 
 Registered overrides also propagate privately to interactive session workers, using their effective values after dedicated flags and organization policy are applied. See [Detached sessions](/features/detached-sessions#security-and-process-lifetime).
 
+### --fallback-model
+
+`--fallback-model <model>` sets a secondary model/provider used when the active provider fails after exhausting retries with a failover-worthy error: HTTP 429 (rate limit), 529 (overload), other 5xx outages, 408 timeouts, and network failures. Validation, authentication, and `x-should-retry: false` errors stay on the normal error path.
+
+- A bare model ID stays on the active provider: `--fallback-model claude-haiku-5-5`.
+- `fast` and `deep` resolve through the active provider's `/fast` and `/deep` model settings.
+- `provider:model` (for example `openai:gpt-5.4-mini`) or `provider/model` switches to another configured provider; the fallback provider must have its own credentials and satisfy organization policy. On OpenRouter, vendor/model IDs stay on OpenRouter unless the colon form names another provider.
+- Failover activates after the failed attempt has emitted no content, sends a notification in interactive and headless modes, and stays on the fallback for the same requested model until a different model is selected. It never replays partial output or tool calls.
+
 ### --provider-idle-timeout
 
 `--provider-idle-timeout <ms>` sets an idle timeout in milliseconds waiting for provider stream activity (positive safe integer from 1 to 2147483647, or `disabled`).
@@ -62,6 +71,7 @@ Registered overrides also propagate privately to interactive session workers, us
 | --- | --- |
 | `--provider`, `-p` | `anthropic`, `openai`, `openrouter`, `nvidia`, `deepseek`, `gemini`, `vertex-ai`, or `ollama` |
 | `--model`, `-m` | Provider model identifier |
+| `--fallback-model <model>` | Secondary model/provider after 429, 529, 5xx, or network failures; accepts a model ID, `fast`/`deep` alias, or `provider:model` |
 | `--effort` | `minimal`, `low`, `medium`, `high`, or `max` |
 | `--cost-efficient` | Enable cost-efficient (Lean) mode for this invocation. Also accepted as `-c optimizationMode=lean`. Never saved. |
 | `--ollama-host` | Ollama host when no complete endpoint is set |
@@ -91,7 +101,7 @@ Registered overrides also propagate privately to interactive session workers, us
 | `--version`, `-v` | Print the version |
 | `--help`, `-h` | Print help |
 
-Both `--option value` and `--option=value` are accepted for provider, model, effort, Ollama values, output/input formats, output schema, permissions, max turns, and provider idle timeout.
+Both `--option value` and `--option=value` are accepted for provider, model, fallback model, effort, Ollama values, output/input formats, output schema, permissions, max turns, and provider idle timeout.
 `--config` accepts `--config key=value` and `--config=key=value`; `-c` takes its `key=value` argument as a single token.
 
 ### Streaming JSON I/O
@@ -105,7 +115,7 @@ agav -P --input-format stream-json --output-format stream-json < events.ndjson
 ```
 
 - **`--output-format json`** writes a single versioned `result` JSON object (`{ v: 1, type: "result", status, text, usage, durationMs, error?, structuredOutput? }`) to `stdout`; composes with `--output-schema`.
-- **`--output-format stream-json`** writes one versioned (`v: 1`) JSON object per line to `stdout` for each agent event (`streaming_text`, `thinking`, `tool_call_start`, `tool_call_input_delta`, `tool_output`, `tool_result` with `diffLines`, `hook_start`, `hook_end`, `usage`, `retry`, `compacted`, `planning`, `steer_applied`, `assistant_message_complete`, `turn_complete`, `error`), ending with a `result` line. Diagnostics stay on `stderr`.
+- **`--output-format stream-json`** writes one versioned (`v: 1`) JSON object per line to `stdout` for each agent event (`streaming_text`, `thinking`, `tool_call_start`, `tool_call_input_delta`, `tool_output`, `tool_result` with `diffLines`, `hook_start`, `hook_end`, `usage`, `retry`, `failover`, `compacted`, `planning`, `steer_applied`, `assistant_message_complete`, `turn_complete`, `error`), ending with a `result` line. Diagnostics stay on `stderr`.
 - **`--input-format stream-json`** reads NDJSON events from `stdin`: `{"type":"message","text":"..."}` (queued sequentially across turns), `{"type":"command","command":"/clear"|"/compact"}`, and `{"type":"control","action":"abort"|"shutdown"}`.
 
 ## Startup provider and model selection

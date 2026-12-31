@@ -264,6 +264,17 @@ To use other models, set `fastModel` and `deepModel` in your config file. Each t
 
 A single model ID, such as `"fastModel": "llama3.2:3b"`, is used with every provider. For one session, use `-c fastModel=llama3.2:3b` or `-c fastModel.ollama=llama3.2:3b`.
 
+## Failover to a backup model
+
+Pass `--fallback-model` (or set `fallbackModel` in config) to keep working when the active provider returns rate limits, overload, outages, or network failures. The fallback can be another model on the same provider, a `fast`/`deep` alias, or another configured provider:
+
+```bash
+agav --provider anthropic --model claude-sonnet-5-5 --fallback-model claude-haiku-5-5
+agav --provider anthropic --model claude-sonnet-5-5 --fallback-model openai:gpt-5.4-mini
+```
+
+Agav retries the primary provider first. Once retries are exhausted for a failover-worthy error (429, 529, 5xx, 408, or network failure) with no output emitted, it switches the request to the fallback route and shows a notification; the fallback stays active for the same requested model until you select a different model. A fallback on another provider needs that provider's credentials and must satisfy any organization policy.
+
 ## Make it stick
 
 If you do not want to pass `--provider` and `--model` every time, save defaults in your user config file:

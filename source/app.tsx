@@ -241,10 +241,10 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
   const modelSelectionVersion = useRef(0);
   const activeProvider = useMemo<LLMProvider | null>(() => {
     try { return createProvider(config); } catch { return null; }
-  }, [config.provider, config.anthropicApiKey, config.openaiApiKey, config.openaiChatOutputLimitField, config.openrouterApiKey, config.geminiApiKey, config.vertexAICredentialsPath, config.vertexAILocation, config.ollamaEndpoint, config.ollamaHost, config.ollamaPort, config.ollamaApiKey, config.errorRetries]);
+  }, [config.provider, config.anthropicApiKey, config.openaiApiKey, config.openaiChatOutputLimitField, config.openrouterApiKey, config.geminiApiKey, config.vertexAICredentialsPath, config.vertexAILocation, config.ollamaEndpoint, config.ollamaHost, config.ollamaPort, config.ollamaApiKey, config.errorRetries, config.fallbackModel, config.fastModel, config.deepModel]);
   const activeSideProvider = useMemo<LLMProvider | null>(() => {
     try { return createProvider(config); } catch { return null; }
-  }, [config.provider, config.anthropicApiKey, config.openaiApiKey, config.openaiChatOutputLimitField, config.openrouterApiKey, config.geminiApiKey, config.vertexAICredentialsPath, config.vertexAILocation, config.ollamaEndpoint, config.ollamaHost, config.ollamaPort, config.ollamaApiKey, config.errorRetries]);
+  }, [config.provider, config.anthropicApiKey, config.openaiApiKey, config.openaiChatOutputLimitField, config.openrouterApiKey, config.geminiApiKey, config.vertexAICredentialsPath, config.vertexAILocation, config.ollamaEndpoint, config.ollamaHost, config.ollamaPort, config.ollamaApiKey, config.errorRetries, config.fallbackModel, config.fastModel, config.deepModel]);
   const [showToolDetail, setShowToolDetail] = useState(false);
   // Set when a transcript tool row is clicked; null means "the most recent results".
   const [focusedToolId, setFocusedToolId] = useState<string | null>(null);
@@ -1177,6 +1177,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
         effort: config.effort,
         maxTokens: 512,
       })) {
+        if (event.type === "failover") reportNotice(event.message, "warning");
         if (event.type === "text_delta") response += event.text;
         if (event.type === "usage") {
           addTokenUsage({

@@ -65,6 +65,7 @@ Because the key fields are removed from project config, a value like `openaiApiK
 | `provider` | `anthropic`, `openai`, `openrouter`, `nvidia`, `deepseek`, `gemini`, `vertex-ai`, or `ollama` |
 | `model` | Provider-specific model identifier |
 | `fastModel`, `deepModel` | Models for `/fast` and `/deep`: a model identifier, or a map from provider to model identifier such as `{ "ollama": "llama3.2:3b" }`. Without a value for the active provider, the command uses its [preset](/getting-started/providers#fast-and-deep-models). |
+| `fallbackModel` | Optional secondary model used after failover-worthy provider errors (HTTP 429, 529, 5xx, 408, and network failures): a model ID on the active provider, the `fast`/`deep` alias, or `provider:model` (also `provider/model` outside OpenRouter) to switch provider. Failover activates after retries are exhausted and only when the failed attempt emitted no output, and stays active for the same requested model. Can be overridden at startup with `--fallback-model`. |
 | `anthropicApiKey` | Anthropic API key. Global config only — encrypted at rest. Prefer `ANTHROPIC_API_KEY`. |
 | `openaiApiKey` | OpenAI API key. Global config only — encrypted at rest. Prefer `OPENAI_API_KEY`. |
 | `openrouterApiKey` | OpenRouter API key. Global config only — encrypted at rest. Prefer `OPENROUTER_API_KEY`. |

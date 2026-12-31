@@ -308,7 +308,7 @@ export function createSubagentTool(deps: SubagentToolDeps): ToolDefinition & { c
           if (!routeStillValid() || !hasRouteBudget() || process.cwd() !== cwd || active.size >= MAX_CONCURRENT) {
             return { output: "Approved automatic route is no longer eligible. No subagent was started.", isError: true };
           }
-          const provider = createProvider({ ...approvedConfig, model: automatic.model });
+          const provider = createProvider({ ...approvedConfig, model: automatic.model, fallbackModel: undefined });
           if (provider.name !== routeRequest.provider) throw new Error("Provider changed.");
           // The host snapshot supplies the context; don't trigger provider model
           // discovery. Recheck before an actual stream (the loop awaits steers).

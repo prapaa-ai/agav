@@ -25,6 +25,13 @@ describe("stream-json", () => {
   it("serializes every AgentEvent variant to valid versioned JSON", () => {
     const events: AgentEvent[] = [
       { type: "retry", message: "Retrying in 1s", delayMs: 1000, attempt: 1, maxRetries: 3 },
+      {
+        type: "failover",
+        message: "Failover activated: anthropic/claude-sonnet-5-5 failed (rate limit). Switching to openai/gpt-5.4-mini.",
+        reason: "rate_limit",
+        from: { provider: "anthropic", model: "claude-sonnet-5-5" },
+        to: { provider: "openai", model: "gpt-5.4-mini" },
+      },
       { type: "planning", plan: "step 1" },
       { type: "thinking", text: "hmm" },
       { type: "streaming_text", text: "hi" },

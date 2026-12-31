@@ -46,6 +46,7 @@ const budgetReservations = new WeakMap<object, { count: number; waiters: Set<() 
 
 export type AgentEvent =
   | Extract<StreamEvent, { type: "retry" }>
+  | Extract<StreamEvent, { type: "failover" }>
   | { type: "planning"; plan: string }
   | { type: "thinking"; text: string }
   | { type: "streaming_text"; text: string }
@@ -507,12 +508,19 @@ export async function* runAgentLoop(
   if (!params.iterationsBudget) {
       throw new Error("iterationsBudget is required");
   }
+  // A failover-capable provider projects the requested model onto the route it
+  // will actually dispatch. Keep that route in sync for bookkeeping, context
+  // windows, and attempts without changing the caller's requested model.
+  const initialRoute = provider.projectRoute?.(model) ?? { provider: provider.name, model };
+  let activeProviderName = initialRoute.provider;
+  let activeModel = initialRoute.model;
+  let contextWindowRoute = `${activeProviderName}/${activeModel}`;
   const optimizationPolicy = params.optimizationPolicy ?? resolveOptimizationPolicy({});
   // Freeze the subagent schema choice for the loop, without freezing the rest
   // of the registry. A later host change can revoke routing, not enable it.
   const subagent = toolRegistry.get("subagent");
   const routingSnapshot = !params.headless && subagent?.getLeanRoutingSchema
-    ? captureLeanRoutingSnapshot(provider.name, model, effort, optimizationPolicy)
+    ? captureLeanRoutingSnapshot(activeProviderName, activeModel, effort, optimizationPolicy)
     : undefined;
   const routedSubagentSchema = routingSnapshot && subagent?.getLeanRoutingSchema?.(routingSnapshot);
   const attemptLedger: AttemptLedgerRecorder | undefined =
@@ -521,8 +529,8 @@ export async function* runAgentLoop(
   if (optimizationPolicy.mode === "lean" && leanFeatureEnabled(optimizationPolicy, "context")) {
     const contextOptions = params.leanContext;
     const pricing = contextOptions?.exactRoutePricing
-      ? contextOptions.exactRoutePricing(provider.name, model)
-      : resolveLeanCachePricing(provider.name, model, effort);
+      ? contextOptions.exactRoutePricing(activeProviderName, activeModel)
+      : resolveLeanCachePricing(activeProviderName, activeModel, effort);
     leanContext = new LeanContextCache(pricing, contextOptions?.onSignal);
   }
   const defaultAttemptPhase: AttemptPhase =
@@ -534,10 +542,10 @@ export async function* runAgentLoop(
   ): AttemptHandle | undefined => attemptLedger?.startAttempt({
     phase,
     ...(retry ? { originPhase: retry.originPhase, retryNumber: retry.retryNumber } : {}),
-    provider: provider.name,
-    model,
+    provider: activeProviderName,
+    model: activeModel,
     effort,
-    cachedInputReportedSeparately: provider.reportsCachedInputSeparately?.(model) ?? false,
+    cachedInputReportedSeparately: provider.reportsCachedInputSeparately?.(activeModel) ?? false,
     optimizationMode: optimizationPolicy.mode,
     policyVersion: optimizationPolicy.version,
   });
@@ -628,7 +636,7 @@ export async function* runAgentLoop(
       watchdog.reset();
       summarizeAttempt = startStreamAttempt("summary");
       for await (const event of provider.stream({
-        model,
+        model: activeModel,
         messages: msgs,
         optimizationPolicy,
         systemPrompt: SUMMARY_SYSTEM_PROMPT,
@@ -642,6 +650,16 @@ export async function* runAgentLoop(
             return match ? parseInt(match[1], 10) * 1000 : 0;
           })();
           watchdog.suspendForBackoff(backoffMs);
+          summarizeAttempt?.finish("retry");
+          summarizeAttempt = startStreamAttempt("retry", {
+            originPhase: "summary",
+            retryNumber: ++summarizeRetryNumber,
+          });
+          continue;
+        }
+        if (event.type === "failover") {
+          activeProviderName = event.to.provider;
+          activeModel = event.to.model;
           summarizeAttempt?.finish("retry");
           summarizeAttempt = startStreamAttempt("retry", {
             originPhase: "summary",
@@ -704,13 +722,13 @@ export async function* runAgentLoop(
     yield { type: "error", error: new Error("Aborted") };
     return;
   }
-  const manualOverride = conversation.getManualContextWindow?.(model);
+  const manualOverride = conversation.getManualContextWindow?.(activeModel);
   if (manualOverride !== undefined) {
     conversation.setContextWindow(manualOverride);
   } else if (provider.getContextWindow) {
     let resolved: number | undefined;
     try {
-      resolved = await provider.getContextWindow(model, signal);
+      resolved = await provider.getContextWindow(activeModel, signal);
     } catch {
       // Non-fatal — fall back to the name-based limits.
     }
@@ -720,14 +738,14 @@ export async function* runAgentLoop(
       return;
     }
 
-    const assumed = conversation.hasAssumedContextWindow?.(model);
-    if (resolved === undefined && (assumed || provider.isContextWindowConfirmedMissing?.(model))) {
+    const assumed = conversation.hasAssumedContextWindow?.(activeModel);
+    if (resolved === undefined && (assumed || provider.isContextWindowConfirmedMissing?.(activeModel))) {
       // Ask only after a confirmed catalog miss. A previous automatic default
       // suppresses repeat prompts, but never skips the provider's TTL refresh.
       let manual: number | undefined;
       if (!assumed && params.requestManualContextWindow) {
         try {
-          manual = await params.requestManualContextWindow(model, signal);
+          manual = await params.requestManualContextWindow(activeModel, signal);
         } catch {
           manual = undefined;
         }
@@ -738,10 +756,10 @@ export async function* runAgentLoop(
       }
       if (manual && manual > 0) {
         resolved = manual;
-        conversation.setManualContextWindow?.(model, manual);
+        conversation.setManualContextWindow?.(activeModel, manual);
       } else {
         resolved = DEFAULT_UNKNOWN_CONTEXT_WINDOW;
-        conversation.setAssumedContextWindow?.(model);
+        conversation.setAssumedContextWindow?.(activeModel);
       }
     }
 
@@ -802,6 +820,27 @@ export async function* runAgentLoop(
     if (signal?.aborted) {
       yield { type: "error", error: new Error("Aborted") };
       return;
+    }
+    const iterationRoute = provider.projectRoute?.(model) ?? { provider: provider.name, model };
+    activeProviderName = iterationRoute.provider;
+    activeModel = iterationRoute.model;
+    const routeKey = `${activeProviderName}/${activeModel}`;
+    if (routeKey !== contextWindowRoute) {
+      contextWindowRoute = routeKey;
+      conversation.setModel?.(activeModel);
+      if (provider.getContextWindow) {
+        let resolved: number | undefined;
+        try {
+          resolved = await provider.getContextWindow(activeModel, signal);
+        } catch {
+          // Fall back to the name-based limits.
+        }
+        if (signal?.aborted) {
+          yield { type: "error", error: new Error("Aborted") };
+          return;
+        }
+        conversation.setContextWindow(resolved);
+      }
     }
     // Reserve the shared request budget before an asynchronous steering drain
     // lets another delegated loop claim the same remaining iteration.
@@ -900,7 +939,7 @@ export async function* runAgentLoop(
       if (!seededCall) {
         resetIdleTimer();
         const baseRequest: StreamParams = {
-          model, messages: conversation.getMessages(),
+          model: activeModel, messages: conversation.getMessages(),
           tools: routedSubagentSchema && toolRegistry.get("subagent") === subagent
             ? toolRegistry.getSchemas().map(schema => schema.name === "subagent" ? routedSubagentSchema : schema)
             : toolRegistry.getSchemas(),
@@ -909,10 +948,10 @@ export async function* runAgentLoop(
         };
         conversation.setTools?.(baseRequest.tools ?? []);
         const prefix = provider.getThinkingPrefix?.(baseRequest) ?? createHash("sha256")
-          .update(JSON.stringify([provider.name, model, systemPrompt ?? "", baseRequest.tools, effort])).digest("hex");
+          .update(JSON.stringify([activeProviderName, activeModel, systemPrompt ?? "", baseRequest.tools, effort])).digest("hex");
         conversation.prepareThinkingPrefix?.(prefix);
         baseRequest.messages = conversation.getMessages();
-        const providerRequest = leanContext?.dispatch(baseRequest, provider.name, prefix) ?? baseRequest;
+        const providerRequest = leanContext?.dispatch(baseRequest, activeProviderName, prefix) ?? baseRequest;
         attribution?.onRequest(attributeRequest({
           systemPrompt, systemPromptSegments: attribution.systemPromptSegments,
           tools: providerRequest.tools, isMcpTool: mcpToolMatcher(),
@@ -992,7 +1031,7 @@ export async function* runAgentLoop(
 
             case "usage":
               activeAttempt?.recordUsage(event);
-              requestInputTokens += event.inputTokens + (provider.reportsCachedInputSeparately?.(model)
+              requestInputTokens += event.inputTokens + (provider.reportsCachedInputSeparately?.(activeModel)
                 ? (event.cacheReadTokens ?? 0) + (event.cacheWriteTokens ?? 0) : 0);
               if (requestInputTokens > 0) conversation.setReportedInputTokens?.(requestInputTokens);
               yield { type: "usage", inputTokens: event.inputTokens, outputTokens: event.outputTokens, cacheReadTokens: event.cacheReadTokens, cacheWriteTokens: event.cacheWriteTokens };
@@ -1001,6 +1040,26 @@ export async function* runAgentLoop(
             case "message_end":
               stopReason = event.stopReason;
               break;
+
+            case "failover": {
+              activeProviderName = event.to.provider;
+              activeModel = event.to.model;
+              finishMainAttempt("error");
+              activeAttempt = startStreamAttempt("retry", {
+                originPhase: attemptOriginPhase,
+                retryNumber: ++retryNumber,
+              });
+              requestInputTokens = 0;
+              if (optimizationPolicy.mode === "lean" && leanFeatureEnabled(optimizationPolicy, "context")) {
+                const contextOptions = params.leanContext;
+                const pricing = contextOptions?.exactRoutePricing
+                  ? contextOptions.exactRoutePricing(activeProviderName, activeModel)
+                  : resolveLeanCachePricing(activeProviderName, activeModel, effort);
+                leanContext = new LeanContextCache(pricing, contextOptions?.onSignal);
+              }
+              yield event;
+              break;
+            }
 
             case "retry": {
               const backoffMs = event.delayMs ?? (() => {

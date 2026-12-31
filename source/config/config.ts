@@ -58,6 +58,8 @@ export interface AgavConfig {
   fastModel?: ModelChoice;
   /** Model that `/deep` switches to instead of the provider's built-in default. */
   deepModel?: ModelChoice;
+  /** Secondary model/provider used after failover-worthy provider errors. */
+  fallbackModel?: string;
   anthropicApiKey?: string;
   openaiApiKey?: string;
   openrouterApiKey?: string;
@@ -366,6 +368,11 @@ export const PROJECT_CONFIG_TEMPLATE = {
     description: "Model that /deep switches to: a model identifier, or an object that maps providers to model identifiers. Providers without an entry use Agav's default.",
     type: "string | object",
     eg: { ollama: "qwen3.8:27b" },
+  },
+  fallbackModel: {
+    description: "Secondary model used after failover-worthy provider errors (429, 529, outages, network failures). Accepts a model ID, the fast/deep alias, or a provider-qualified model such as openai:gpt-5.4-mini.",
+    type: "string",
+    eg: "openai:gpt-5.4-mini",
   },
   effort: {
     description: "Reasoning effort requested from models that support it.",
@@ -760,6 +767,11 @@ function applyUserOptimizationMode(config: AgavConfig, userConfig: Partial<AgavC
 function sanitizeConfig(merged: AgavConfig): void {
   if (merged.openaiChatOutputLimitField !== "max_tokens" && merged.openaiChatOutputLimitField !== "max_completion_tokens") {
     delete merged.openaiChatOutputLimitField;
+  }
+  if (typeof merged.fallbackModel === "string" && merged.fallbackModel.trim()) {
+    merged.fallbackModel = merged.fallbackModel.trim();
+  } else {
+    delete merged.fallbackModel;
   }
   if (merged.providerIdleTimeout !== undefined) {
     merged.providerIdleTimeout = validateProviderIdleTimeout(merged.providerIdleTimeout);
