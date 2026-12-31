@@ -1104,6 +1104,7 @@ export async function main() {
     $ agav sessions list [--json] [-n N]  List saved sessions, most recent first
     $ agav sessions show <id-or-prefix> [--json]  Show saved session metadata
     $ agav sessions export <id|--all> [-o path] [--sanitize] [--format jsonl|openai]  Export training JSONL
+    $ agav sessions rename <id-or-prefix> <name>  Rename a saved session
     $ agav sessions delete <id> [--dry-run]  Delete a saved session (alias: rm)
     $ agav mcp list [--json]       List configured MCP servers without connecting
     $ agav mcp auth <name>         Sign in to an OAuth-protected MCP server

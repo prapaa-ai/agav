@@ -1,4 +1,4 @@
-import { listSessions, deleteSession, restoreSessionImages, type SessionRecord } from "../config/history.js";
+import { listSessions, deleteSession, renameSession, restoreSessionImages, type SessionRecord } from "../config/history.js";
 import { buildOpenAISftRecord, describeMissingReasoning, formatOpenAISftJsonl, writeSftJsonlFile, type OpenAISftRecord } from "../utils/sft-export.js";
 import { readSessionTranscript } from "../config/session-transcript.js";
 import { stripVTControlCharacters } from "node:util";
@@ -253,6 +253,59 @@ async function runSessionsList(args: string[]): Promise<number> {
   }
 }
 
+const RENAME_USAGE = "Usage: agav sessions rename <id-or-prefix> <name>\n";
+
+async function runSessionsRename(args: string[]): Promise<number> {
+  const option = args.find((arg) => arg.startsWith("-"));
+  if (option !== undefined) {
+    console.error(`\nError: Unknown option '${safe(option)}'\n${RENAME_USAGE}`);
+    return 1;
+  }
+  if (args.length > 2) {
+    console.error(`\nError: Unexpected argument '${safe(args[2]!)}'. Quote a name that contains spaces.\n${RENAME_USAGE}`);
+    return 1;
+  }
+
+  const id = args[0]?.trim();
+  if (!id) {
+    console.error(`\nError: No session ID provided.\n${RENAME_USAGE}`);
+    return 1;
+  }
+
+  // Save the name without terminal controls, so every place that lists it shows what is printed here.
+  const name = safe(args[1] ?? "").trim();
+  if (!name) {
+    console.error(`\nError: Provide a non-empty session name.\n${RENAME_USAGE}`);
+    return 1;
+  }
+
+  const sessions = await listSessions(id);
+  const exact = sessions.find((s) => s.id === id);
+  const matching = exact ? [exact] : sessions.filter((s) => s.id.startsWith(id));
+  if (matching.length === 0) {
+    console.error(`\nError: Session '${safe(id)}' not found.\n`);
+    return 1;
+  }
+  if (matching.length > 1) {
+    console.error(`\nError: Ambiguous session ID prefix '${safe(id)}' matches ${matching.length} sessions.\n`);
+    return 1;
+  }
+
+  const targetId = matching[0]!.id;
+  try {
+    if (!(await renameSession(targetId, name))) {
+      console.error(`\nError: Failed to rename session '${safe(targetId)}'.\n`);
+      return 1;
+    }
+  } catch (error) {
+    console.error(`\nError: Failed to rename session '${safe(targetId)}': ${safe(error instanceof Error ? error.message : String(error))}\n`);
+    return 1;
+  }
+
+  console.log(`\n✓ Renamed session ${safe(targetId)} to "${name}"\n`);
+  return 0;
+}
+
 /**
  * Handle `agav sessions <command> [args]`
  */
@@ -265,6 +318,9 @@ export async function runSessionsCommand(
   }
   if (command === "list") {
     return runSessionsList(args);
+  }
+  if (command === "rename") {
+    return runSessionsRename(args);
   }
 
   // `--json` is only accepted by `show` and `--dry-run` only by `delete`/`rm`;
@@ -282,7 +338,7 @@ export async function runSessionsCommand(
 
   if (!command) {
     console.error("\nUsage: agav sessions <command> [args]");
-    console.error("Commands: list, show, export, delete (alias: rm)\n");
+    console.error("Commands: list, show, export, rename, delete (alias: rm)\n");
     return 1;
   }
 
@@ -346,7 +402,7 @@ export async function runSessionsCommand(
 
     default: {
       console.error(`\nError: Unknown sessions command '${command}'.`);
-      console.error("Usage: agav sessions <list|show|export|delete|rm> [args]\n");
+      console.error("Usage: agav sessions <list|show|export|rename|delete|rm> [args]\n");
       return 1;
     }
   }
