@@ -24,7 +24,7 @@ Agav resolves `@mentions` within the current working directory only. Absolute pa
 
 Text files are included directly when they are small enough. If a mentioned text file exceeds 500 lines or 100KB, Agav replaces the full contents with a structure outline and warning instead of silently flooding model context. In the terminal UI, `@` paths support Tab completion, including directory completion with a trailing `/`.
 
-Directory mentions are supported through `@mentions` only, not through `read_file`. Directory context is non-recursive: Agav inspects immediate files only, includes at most 20 files, and shows at most 100 lines per text file.
+Directory mentions are supported through `@mentions` only, not through `read_file`. Directory context is non-recursive: Agav inspects immediate files only, includes at most 20 files, and shows at most 100 lines per text file and 100KB in total. The heading of a file that was cut says how many of its lines are shown, such as `showing 100 of 250 lines`.
 
 ## Documents and images
 

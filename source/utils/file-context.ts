@@ -88,6 +88,7 @@ export async function resolveMentionPath(path: string, cwd: string): Promise<str
 
 const MAX_DIR_FILES = 20;
 const MAX_DIR_FILE_LINES = 100;
+const DIR_BYTES_WARNING = "Directory has more than 100KB of text; the rest was omitted.";
 
 export async function readDirectoryContext(dirPath: string, options: FileContextOptions = {}): Promise<FileContextResult> {
   const { readdir } = await import("node:fs/promises");
@@ -109,6 +110,8 @@ export async function readDirectoryContext(dirPath: string, options: FileContext
   const sections: string[] = [];
   const warnings: string[] = [];
   let totalSize = 0;
+  let remainingBytes = MAX_MENTION_BYTES;
+  let cut = false;
   const included = files.slice(0, MAX_DIR_FILES);
   if (files.length > MAX_DIR_FILES) {
     warnings.push(`Directory has ${files.length} files; showing first ${MAX_DIR_FILES}.`);
@@ -127,14 +130,19 @@ export async function readDirectoryContext(dirPath: string, options: FileContext
         sections.push(`--- ${file.name} (binary, ${file.size} bytes) ---\n[Binary file skipped]`);
         continue;
       }
-      const result = await readLineRange(file.path, 1, MAX_DIR_FILE_LINES);
-      const truncNote = result.total > MAX_DIR_FILE_LINES ? ` (showing ${MAX_DIR_FILE_LINES} of ${result.total} lines)` : "";
-      sections.push(`--- ${file.name}${truncNote} ---\n${result.text}`);
+      const { lines, total } = await readFirstLines(file.path, MAX_DIR_FILE_LINES, remainingBytes);
+      const text = lines.join("\n");
+      const truncNote = total > lines.length ? ` (showing ${lines.length} of ${total} lines)` : "";
+      if (truncNote) cut = true;
+      if (lines.length < Math.min(total, MAX_DIR_FILE_LINES) && !warnings.includes(DIR_BYTES_WARNING)) warnings.push(DIR_BYTES_WARNING);
+      remainingBytes -= Buffer.byteLength(text, "utf8");
+      sections.push(`--- ${file.name}${truncNote} ---\n${text}`);
     } catch {
       sections.push(`--- ${file.name} ---\n[Could not read file]`);
     }
   }
 
+  if (cut) sections.push("Use read_file with start_line/end_line to read the rest of a file.");
   const output = `<directory_context path="${dirPath}" files="${files.length}">\n${sections.join("\n\n")}\n</directory_context>`;
   return { path: dirPath, kind: "text", output, contentBlocks: [{ type: "text", text: output }], warnings, size: totalSize };
 }
@@ -164,6 +172,21 @@ async function countLines(path: string): Promise<number> {
   const lines = createInterface({ input, crlfDelay: Infinity });
   for await (const _line of lines) count++;
   return count;
+}
+
+/** The first lines of a text file that fit in both limits, and how many lines it has. */
+async function readFirstLines(path: string, maxLines: number, maxBytes: number): Promise<{ lines: string[]; total: number }> {
+  const first: string[] = [];
+  let total = 0;
+  let bytes = 0;
+  const input = createReadStream(path, { encoding: "utf8" });
+  for await (const line of createInterface({ input, crlfDelay: Infinity })) {
+    total++;
+    if (total > maxLines || bytes > maxBytes) continue;
+    bytes += Buffer.byteLength(line, "utf8") + 1;
+    if (bytes <= maxBytes) first.push(line);
+  }
+  return { lines: first, total };
 }
 
 async function readLineRange(path: string, startLine = 1, endLine?: number): Promise<{ text: string; total: number; truncated: boolean }> {
