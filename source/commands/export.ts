@@ -81,8 +81,15 @@ function projectMessages(messages: Message[], sanitize: boolean) {
   return { messages: projected, omissions, text };
 }
 
+/** The first 500 code units, or one less where that would cut a surrogate pair in two. */
+function previewOf(text: string): string {
+  const cut = /[\uD800-\uDBFF]/.test(text.charAt(499)) && /[\uDC00-\uDFFF]/.test(text.charAt(500));
+  return text.slice(0, cut ? 499 : 500);
+}
+
 function quotedCode(text: string): string {
-  text = text.replace(/\r\n/g, "\n");
+  // Markdown ends a line at a lone carriage return too.
+  text = text.replace(/\r\n?/g, "\n");
   // Use a fence longer than any backtick run in the retained tool text.
   let length = 3;
   for (const run of text.matchAll(/`+/g)) length = Math.max(length, run[0].length + 1);
@@ -130,7 +137,7 @@ function markdown(messages: ExportMessage[], model: string, provider: string, ex
         if (full) {
           lines.push(quotedCode(toolResultText(tr).join("\n")));
         } else {
-          lines.push(quotedCode((tr.toolResult ?? "").slice(0, 500)));
+          lines.push(quotedCode(previewOf(tr.toolResult ?? "")));
         }
       }
     } else if (msg.role === "assistant") {
