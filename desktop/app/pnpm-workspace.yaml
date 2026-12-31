@@ -1,8 +1,8 @@
 packages: []
 
 overrides:
-  tar: ">=8.0.2"
-  minimatch: ">=11.0.8"
+  tar: ">=8.2.2"
+  minimatch: ">=11.0.25"
   semver: ">=7.8.6"
   truncate-utf8-bytes: "npm:unicode-byte-truncate@1.0.0"
 
