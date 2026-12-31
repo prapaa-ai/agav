@@ -2,6 +2,7 @@ import { request as httpRequest, type IncomingMessage } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { pipeline } from "node:stream";
 import { createGunzip, createInflate, createBrotliDecompress } from "node:zlib";
+import { ResponseDecoder } from "../utils/response-text.js";
 import { assertSafeUrl, pinnedLookup, UnsafeUrlError } from "../utils/safe-url.js";
 import { tempOutputManager, type TemporaryOutput } from "../utils/temp-output.js";
 import type { ToolDefinition, ToolResult } from "./types.js";
@@ -344,7 +345,9 @@ export const fetchUrlTool: ToolDefinition = {
         // Only the status is useful for HEAD; release the stream without reading it.
         try { await res.cancel(); } catch { }
       } else if (res.body) {
-        const decoder = new TextDecoder();
+        const names = res.rawHeaders ?? [];
+        const type = names.findIndex((name, index) => index % 2 === 0 && name.toLowerCase() === "content-type");
+        const decoder = new ResponseDecoder(type < 0 ? undefined : names[type + 1]);
         let received = 0;
         let cancelled = false;
         try {
@@ -352,7 +355,7 @@ export const fetchUrlTool: ToolDefinition = {
             const remaining = MAX_RESPONSE_BYTES - received;
             const accepted = value.subarray(0, remaining);
             received += accepted.length;
-            capture.capture(decoder.decode(accepted, { stream: true }));
+            capture.capture(decoder.decode(accepted));
             if (value.length > remaining || capture.partial) {
               capture.partial = true;
               cancelled = true;

@@ -210,7 +210,7 @@ The buffered runners used by some integrations still enforce their own output-bu
 
 ## HTTP responses
 
-`fetch_url` supports GET (default), HEAD, POST, PUT, PATCH, and DELETE, with optional headers and body. It streams the response as decoded text, including raw HTML, with a 30-second request timeout. Once started, it does not consume the turn cancellation signal; Esc does not immediately stop that request or undo a POST or other server-side action. Small results include the HTTP status and body unchanged; above **38,000 decoded UTF-8 bytes**, a response log and bounded head/tail preview are used.
+`fetch_url` supports GET (default), HEAD, POST, PUT, PATCH, and DELETE, with optional headers and body. It streams the response as decoded text, including raw HTML, with a 30-second request timeout. The charset comes from the `Content-Type` header or from the page itself, and is UTF-8 when neither names one. Once started, it does not consume the turn cancellation signal; Esc does not immediately stop that request or undo a POST or other server-side action. Small results include the HTTP status and body unchanged; above **38,000 decoded UTF-8 bytes**, a response log and bounded head/tail preview are used.
 
 Set `include_headers: true` to include response headers before the body. The default is `false`. Repeated fields stay on separate lines. Credential headers, including `Set-Cookie`, are redacted, and the block is capped at **8,000 UTF-8 bytes** of header lines with a truncation marker. Control characters in the reason phrase and displayed headers are escaped.
 
