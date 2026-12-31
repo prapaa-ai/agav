@@ -142,3 +142,36 @@ it("keeps matrix brackets aligned at the start of a streaming reply", async () =
   const text = String.raw`\[\begin{bmatrix}1&2\\3&4\end{bmatrix}\]`;
   await expectResponse({ text }, "  ⎡ 1  2 ⎤\n  ⎣ 3  4 ⎦");
 });
+
+it("formats reasoning only while its preview is visible", async () => {
+  const stdout = Object.assign(new PassThrough(), { columns: 80, rows: 24, isTTY: true });
+  let output = "";
+  stdout.on("data", (chunk) => { output += chunk.toString(); });
+  const element = (props: Partial<ComponentProps<typeof StreamingResponse>>) => createElement(StreamingResponse, {
+    text: "", thinkingText: "", isLoading: true, showThinking: false, ...props,
+  });
+  const instance = render(element({}), { stdout: stdout as unknown as NodeJS.WriteStream, patchConsole: false, exitOnCtrlC: false });
+  const lexed = vi.spyOn(Lexer, "lex");
+  const latest = `${"x".repeat(1200)} latest **reasoning**`;
+  const show = async (props: Partial<ComponentProps<typeof StreamingResponse>>) => {
+    output = "";
+    instance.rerender(element(props));
+    await instance.waitUntilRenderFlush();
+    return stripAnsi(output);
+  };
+  try {
+    await show({ thinkingText: "early reasoning" });
+    expect(await show({ thinkingText: latest })).toContain(`(${latest.length.toLocaleString("en-US")} chars)`);
+    expect(lexed).not.toHaveBeenCalled();
+
+    expect(await show({ thinkingText: latest, showThinking: true })).toContain("latest reasoning");
+    expect(lexed).toHaveBeenCalled();
+
+    lexed.mockClear();
+    await show({ thinkingText: `${latest} more`, showThinking: false });
+    expect(lexed).not.toHaveBeenCalled();
+  } finally {
+    lexed.mockRestore();
+    instance.unmount();
+  }
+});
