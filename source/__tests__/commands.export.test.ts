@@ -87,6 +87,41 @@ describe("export command", () => {
     expect(open).toHaveBeenCalledWith(expect.stringMatching(/\.md$/), "wx", 0o600);
   });
 
+  it("keeps every line of a tool result inside its quoted code block", async () => {
+    const input = messages();
+    input[2].content[0].toolResult = "# Title\n```sh\nls\n```\nlast line";
+    await exportCommand.execute("", context(input));
+    expect(output()).toContain([
+      "> **Tool Result** (call-1): OK",
+      "> ````", "> # Title", "> ```sh", "> ls", "> ```", "> last line", "> ````", "",
+    ].join("\n"));
+  });
+
+  it.each(["", "--full"])("keeps every kind of line break inside the quoted code block (%j)", async (args) => {
+    const input = messages();
+    input[2].content[0].toolResult = "first\r# Heading\r\n- item\n```sh\rls\r\n```\r\rlast line";
+    await exportCommand.execute(args, context(input));
+    expect(output()).toContain([
+      "> **Tool Result** (call-1): OK",
+      "> ````", "> first", "> # Heading", "> - item", "> ```sh", "> ls", "> ```", "> ", "> last line", "> ````", "",
+    ].join("\n"));
+    expect(output()).not.toContain("\r");
+  });
+
+  it.each([
+    ["crosses the limit", 499, "x".repeat(499)],
+    ["ends at the limit", 498, "x".repeat(498) + "😀"],
+  ])("does not cut an emoji that %s of the preview", async (_, before, preview) => {
+    const input = messages();
+    input[2].content[0].toolResult = "x".repeat(before) + "😀" + "y".repeat(10);
+    await exportCommand.execute("", context(input));
+    expect(output()).toContain(`> \`\`\`\n> ${preview}\n> \`\`\`\n`);
+    expect(output()).not.toMatch(/\p{Surrogate}/u);
+    write.mockClear();
+    await exportCommand.execute("--full", context(input));
+    expect(output()).toContain(`> ${"x".repeat(before)}😀${"y".repeat(10)}\n`);
+  });
+
   it("preserves JSON data, ordering and session usage without Markdown truncation", async () => {
     const input = messages();
     input[1].content[1].toolInput = { text: "x".repeat(800), number: 1, bool: false, nil: null, array: ["one"] };
@@ -362,7 +397,7 @@ describe("export command", () => {
       expect(json().messages[2].content[0].toolResult).toBe("api_key:\r\npassword: ***REDACTED***");
     } else {
       expect(output()).toContain('OPENAI_API_KEY=\nCLIENT_SECRET = "***REDACTED***"');
-      expect(output()).toContain("api_key:\r\npassword: ***REDACTED***");
+      expect(output()).toContain("> api_key:\n> password: ***REDACTED***\n");
     }
   });
 
