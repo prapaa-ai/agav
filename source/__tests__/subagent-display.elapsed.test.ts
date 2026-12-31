@@ -86,6 +86,32 @@ describe("SubagentDisplay elapsed time", () => {
     expect(noTools).toContain("Explore (5s) — boom");
   });
 
+  it("shows model and token usage on failed subagent rows when reported", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: NOW });
+    const withUsage = await renderText(h(SubagentDisplay, {
+      progress: progress({
+        status: "error",
+        model: "claude-sonnet-4-5",
+        error: "provider timed out",
+        tokenUsage: { inputTokens: 1200, outputTokens: 300, cacheReadTokens: 400 },
+      }),
+    }));
+    expect(withUsage).toContain("Explore · claude-sonnet-4-5 (12m 34s · 3 tools · 1.2k ↑ 300 ↓ 400 ⇢) — provider timed out");
+
+    const beforeResponse = await renderText(h(SubagentDisplay, {
+      progress: progress({
+        status: "error",
+        error: "network error",
+        totalToolCalls: 0,
+        startedAt: NOW - 5_000,
+        tokenUsage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 },
+      }),
+    }));
+    expect(beforeResponse).toContain("Explore (5s) — network error");
+    expect(beforeResponse).not.toContain("↑");
+    expect(beforeResponse).not.toContain("· )");
+  });
+
   it("formats the elapsed time in the inspector header", async () => {
     vi.useFakeTimers({ toFake: ["Date"], now: NOW });
     const detail = await renderText(h(SubagentDisplay, { progress: progress({ status: "done" }), mode: "detail" }));
