@@ -1,23 +1,23 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { editFileTool } from "../tools/file-edit.js";
 import { computeDiff } from "../utils/diff.js";
-import { pushUndo } from "../utils/undo.js";
-
-vi.mock("../utils/undo.js", () => ({ pushUndo: vi.fn().mockResolvedValue(undefined) }));
+import { getUndoStack, performUndo } from "../utils/undo.js";
 
 const original = "first\n  target\nsecond\n  target\n";
 let temp: string;
 let path: string;
 beforeEach(async () => {
-  vi.clearAllMocks();
   temp = await mkdtemp(join(tmpdir(), "agav-file-edit-"));
   path = join(temp, "sample.txt");
   await writeFile(path, original);
 });
 afterEach(async () => {
+  while (await performUndo()) {
+    // drain shared module state
+  }
   await rm(temp, { recursive: true, force: true });
 });
 
@@ -52,7 +52,7 @@ describe("edit_file on a file that is not UTF-8", () => {
     const result = await editFileTool.execute({ path, old_string: "price 3", new_string: "price 3 \u20ac" });
     expect(result).toEqual({ output: expect.stringContaining("not a UTF-8 file"), isError: true });
     expect(await readFile(path)).toEqual(latin1);
-    expect(pushUndo).not.toHaveBeenCalled();
+    expect(getUndoStack()).toEqual([]);
   });
 
   it("replaces every match and keeps the other bytes", async () => {
@@ -67,7 +67,7 @@ describe("edit_file on a file that is not UTF-8", () => {
     const result = await editFileTool.execute({ path, old_string: "\xe9", new_string: "\u20ac", replace_all: true });
     expect(result).toEqual({ output: expect.stringContaining("not a UTF-8 file"), isError: true });
     expect(await readFile(path)).toEqual(latin1);
-    expect(pushUndo).not.toHaveBeenCalled();
+    expect(getUndoStack()).toEqual([]);
   });
 
   it("still writes UTF-8 with its byte order mark", async () => {
@@ -86,7 +86,7 @@ describe("edit_file occurrence selection", () => {
       { type: "remove", lineNo: 4, text: "  target" },
       { type: "add", lineNo: 4, text: "  fixed" },
     ]));
-    expect(pushUndo).toHaveBeenCalledExactlyOnceWith(path, "edit_file");
+    expect(getUndoStack()).toEqual([expect.objectContaining({ path, tool: "edit_file" })]);
   });
 
   it.each([undefined, 0, -1, 2.5, "2", null, 3, Number.MAX_SAFE_INTEGER + 1])(
@@ -95,7 +95,7 @@ describe("edit_file occurrence selection", () => {
       const result = await editFileTool.execute({ path, old_string: "  target", new_string: "  fixed", occurrence });
       expect(result.isError).toBe(true);
       expect(await readFile(path, "utf-8")).toBe(original);
-      expect(pushUndo).not.toHaveBeenCalled();
+      expect(getUndoStack()).toEqual([]);
     },
   );
 
@@ -129,7 +129,7 @@ describe("edit_file replace_all", () => {
       output: `${path} (replaced 2 occurrences)`, isError: false, diffLines: computeDiff(original, updated),
     });
     expect(await readFile(path, "utf-8")).toBe(updated);
-    expect(pushUndo).toHaveBeenCalledExactlyOnceWith(path, "edit_file");
+    expect(getUndoStack()).toEqual([expect.objectContaining({ path, tool: "edit_file" })]);
   });
 
   it("does not match again inside the replacement", async () => {
@@ -147,6 +147,6 @@ describe("edit_file replace_all", () => {
     const result = await editFileTool.execute({ path, old_string: "  target", new_string: "  fixed", ...extra });
     expect(result).toMatchObject({ isError: true, output: expect.stringContaining(message) });
     expect(await readFile(path, "utf-8")).toBe(original);
-    expect(pushUndo).not.toHaveBeenCalled();
+    expect(getUndoStack()).toEqual([]);
   });
 });

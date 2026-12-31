@@ -1,8 +1,8 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { MAX_TOOL_OUTPUT_BYTES, MAX_TOOL_OUTPUT_LINES } from "../utils/tool-output.js";
 import type { ToolDefinition, ToolResult } from "./types.js";
-import { pushUndo } from "../utils/undo.js";
+import { writeTracked } from "../utils/tracked-write.js";
 import { withFileMutationLock } from "../utils/file-mutation-lock.js";
 
 function isCellBound(value: unknown): value is number {
@@ -334,8 +334,7 @@ export const editNotebookTool: ToolDefinition = {
 
         // Jupyter ends the file with a newline; keep it, so that an edit does not change the last line too.
         const updated = JSON.stringify(nb, null, 1) + (raw.endsWith("\n") ? "\n" : "");
-        await pushUndo(filePath, "edit_notebook");
-        await writeFile(filePath, updated, "utf-8");
+        await writeTracked(filePath, "edit_notebook", updated);
         return { output: `Updated cell ${cellIdx + 1} in ${filePath}`, isError: false };
       }, context?.signal);
     } catch (err) {
