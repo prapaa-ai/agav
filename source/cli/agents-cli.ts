@@ -7,18 +7,37 @@ import { installAgent, uninstallAgent } from "../agents/installer.js";
 import { setAgentEnabled, loadRegistry } from "../agents/agent-registry.js";
 
 /**
- * List installed agents
+ * List installed agents grouped by origin. With `--json`, print one array of
+ * `{ name, origin, description, enabled, tools }` instead (`[]` when empty).
  */
 async function listAgents(args: string[] = []): Promise<number> {
   const separatorIndex = args.indexOf("--");
-  if (separatorIndex >= 0) {
-    args = [...args.slice(0, separatorIndex), ...args.slice(separatorIndex + 1)];
-  }
+  const optionArgs = separatorIndex < 0 ? args : args.slice(0, separatorIndex);
+  const operands = separatorIndex < 0 ? [] : args.slice(separatorIndex + 1);
+  const json = optionArgs.includes("--json");
+  args = [...optionArgs.filter((arg) => arg !== "--json"), ...operands];
   if (args.length > 0) {
     console.error(`\nError: Unexpected argument '${args[0]}'\n`);
     return 1;
   }
   const agents = await loadAgents();
+
+  // Group by origin
+  const bundled = agents.filter((a) => a.origin === "bundled");
+  const global = agents.filter((a) => a.origin === "global");
+  const project = agents.filter((a) => a.origin === "project");
+
+  if (json) {
+    const rows = [...bundled, ...global, ...project].map((agent) => ({
+      name: agent.alias || agent.manifest.name,
+      origin: agent.origin,
+      description: agent.manifest.description,
+      enabled: agent.manifest.enabled !== false,
+      tools: agent.tools.length,
+    }));
+    console.log(JSON.stringify(rows, null, 2));
+    return 0;
+  }
 
   if (agents.length === 0) {
     console.log("\nNo agents installed.\n");
@@ -26,11 +45,6 @@ async function listAgents(args: string[] = []): Promise<number> {
   }
 
   console.log("\nInstalled agents:\n");
-
-  // Group by origin
-  const bundled = agents.filter((a) => a.origin === "bundled");
-  const global = agents.filter((a) => a.origin === "global");
-  const project = agents.filter((a) => a.origin === "project");
 
   if (bundled.length > 0) {
     console.log("Bundled:");

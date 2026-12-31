@@ -189,6 +189,7 @@ agav job daemon status         # Exit 0 if running, 3 if not
 ```bash
 agav agents                            # Alias for agav agents list
 agav agents list                       # List installed agents grouped by origin
+agav agents list --json                # Machine-readable: [{ name, origin, description, enabled, tools }]
 agav agents install <url|path>         # Install from URL or local directory
 agav agents remove <name>              # Remove from disk
 agav agents enable <name>              # Enable a disabled agent
