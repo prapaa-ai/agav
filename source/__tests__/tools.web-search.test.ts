@@ -139,6 +139,35 @@ describe("tools/web_search", () => {
     });
   });
 
+  it("decodes the entities of a title and a snippet once", async () => {
+    const html =
+      '<a class="result__a" href="https://example.com/">What do &amp;lt; and &#38;gt; stand for?</a>' +
+      '<a class="result__snippet" href="#"><b>&amp;lt;</b> is &lt;&nbsp;&#x2014; &quot;it&#39;s&quot; &apos;&#x1F600;&apos; &euro; &#x110000; AT&T &; </a>';
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(html)));
+
+    await expect(search()).resolves.toEqual({
+      output: `1. What do &lt; and &gt; stand for?\n   https://example.com/\n   &lt; is < \u2014 "it's" '\u{1F600}' &euro; &#x110000; AT&T &;`,
+      isError: false,
+    });
+  });
+
+  it.each([
+    ["with status 202", '<form id="challenge-form"><div class="anomaly-modal__title">Unfortunately, bots use DuckDuckGo too.</div></form>', 202],
+    ["with status 200", '<form id="challenge-form"></form>', 200],
+    ["without a page", "", 202],
+  ])("reports a bot check %s as an error", async (_label, html, status) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(html, { status })));
+    const result = await search();
+    expect(result.isError).toBe(true);
+    expect(result.output).toContain("bot check");
+  });
+
+  it("keeps results that only mention the bot check", async () => {
+    const html = '<a class="result__a" href="https://example.com/">What is anomaly-modal?</a>';
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(html)));
+    await expect(search()).resolves.toMatchObject({ isError: false });
+  });
+
   it("reports no results when every redirect is undecodable", async () => {
     const html = '<a class="result__a" href="https://duckduckgo.com/l/?uddg=%ZZ&rut=x">Broken</a>';
     vi.stubGlobal("fetch", vi.fn(async () => new Response(html)));

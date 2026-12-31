@@ -6,6 +6,9 @@ export const SEARCH_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_RESULTS = 8;
 const MAX_RESULTS = 30;
 
+/** A puzzle that DuckDuckGo shows after too many searches, usually with status 202. */
+const CHALLENGE = /anomaly-modal|challenge-form/;
+
 export const webSearchTool: ToolDefinition = {
   schema: {
     name: "web_search",
@@ -61,6 +64,12 @@ export const webSearchTool: ToolDefinition = {
       const html = await res.text();
       const results = parseResults(html);
 
+      if (res.status === 202 || (results.length === 0 && CHALLENGE.test(html))) {
+        return {
+          output: "Search failed: DuckDuckGo asked for a bot check instead of answering. Try again later, or open a known page with fetch_url.",
+          isError: true,
+        };
+      }
       if (results.length === 0) {
         return { output: "No results found.", isError: false };
       }
@@ -127,15 +136,17 @@ function parseResults(html: string): SearchResult[] {
   return results;
 }
 
+const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
+
 function stripTags(html: string): string {
   return html
     .replace(/<[^>]+>/g, "")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#x27;/g, "'")
-    .replace(/&nbsp;/g, " ")
+    // In one pass: `&amp;lt;` is the text `&lt;`, not `<`.
+    .replace(/&(?:#x([\da-f]{1,6})|#(\d{1,7})|([a-z]+));/gi, (entity, hex?: string, decimal?: string, name?: string) => {
+      if (name) return Object.hasOwn(ENTITIES, name) ? ENTITIES[name]! : entity;
+      const code = hex ? Number.parseInt(hex, 16) : Number(decimal);
+      return code <= 0x10ffff ? String.fromCodePoint(code) : entity;
+    })
     .replace(/\s+/g, " ")
     .trim();
 }
