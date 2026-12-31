@@ -2,6 +2,7 @@ import { marked, type Tokens } from "marked";
 import type { SlashCommand, CommandResult, CommandContext } from "./types.js";
 import { isInternalUserMessage } from "../agent/internal-prompts.js";
 import { writeClipboard } from "../ink/termio/clipboard.js";
+import type { Message } from "../providers/types.js";
 
 /**
  * Every code token marked emits, in document order. Marked also emits indented
@@ -28,6 +29,42 @@ export function completeFencedBlocks(text: string): string[] {
   return codeBlocks(text).filter((block) => block.complete).map((block) => block.text);
 }
 
+function promptText(msg: Message): string | undefined {
+  // Automatic plan continuations stay visible in the transcript but were not typed by the user.
+  if (msg.role !== "user" || isInternalUserMessage(msg) || msg.autoContinuation) return undefined;
+  const modern = [msg.sourceText, msg.displayText];
+  let text = modern.find((value) => typeof value === "string" && value.trim());
+  if (text === undefined && !modern.some((value) => typeof value === "string")) {
+    text = msg.content.filter((block) => block.type === "text").map((block) => block.text).join("\n");
+  }
+  return text?.trim() ? text : undefined;
+}
+
+/**
+ * Tool-only turns have no copyable text and should not consume an index slot:
+ * without this, /copy 2 would land on a tool-only turn and report "no text"
+ * instead of reaching the previous real response.
+ */
+function responseText(msg: Message): string | undefined {
+  if (msg.role !== "assistant") return undefined;
+  const text = msg.content.filter((block) => block.type === "text").map((block) => block.text).join("\n");
+  return text.trim() ? text : undefined;
+}
+
+/** `count` covers the whole history only when `text` is undefined: the walk stops at the nth match. */
+function nthNewest(
+  messages: Message[],
+  n: number,
+  read: (msg: Message) => string | undefined,
+): { text?: string; count: number } {
+  let count = 0;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const text = read(messages[i]);
+    if (text !== undefined && ++count === n) return { text, count };
+  }
+  return { count };
+}
+
 /** Handles the /copy command. */
 export const copyCommand: SlashCommand = {
   name: "copy",
@@ -47,43 +84,23 @@ export const copyCommand: SlashCommand = {
       if ((index && !/^\d+$/.test(index)) || !Number.isSafeInteger(n) || n < 1) {
         return { type: "message", text: "Invalid prompt number. Expected a positive integer." };
       }
-      const prompts = messages.flatMap((msg) => {
-        // Automatic plan continuations stay visible in the transcript but were not typed by the user.
-        if (msg.role !== "user" || isInternalUserMessage(msg) || msg.autoContinuation) return [];
-        const modern = [msg.sourceText, msg.displayText];
-        let text = modern.find((value) => typeof value === "string" && value.trim());
-        if (text === undefined && !modern.some((value) => typeof value === "string")) {
-          text = msg.content.filter((block) => block.type === "text").map((block) => block.text).join("\n");
-        }
-        if (!text) return [];
-        return text.trim() ? [text] : [];
-      });
-      if (n > prompts.length) {
-        return { type: "message", text: prompts.length === 0
+      const { text, count } = nthNewest(messages, n, promptText);
+      if (text === undefined) {
+        return { type: "message", text: count === 0
           ? "Nothing to copy (no user prompts found)."
-          : `Nothing to copy (only ${prompts.length} user prompt${prompts.length === 1 ? "" : "s"} available).` };
+          : `Nothing to copy (only ${count} user prompt${count === 1 ? "" : "s"} available).` };
       }
-      writeClipboard(process.stdout, prompts[prompts.length - n]);
+      writeClipboard(process.stdout, text);
       return { type: "message", text: n === 1 ? "Copied last prompt to clipboard." : `Copied prompt - ${n} to clipboard.` };
     }
-    // Only count assistant turns that have at least one non-blank text block.
-    // Tool-only turns have no copyable text and should not consume an index slot:
-    // without this, /copy 2 would land on a tool-only turn and report "no text"
-    // instead of reaching the previous real response.
-    const assistantMessages = messages.filter(
-      (msg) =>
-        msg.role === "assistant" &&
-        msg.content.some((b) => b.type === "text" && b.text?.trim()),
-    );
+    const missing = (count: number): CommandResult => ({
+      type: "message",
+      text: count === 0
+        ? "Nothing to copy (no assistant messages found)."
+        : `Nothing to copy (only ${count} assistant message${count === 1 ? "" : "s"} available).`,
+    });
 
-    const noMessages: CommandResult = { type: "message", text: "Nothing to copy (no assistant messages found)." };
-    const copyingCode = /^code(?:\s|$)/.test(input);
-    // /copy code reports a bad block or response number even when there is no history.
-    if (assistantMessages.length === 0 && !copyingCode) {
-      return noMessages;
-    }
-
-    if (copyingCode) {
+    if (/^code(?:\s|$)/.test(input)) {
       const rest = input.slice("code".length).trim();
       const flag = /(?:^|\s)--response(?:\s+(.*))?$/.exec(rest);
       const index = flag ? rest.slice(0, flag.index).trim() : rest;
@@ -96,18 +113,10 @@ export const copyCommand: SlashCommand = {
       if (flag && (!/^\d+$/.test(response) || !Number.isSafeInteger(m) || m < 1)) {
         return { type: "message", text: "Invalid response number. Expected a positive integer." };
       }
-      if (assistantMessages.length === 0) {
-        return noMessages;
-      }
-      if (m > assistantMessages.length) {
-        return { type: "message", text: `Nothing to copy (only ${assistantMessages.length} assistant message${assistantMessages.length === 1 ? "" : "s"} available).` };
-      }
+      const { text, count } = nthNewest(messages, m, responseText);
+      if (text === undefined) return missing(count);
       const where = m === 1 ? "the latest response" : `response -${m}`;
-      const responseText = assistantMessages[assistantMessages.length - m].content
-        .filter((b) => b.type === "text")
-        .map((b) => b.text)
-        .join("\n");
-      const blocks = completeFencedBlocks(responseText);
+      const blocks = completeFencedBlocks(text);
       if (blocks.length === 0) {
         return { type: "message", text: `Nothing to copy (no complete fenced code blocks in ${where}).` };
       }
@@ -126,24 +135,17 @@ export const copyCommand: SlashCommand = {
     if (input) {
       const parsed = Number(input);
       if (!Number.isInteger(parsed) || parsed < 1) {
-        return { type: "message", text: "Invalid message number. Expected a positive integer." };
+        // An empty history is reported before a bad number.
+        const { count } = nthNewest(messages, 1, responseText);
+        return count === 0 ? missing(0) : { type: "message", text: "Invalid message number. Expected a positive integer." };
       }
       n = parsed;
     }
 
-    if (n > assistantMessages.length) {
-      return { type: "message", text: `Nothing to copy (only ${assistantMessages.length} assistant message${assistantMessages.length === 1 ? "" : "s"} available).` };
-    }
+    const { text, count } = nthNewest(messages, n, responseText);
+    if (text === undefined) return missing(count);
 
-    const targetMsg = assistantMessages[assistantMessages.length - n];
-    const textBlocks = targetMsg.content.filter((b) => b.type === "text");
-    const textToCopy = textBlocks.map((b) => b.text).join("\n");
-
-    if (!textToCopy.trim()) {
-      return { type: "message", text: "Selected assistant response contains no text." };
-    }
-
-    writeClipboard(process.stdout, textToCopy);
+    writeClipboard(process.stdout, text);
 
     return { 
       type: "message", 

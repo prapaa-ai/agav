@@ -338,6 +338,29 @@ describe("commands/copy", () => {
     expect(writeClipboardMock).not.toHaveBeenCalled();
   });
 
+  it("does not read messages older than the requested one", async () => {
+    const unread = (role: "user" | "assistant") => ({
+      role,
+      get content(): never { throw new Error("read an older message"); },
+      get sourceText(): never { throw new Error("read an older message"); },
+    }) as unknown as Message;
+    const context = createContext([
+      unread("user"),
+      unread("assistant"),
+      { role: "user", sourceText: "older prompt", content: [{ type: "text", text: "older prompt" }] },
+      { role: "assistant", content: [{ type: "text", text: "```\nolder a\n```\n\n```\nolder b\n```" }] },
+      { role: "user", sourceText: "latest prompt", content: [{ type: "text", text: "latest prompt" }] },
+      { role: "assistant", content: [{ type: "text", text: "```\nlatest\n```" }] },
+    ] as Message[]);
+
+    for (const args of ["", "code", "prompt", "prompt 2", "code 2 --response 2"]) {
+      await copyCommand.execute(args, context);
+    }
+    expect(writeClipboardMock.mock.calls.map((call) => call[1])).toEqual([
+      "```\nlatest\n```", "latest", "latest prompt", "older prompt", "older b",
+    ]);
+  });
+
   it("joins multiple text blocks correctly", async () => {
     const messages: Message[] = [
       { 
