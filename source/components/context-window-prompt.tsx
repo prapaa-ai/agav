@@ -82,9 +82,8 @@ export default function ContextWindowPrompt({ model, defaultValue, onSubmit }: P
         Unknown context window for {model}
       </Text>
       <Text dimColor>
-        This model was not found in its provider's catalog — likely a stealth or
-        unlisted model. Enter its real context window in tokens, or press {formatKeys("escape")} to
-        assume {defaultValue.toLocaleString()}.
+        The provider's catalog gives no context window for this model. Enter its
+        real context window in tokens, or press {formatKeys("escape")} to assume {defaultValue.toLocaleString()}.
       </Text>
       <Box marginTop={1}>
         <Text>Context window (tokens): </Text>

@@ -7,6 +7,9 @@ import type { SlashCommand, CommandResult, CommandContext } from "./types.js"
 import { type AgavConfig } from "../config/config.js";
 import { providerSetupHints, orgPolicyError } from "../config/startup.js";
 import { fetchVertexAIModels } from "../providers/vertex-ai.js";
+import {
+  configuredContextWindow, customOpenAIEndpoint, fetchOpenAICatalog, resolveOpenAIBaseURL,
+} from "../providers/openai-catalog.js";
 import { contextWindowSwitchWarning } from "./context-usage.js";
 import { loadRecentModels, recordRecentModel } from "../config/recent-models.js";
 import { parseMouseEvent, type ParsedMouse } from "../ink/parse-mouse.js";
@@ -89,51 +92,32 @@ async function fetchAnthropicModels(apiKey: string, state: ListingState): Promis
  */
 const PUBLIC_OPENAI_BASE_URL = "https://api.openai.com/v1";
 
-/**
- * Append `/models` to an OpenAI-compatible base URL with path/query-aware
- * semantics, matching the OpenAI SDK: the segment joins the pathname and any
- * query string is preserved. Naive concatenation would place `/models` inside a
- * query (e.g. `/v1?tenant=a` → `/v1?tenant=a/models`); this yields
- * `/v1/models?tenant=a`.
- */
-function openAIModelsURL(baseURL: string): string {
-  const url = new URL(baseURL);
-  url.pathname = `${url.pathname.replace(/\/+$/, "")}/models`;
-  return url.toString();
-}
-
 async function fetchOpenAIModels(
   apiKey: string | undefined,
   baseURL?: string,
   headers?: Record<string, string>,
+  contextWindows?: Record<string, number>,
 ): Promise<FetchedModel[]> {
-  try {
-    const base = baseURL ?? PUBLIC_OPENAI_BASE_URL;
-    const isPublicEndpoint = base === PUBLIC_OPENAI_BASE_URL;
-    const requestHeaders: Record<string, string> = { ...(headers ?? {}) };
-    const hasAuth = Object.keys(requestHeaders).some((k) => k.toLowerCase() === "authorization");
-    if (!hasAuth && apiKey) requestHeaders["Authorization"] = `Bearer ${apiKey}`;
-    const res = await fetch(openAIModelsURL(base), {
-      headers: requestHeaders,
-      signal: AbortSignal.timeout(5000),
-    });
-    if (!res.ok) return [];
-    const data = (await res.json()) as { data?: { id: string }[] };
-    return (data.data ?? [])
-      // The public OpenAI /models list includes non-chat models (tts, embeddings,
-      // legacy, …); filter to chat models by name there. A gateway returns the
-      // org's own curated catalog (e.g. `corp-coder`, `anthropic/claude-sonnet-4`),
-      // so its identifiers are preserved verbatim.
-      .filter((m) =>
-        !isPublicEndpoint ||
-        (/^(gpt-|o[0-9]|chatgpt)/.test(m.id) &&
-          !/transcribe|tts|realtime|image|search|embed|whisper|moderation|davinci|babbage|curie|instruct|ft:|audio/.test(m.id)),
-      )
-      .map((m) => ({ id: m.id, provider: "openai" }))
-      .sort((a, b) => a.id.localeCompare(b.id));
-  } catch {
-    return [];
-  }
+  const base = baseURL ?? PUBLIC_OPENAI_BASE_URL;
+  const isPublicEndpoint = base === PUBLIC_OPENAI_BASE_URL;
+  const endpoint = customOpenAIEndpoint(base);
+  return (await fetchOpenAICatalog(base, apiKey, headers) ?? [])
+    // The public OpenAI /models list includes non-chat models (tts, embeddings,
+    // legacy, …); filter to chat models by name there. A gateway returns the
+    // org's own curated catalog (e.g. `corp-coder`, `anthropic/claude-sonnet-4`),
+    // so its identifiers are preserved verbatim.
+    .filter((m) =>
+      !isPublicEndpoint ||
+      (/^(gpt-|o[0-9]|chatgpt)/.test(m.id) &&
+        !/transcribe|tts|realtime|image|search|embed|whisper|moderation|davinci|babbage|curie|instruct|ft:|audio/.test(m.id)),
+    )
+    .map((m) => ({
+      id: m.id,
+      provider: "openai",
+      contextWindow: (endpoint && configuredContextWindow(contextWindows, m.id))
+        ?? (endpoint === "gateway" ? m.contextWindow : undefined),
+    }))
+    .sort((a, b) => a.id.localeCompare(b.id));
 }
 
 async function fetchOpenRouterModels(apiKey: string): Promise<FetchedModel[]> {
@@ -322,14 +306,16 @@ export async function fetchAvailableModels(
   };
 
   const {
-    anthropicApiKey, openaiApiKey, openaiBaseURL, openaiHeaders, openrouterApiKey, nvidiaApiKey,
+    anthropicApiKey, openaiApiKey, openaiHeaders, openaiContextWindows, openrouterApiKey, nvidiaApiKey,
     deepseekApiKey, geminiApiKey, vertexAICredentialsPath, vertexAILocation,
   } = config;
   if (anthropicApiKey) list("anthropic", [anthropicApiKey], (state) => fetchAnthropicModels(anthropicApiKey, state));
   // OpenAI discovery runs when a personal key exists OR the org provides gateway
   // auth; the latter queries the configured gateway with its injected headers.
   if (openaiApiKey || config.openaiGatewayAuth) {
-    list("openai", [openaiApiKey, openaiBaseURL, openaiHeaders], () => fetchOpenAIModels(openaiApiKey, openaiBaseURL, openaiHeaders));
+    const openaiBaseURL = resolveOpenAIBaseURL(config.openaiBaseURL);
+    list("openai", [openaiApiKey, openaiBaseURL, openaiHeaders, openaiContextWindows],
+      () => fetchOpenAIModels(openaiApiKey, openaiBaseURL, openaiHeaders, openaiContextWindows));
   }
   if (openrouterApiKey) list("openrouter", [openrouterApiKey], () => fetchOpenRouterModels(openrouterApiKey));
   if (nvidiaApiKey) list("nvidia", [nvidiaApiKey], () => fetchNvidiaModels(nvidiaApiKey));

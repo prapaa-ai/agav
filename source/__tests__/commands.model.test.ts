@@ -751,6 +751,35 @@ describe("commands/model", () => {
     expect(requestedUrl).toBe("https://gateway.corp/v1/models?tenant=team-a");
   });
 
+  it("lists the gateway's context windows, with configured ones first, from OPENAI_BASE_URL too", async () => {
+    const requests: string[] = [];
+    globalThis.fetch = vi.fn(async (input: any) => {
+      requests.push(String(input));
+      return {
+        ok: true,
+        json: async () => ({
+          data: String(input).includes("gateway.corp")
+            ? [{ id: "a", max_model_len: 32_768 }, { id: "b", context_length: 8_192 }, { id: "c" }, null, { id: 7 }]
+            : [],
+        }),
+      } as any;
+    }) as any;
+    vi.stubEnv("OPENAI_BASE_URL", "https://gateway.corp/v1");
+    try {
+      const { models } = await fetchAvailableModels({
+        ...createContext({ openaiApiKey: "gateway-key", openaiContextWindows: { b: 64_000 } }).config,
+      });
+      expect(models.filter((m) => m.provider === "openai")).toEqual([
+        { id: "a", provider: "openai", contextWindow: 32_768 },
+        { id: "b", provider: "openai", contextWindow: 64_000 },
+        { id: "c", provider: "openai" },
+      ]);
+      expect(requests.some((url) => url.includes("api.openai.com"))).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("returns every provider for an ambiguous model so startup can prompt for a choice", async () => {
     stubFetch(["shared-model"], ["shared-model"]);
 

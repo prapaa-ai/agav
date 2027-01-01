@@ -115,6 +115,8 @@ describe("-c/--config flag parsing", () => {
     { argv: ["-c", "fastModel=llama3.2:3b"], expected: { path: ["fastModel"], value: "llama3.2:3b" } },
     { argv: ["-c", 'deepModel={"ollama":"qwen3.8:27b"}'], expected: { path: ["deepModel"], value: { ollama: "qwen3.8:27b" } } },
     { argv: ["-c", "fastModel.vertex-ai=vertex/x"], expected: { path: ["fastModel", "vertex-ai"], value: "vertex/x" } },
+    { argv: ["-c", 'openaiContextWindows={"vendor/model-1.5":131072}'], expected: { path: ["openaiContextWindows"], value: { "vendor/model-1.5": 131072 } } },
+    { argv: ["-c", "openaiContextWindows.vendor/model-1.5=131072"], expected: { path: ["openaiContextWindows", "vendor/model-1.5"], value: 131072 } },
     { argv: ["-c", "fastModel.ollama=7"], expected: { path: ["fastModel", "ollama"], value: "7" } },
   ])("coerces $argv", ({ argv, expected }) => {
     expect(overridesWith(argv)).toEqual([expected]);
@@ -128,6 +130,8 @@ describe("-c/--config flag parsing", () => {
     ["fastModel.olama=x", 'unknown provider "olama"'],
     ["fastModel.ollama=", "expects a model ID for ollama"],
     ["fastModel.ollama.x=y", "maps a provider to a model ID"],
+    ['openaiContextWindows={"corp-coder":0}', "expects a positive number of tokens for corp-coder"],
+    ["openaiContextWindows.corp-coder=128k", "expects a positive number of tokens for corp-coder"],
   ])("rejects -c %s", (entry, message) => {
     expect(() => parseArgs(["-c", entry])).toThrow(exitError);
     expect(process.stderr.write).toHaveBeenCalledWith(expect.stringContaining(message));

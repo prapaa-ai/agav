@@ -2,6 +2,8 @@ import type { LLMProvider } from "./types.js";
 import type { AgavConfig } from "../config/config.js";
 import { AnthropicProvider } from "./anthropic.js";
 import { OpenAIProvider } from "./openai.js";
+import { OpenAIGatewayProvider } from "./openai-gateway.js";
+import { customOpenAIEndpoint, resolveOpenAIBaseURL } from "./openai-catalog.js";
 import { OpenRouterProvider } from "./openrouter.js";
 import { NvidiaProvider } from "./nvidia.js";
 import { DeepSeekProvider } from "./deepseek.js";
@@ -41,11 +43,16 @@ export function createProvider(config: AgavConfig): LLMProvider {
       const key = config.openaiGatewayAuth
         ? (config.openaiApiKey ?? "gateway")
         : required(config.openaiApiKey, "OpenAI API key");
-      provider = new OpenAIProvider(key, config.openaiApi ?? "responses", {
+      const apiMode = config.openaiApi ?? "responses";
+      const options = {
         baseURL: config.openaiBaseURL,
         chatOutputLimitField: config.openaiChatOutputLimitField,
         defaultHeaders: config.openaiHeaders,
-      });
+      };
+      const baseURL = resolveOpenAIBaseURL(config.openaiBaseURL);
+      provider = baseURL && customOpenAIEndpoint(baseURL)
+        ? new OpenAIGatewayProvider(key, apiMode, { ...options, baseURL, contextWindows: config.openaiContextWindows })
+        : new OpenAIProvider(key, apiMode, options);
       break;
     }
     case "openrouter": {

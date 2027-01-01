@@ -74,6 +74,7 @@ Because the key fields are removed from project config, a value like `openaiApiK
 | `openaiApi` | OpenAI wire protocol: `responses` (default) or `chat` (for OpenAI-compatible endpoints that only speak Chat Completions). Also settable with `--openai-api`. |
 | `openaiBaseURL` | Override the OpenAI base URL to target an OpenAI-compatible endpoint (private gateway, self-hosted deployment). Applies only to the `openai` provider. Global config only. Prefer `OPENAI_BASE_URL`. |
 | `openaiHeaders` | Extra HTTP headers sent with every `openai`-provider request. Useful for OpenAI-compatible gateways that need custom auth or routing headers. Global config only. |
+| `openaiContextWindows` | Context windows in tokens by model ID, such as `{ "your-model": 131072 }`, for the `openai` provider on a custom base URL. An entry wins over the [size the gateway reports](/getting-started/providers#custom-base-url-openai-compatible-endpoints). |
 | `vertexAICredentialsPath` | Path to a Google Cloud service-account JSON file used by Vertex AI; setting it enables the provider. Supports a leading `~`. Prefer `VERTEX_AI_CREDENTIALS_PATH`. |
 | `vertexAILocation` | Vertex AI region, or `global` for the multi-region endpoint (default `global`). Can also be set with `VERTEX_AI_LOCATION`. |
 | `ollamaEndpoint` | Complete Ollama API base URL; overrides `ollamaHost` and `ollamaPort`. Global config only. Prefer `OLLAMA_ENDPOINT`. |
