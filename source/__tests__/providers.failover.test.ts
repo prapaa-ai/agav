@@ -9,8 +9,13 @@ import {
   classifyFailoverError,
   FailoverProvider,
   failoverNotice,
+  prepareFailoverRequest,
+  providerStreamError,
 } from "../providers/failover.js";
-import type { LLMProvider, StreamEvent, StreamParams } from "../providers/types.js";
+import { OpenAIProvider } from "../providers/openai.js";
+import { parseInteractionStream } from "../providers/gemini-interactions.js";
+import { VertexAIProvider } from "../providers/vertex-ai.js";
+import type { ContentBlock, LLMProvider, Message, StreamEvent, StreamParams } from "../providers/types.js";
 import { ToolRegistry } from "../tools/registry.js";
 import type { AgavConfig } from "../config/config.js";
 
@@ -85,6 +90,45 @@ describe("classifyFailoverError", () => {
     expect(classifyFailoverError(null)).toBeNull();
     expect(classifyFailoverError("boom")).toBeNull();
     expect(classifyFailoverError(new Error("invalid tool schema"))).toBeNull();
+  });
+
+  it("prefers structured status over misleading message text", () => {
+    expect(classifyFailoverError(httpError(401, "HTTP 401: rate limit policy cannot be accessed"))).toBeNull();
+    expect(classifyFailoverError(httpError(408, "Request Timeout"))).toBe("network");
+    expect(classifyFailoverError(httpError(400, "HTTP 400: service unavailable"))).toBeNull();
+    expect(classifyFailoverError(Object.assign(new Error("capacity"), { status: "429" }))).toBe("rate_limit");
+    expect(classifyFailoverError(new Error("HTTP 401: rate limit policy cannot be accessed"))).toBeNull();
+  });
+
+  it("restricts numeric message heuristics to status contexts", () => {
+    expect(classifyFailoverError(new Error("Invalid input: expected 429 tokens"))).toBeNull();
+    expect(classifyFailoverError(new Error("Invalid input: expected 529 tokens"))).toBeNull();
+    expect(classifyFailoverError(new Error("429 Too Many Requests"))).toBe("rate_limit");
+    expect(classifyFailoverError(new Error("HTTP 529: overloaded"))).toBe("overloaded");
+    expect(classifyFailoverError(new Error("Provider overloaded, try later"))).toBe("overloaded");
+    expect(classifyFailoverError(new Error("429 token budget"))).toBeNull();
+  });
+
+  it("uses structured provider codes before message heuristics", () => {
+    expect(classifyFailoverError(Object.assign(new Error("capacity"), { code: "rate_limit_exceeded" }))).toBe("rate_limit");
+    expect(classifyFailoverError(Object.assign(new Error("capacity"), { code: "overloaded_error" }))).toBe("overloaded");
+    expect(classifyFailoverError(Object.assign(new Error("capacity"), { code: "service_unavailable" }))).toBe("outage");
+    expect(classifyFailoverError(Object.assign(new Error("capacity"), { code: "invalid_api_key" }))).toBeNull();
+    expect(classifyFailoverError(Object.assign(new Error("rate limit"), { code: "validation_error" }))).toBeNull();
+    expect(classifyFailoverError(Object.assign(new Error("capacity"), { status: 503, headers: { "x-should-retry": "true" } }))).toBe("outage");
+  });
+
+  it("normalizes structured fields when carrying adapter errors across the stream boundary", () => {
+    const error = providerStreamError("OpenAI Responses", "upstream capacity", {
+      message: "upstream capacity",
+      code: " Rate-Limit-Exceeded ",
+      status: "429",
+      type: "error",
+    });
+    expect(error.message).toBe("OpenAI Responses: upstream capacity");
+    expect(error).toMatchObject({ code: "rate_limit", status: 429, type: "error" });
+    expect(classifyFailoverError(error)).toBe("rate_limit");
+    expect(providerStreamError("Vertex AI", "failed", { code: "authentication_error" })).toMatchObject({ code: "authentication_error" });
   });
 });
 
@@ -433,7 +477,7 @@ describe("agent loop and headless failover", () => {
     expect(events).toContainEqual({ type: "assistant_message_complete", text: "DONE" });
   });
 
-  it.each([false, true])("reports failover to stderr in text mode and as an event in stream-json mode (stream-json=%s)", async (streamJson) => {
+  it.each(["text", "stream-json", "json"] as const)("reports failover to stderr in text/json mode and as an event in stream-json mode (%s)", async (format) => {
     vi.spyOn(process.stdout, "write").mockImplementation(((...args: unknown[]) => {
       const callback = args.find((arg): arg is (error?: Error | null) => void => typeof arg === "function");
       callback?.();
@@ -453,12 +497,18 @@ describe("agent loop and headless failover", () => {
       errorRetries: 0,
     }, provider, {
       stdinContent: "",
-      ...(streamJson ? { outputFormat: "stream-json" as const } : {}),
+      ...(format === "text" ? {} : { outputFormat: format }),
     });
     expect(exitCode).toBe(0);
     const stdout = vi.mocked(process.stdout.write).mock.calls.map(([chunk]) => String(chunk)).join("");
     const stderr = vi.mocked(process.stderr.write).mock.calls.map(([chunk]) => String(chunk)).join("");
-    if (streamJson) {
+    if (format === "json") {
+      const lines = stdout.trim().split("\n");
+      expect(lines).toHaveLength(1);
+      expect(JSON.parse(lines[0]!)).toMatchObject({ type: "result", status: "success", text: "RECOVERED" });
+      expect(stderr.match(/Failover activated/g)).toHaveLength(1);
+      expect(stdout).not.toContain("Failover activated");
+    } else if (format === "stream-json") {
       const events = stdout.trim().split("\n").map(line => JSON.parse(line) as Record<string, unknown>);
       expect(events).toContainEqual(expect.objectContaining({
         type: "failover",
@@ -471,5 +521,351 @@ describe("agent loop and headless failover", () => {
       expect(stdout).toBe("RECOVERED\n");
       expect(stderr).toContain("Failover activated");
     }
+  });
+});
+
+describe("streamed error retries", () => {
+  const params: StreamParams = {
+    model: "claude-sonnet-5-5",
+    messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+  };
+  const outage = () => Object.assign(new Error("upstream capacity"), {
+    status: 503,
+    headers: { "retry-after-ms": "5" },
+  });
+
+  it("gives a pre-content error event the same retry budget, delay and recovery as a thrown error", async () => {
+    let streamedCalls = 0;
+    const streamed = mockProvider("anthropic", async function* () {
+      streamedCalls++;
+      if (streamedCalls <= 2) {
+        yield { type: "message_start" };
+        yield { type: "error", error: outage() };
+        return;
+      }
+      yield { type: "text_delta", text: "recovered" };
+    });
+    const streamedEvents = await collect(new RetryProvider(streamed.provider, 2).stream(params));
+
+    let thrownCalls = 0;
+    const thrown = mockProvider("anthropic", async function* () {
+      if (++thrownCalls <= 2) throw outage();
+      yield { type: "text_delta", text: "recovered" };
+    });
+    const thrownEvents = await collect(new RetryProvider(thrown.provider, 2).stream(params));
+
+    expect(streamedCalls).toBe(3);
+    expect(thrownCalls).toBe(3);
+    expect(streamedEvents.filter(event => event.type === "retry"))
+      .toEqual(thrownEvents.filter(event => event.type === "retry"));
+    expect(streamedEvents.filter(event => event.type === "retry")).toEqual([
+      expect.objectContaining({ attempt: 1, maxRetries: 2, delayMs: 5, reason: "upstream capacity" }),
+      expect.objectContaining({ attempt: 2, maxRetries: 2, delayMs: 5, reason: "upstream capacity" }),
+    ]);
+    expect(streamedEvents.some(event => event.type === "error")).toBe(false);
+    expect(streamedEvents).toContainEqual({ type: "text_delta", text: "recovered" });
+  });
+
+  it("cancels a streamed-error backoff without starting another request", async () => {
+    vi.useFakeTimers();
+    try {
+      const controller = new AbortController();
+      let calls = 0;
+      const inner = mockProvider("anthropic", async function* () {
+        calls++;
+        yield { type: "error", error: Object.assign(new Error("Rate limited"), {
+          status: 429, headers: { "retry-after": "60" },
+        }) };
+      });
+      const stream = new RetryProvider(inner.provider, 2)
+        .stream({ ...params, signal: controller.signal })[Symbol.asyncIterator]();
+      expect((await stream.next()).value).toMatchObject({ type: "retry", delayMs: 60_000 });
+      const pending = stream.next();
+      controller.abort();
+      await expect(pending).rejects.toThrow();
+      expect(calls).toBe(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    { type: "text_delta", text: "partial" },
+    { type: "thinking_delta", text: "partial thought" },
+    { type: "thinking_block", block: { type: "thinking", thinking: "", signature: "signed" } },
+    { type: "tool_call_start", toolCallId: "call", toolName: "read_file" },
+    { type: "tool_call_delta", toolCallId: "call", argsJson: "{" },
+    { type: "tool_call_end", toolCallId: "call" },
+    { type: "message_end", stopReason: "end_turn" },
+  ] as StreamEvent[])("never replays after committed $type output", async (partial) => {
+    let calls = 0;
+    const inner = mockProvider("anthropic", async function* () {
+      calls++;
+      yield partial;
+      yield { type: "error", error: outage() };
+    });
+    const events = await collect(new RetryProvider(inner.provider, 2).stream(params));
+    expect(calls).toBe(1);
+    expect(events.filter(event => event.type === "retry")).toEqual([]);
+    expect(events.at(-1)).toMatchObject({ type: "error" });
+  });
+});
+
+describe("failover request preparation", () => {
+  const signedBlock: ContentBlock = { type: "thinking", thinking: "signed", signature: "sig" };
+  const primary = mockProvider("anthropic", async function* () {}, {
+    getThinkingPrefix: (request) => `anthropic:${request.model}`,
+  }).provider;
+  const fallback = mockProvider("openai", async function* () {}, {
+    getThinkingPrefix: (request) => `openai:${request.model}`,
+  }).provider;
+
+  it("rebuilds a cross-adapter fallback request without replaying the signed round", () => {
+    const execute = vi.fn();
+    const messages: Message[] = [
+      { role: "user", content: [{ type: "text", text: "Read a.txt" }] },
+      {
+        role: "assistant",
+        thinkingPrefix: "anthropic:claude-sonnet-5-5",
+        content: [structuredClone(signedBlock), {
+          type: "tool_use", toolCallId: "call_1", toolName: "read_file", toolInput: { path: "a.txt" },
+        }],
+      },
+      { role: "user", content: [{ type: "tool_result", toolCallId: "call_1", toolResult: "file contents" }] },
+    ];
+    const prepared = prepareFailoverRequest(fallback, {
+      model: "claude-sonnet-5-5", messages, systemPrompt: "instructions",
+    }, "gpt-5.4-mini");
+
+    expect(prepared.prefix).toBe("openai:gpt-5.4-mini");
+    expect(prepared.params.model).toBe("gpt-5.4-mini");
+    expect(prepared.params.messages.flatMap(message => message.content).some(block => block.type === "thinking")).toBe(false);
+    expect(prepared.params.messages.flatMap(message => message.content).some(block => block.type === "tool_use")).toBe(false);
+    expect(prepared.params.messages.flatMap(message => message.content).some(block => block.text?.includes("file contents"))).toBe(true);
+    expect(prepared.params.messages.some(message => message.content.some(block => block.text?.includes("do not repeat completed actions")))).toBe(true);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("keeps thinking emitted by the fallback under its own route and drops it when switching back", () => {
+    const marked: ContentBlock = {
+      ...structuredClone(signedBlock),
+      providerMetadata: { failoverThinkingRoute: "openai/gpt-5.4-mini" },
+    };
+    const messages: Message[] = [
+      { role: "user", content: [{ type: "text", text: "continue" }] },
+      { role: "assistant", thinkingPrefix: "anthropic:claude-sonnet-5-5", content: [
+        marked, { type: "tool_use", toolCallId: "call_2", toolName: "read_file", toolInput: {} },
+      ] },
+    ];
+    const onFallback = prepareFailoverRequest(fallback, {
+      model: "gpt-5.4-mini", messages,
+    }, "gpt-5.4-mini");
+    expect(onFallback.prefix).toBe("openai:gpt-5.4-mini");
+    expect(onFallback.params.messages[1]!.content.some(block => block.type === "thinking")).toBe(true);
+    expect(onFallback.params.messages[1]!.thinkingPrefix).toBe("openai:gpt-5.4-mini");
+    expect(onFallback.params.messages.some(message => message.content.some(block => block.text?.includes("Request prefix changed")))).toBe(false);
+
+    const backToPrimary = prepareFailoverRequest(primary, {
+      model: "claude-sonnet-5-5", messages: structuredClone(onFallback.params.messages),
+    }, "claude-sonnet-5-5");
+    expect(backToPrimary.params.messages.flatMap(message => message.content).some(block => block.type === "thinking")).toBe(false);
+  });
+
+  it("keeps fallback thinking through the real loop instead of rewriting its own tool round", async () => {
+    let fallbackCalls = 0;
+    const requests: StreamParams[] = [];
+    const primaryProvider = mockProvider("anthropic", async function* () {
+      throw httpError(429, "Rate limited");
+    }).provider;
+    const fallbackProvider = mockProvider("openai", async function* () {
+      fallbackCalls++;
+      if (fallbackCalls === 1) {
+        yield { type: "thinking_block", block: structuredClone(signedBlock) };
+        yield { type: "tool_call_start", toolCallId: "call_3", toolName: "read_file" };
+        yield { type: "tool_call_delta", toolCallId: "call_3", argsJson: "{}" };
+        yield { type: "tool_call_end", toolCallId: "call_3" };
+        yield { type: "message_end", stopReason: "tool_use" };
+        return;
+      }
+      yield { type: "text_delta", text: "DONE" };
+      yield { type: "message_end", stopReason: "end_turn" };
+    }, { getThinkingPrefix: (request) => `openai:${request.model}` }).provider;
+    const tools = new ToolRegistry();
+    const execute = vi.fn(async () => ({ output: "contents", isError: false }));
+    tools.register({ schema: { name: "read_file", description: "read a file", inputSchema: { type: "object" } }, execute });
+    const provider = new FailoverProvider({ primary: primaryProvider, fallback: fallbackProvider, fallbackModel: "gpt-5.4-mini" });
+    const original = provider.getThinkingPrefix!;
+    (provider as { getThinkingPrefix?: LLMProvider["getThinkingPrefix"] }).getThinkingPrefix = (request) => {
+      requests.push(structuredClone({ ...request, signal: undefined }));
+      return original(request);
+    };
+    const conversation = new ConversationState();
+    conversation.addUserMessage("Read a.txt");
+    const events: AgentEvent[] = [];
+    for await (const event of runAgentLoop({
+      provider, conversation, toolRegistry: tools,
+      model: "claude-sonnet-5-5", iterationsBudget: { remaining: 2, total: 2 },
+    })) events.push(event);
+
+    expect(fallbackCalls).toBe(2);
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(requests).toHaveLength(3);
+    expect(requests[2]!.messages.flatMap(message => message.content).some(block => block.type === "thinking")).toBe(true);
+    expect(requests[2]!.messages.some(message => message.content.some(block => block.text?.includes("Request prefix changed")))).toBe(false);
+    expect(events.at(-1)).toMatchObject({ type: "turn_complete" });
+  });
+
+  it("strips stale primary thinking before the real loop dispatches to the fallback", async () => {
+    const fallbackRequests: StreamParams[] = [];
+    const primary = mockProvider("anthropic", async function* () {
+      throw httpError(429, "Rate limited");
+    }).provider;
+    const fallback = mockProvider("openai", async function* (request) {
+      fallbackRequests.push(structuredClone({ ...request, signal: undefined }));
+      yield { type: "text_delta", text: "RECOVERED" };
+      yield { type: "message_end", stopReason: "end_turn" };
+    }).provider;
+    const conversation = new ConversationState();
+    conversation.addUserMessage("Read a.txt");
+    conversation.prepareThinkingPrefix("anthropic:claude-sonnet-5-5");
+    conversation.addAssistantMessage([structuredClone(signedBlock), {
+      type: "tool_use", toolCallId: "call_4", toolName: "read_file", toolInput: { path: "a.txt" },
+    }]);
+    conversation.addToolResults([{ type: "tool_result", toolCallId: "call_4", toolResult: "file contents" }]);
+    conversation.addUserMessage("continue");
+    const provider = new FailoverProvider({ primary, fallback, fallbackModel: "gpt-5.4-mini" });
+    const events: AgentEvent[] = [];
+    for await (const event of runAgentLoop({
+      provider, conversation, toolRegistry: new ToolRegistry(),
+      model: "claude-sonnet-5-5", iterationsBudget: { remaining: 1, total: 1 },
+    })) events.push(event);
+
+    expect(fallbackRequests).toHaveLength(1);
+    const blocks = fallbackRequests[0]!.messages.flatMap(message => message.content);
+    expect(blocks.some(block => block.type === "thinking")).toBe(false);
+    expect(blocks.some(block => block.type === "tool_use")).toBe(false);
+    expect(blocks.some(block => block.text?.includes("file contents"))).toBe(true);
+    expect(events).toContainEqual({ type: "assistant_message_complete", text: "RECOVERED" });
+  });
+});
+
+describe("adapter error boundaries through retry and failover", () => {
+  const params: StreamParams = {
+    model: "gpt-5.4-mini",
+    messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+  };
+
+  function sse(chunks: unknown[]): ReadableStream<Uint8Array> {
+    const encoder = new TextEncoder();
+    return new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of chunks) {
+          controller.enqueue(encoder.encode(`data: ${typeof chunk === "string" ? chunk : JSON.stringify(chunk)}\n\n`));
+        }
+        controller.close();
+      },
+    });
+  }
+
+  async function runThroughWrappers(inner: LLMProvider, model = "gpt-5.4-mini") {
+    const fallback = mockProvider("anthropic", async function* () {
+      yield { type: "text_delta", text: "RECOVERED" };
+      yield { type: "message_end", stopReason: "end_turn" };
+    });
+    const provider = new FailoverProvider({
+      primary: new RetryProvider(inner, 2), fallback: fallback.provider, fallbackModel: "claude-haiku-5-5",
+    });
+    const events = await collect(provider.stream({ ...params, model }));
+    return { events, fallbackCalls: fallback.fn.mock.calls.length };
+  }
+
+  it("OpenAI Responses keeps structured codes when the message has no status text", async () => {
+    let calls = 0;
+    const provider = new OpenAIProvider("sk-test");
+    Object.assign(provider, { client: { responses: { create: async () => {
+      calls++;
+      const failure = {
+        type: "response.failed",
+        response: { error: { message: "upstream capacity", code: "rate_limit_exceeded", status: 429 } },
+      };
+      const success = [
+        { type: "response.output_text.delta", delta: "RECOVERED" },
+        { type: "response.completed", response: { status: "completed" } },
+      ];
+      return (async function* () {
+        for (const event of (calls < 3 ? [failure] : success)) yield event;
+      })();
+    } } } });
+
+    const { events, fallbackCalls } = await runThroughWrappers(provider);
+    expect(calls).toBe(3);
+    expect(events.filter(event => event.type === "retry")).toHaveLength(2);
+    expect(events.some(event => event.type === "failover")).toBe(false);
+    expect(events).toContainEqual({ type: "text_delta", text: "RECOVERED" });
+    expect(fallbackCalls).toBe(0);
+  });
+
+  it("Gemini Interactions keeps structured codes when the message has no status text", async () => {
+    let calls = 0;
+    const gemini: LLMProvider = { name: "gemini", async *stream() {
+      calls++;
+      yield* parseInteractionStream(sse(calls < 3
+        ? [{ event_type: "error", error: { message: "capacity", code: "overloaded_error", status: 529 } }]
+        : [{ event_type: "step.start", index: 0, step: { type: "model_output", content: [{ type: "text", text: "RECOVERED" }] } },
+          { event_type: "interaction.completed", interaction: { status: "completed" } }]), {
+        mintCallId: () => "call_gemini", errorPrefix: "Gemini API error",
+      });
+    } };
+
+    const { events, fallbackCalls } = await runThroughWrappers(gemini);
+    expect(calls).toBe(3);
+    expect(events.filter(event => event.type === "retry")).toHaveLength(2);
+    expect(events.some(event => event.type === "failover")).toBe(false);
+    expect(events).toContainEqual({ type: "text_delta", text: "RECOVERED" });
+    expect(fallbackCalls).toBe(0);
+  });
+
+  it("Vertex SSE keeps structured codes when the message has no status text", async () => {
+    let calls = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(sse(++calls < 3
+      ? [{ error: { message: "capacity", code: "service_unavailable", status: 503 } }]
+      : [{ choices: [{ index: 0, delta: { content: "RECOVERED" } }] }, "[DONE]"]), {
+      status: 200, headers: { "content-type": "text/event-stream" },
+    }));
+    const provider = new VertexAIProvider("/tmp/agav-missing-vertex-credentials.json", "us-central1");
+    Object.assign(provider, { auth: { getProjectId: async () => "project", getAccessToken: async () => "token" } });
+
+    const { events, fallbackCalls } = await runThroughWrappers(provider, "gemini-2.5-flash");
+    expect(calls).toBe(3);
+    expect(events.filter(event => event.type === "retry")).toHaveLength(2);
+    expect(events.some(event => event.type === "failover")).toBe(false);
+    expect(events).toContainEqual({ type: "text_delta", text: "RECOVERED" });
+    expect(fallbackCalls).toBe(0);
+  });
+
+  it("never retries or fails over a permanent structured code from an adapter", async () => {
+    let calls = 0;
+    const gemini: LLMProvider = { name: "gemini", async *stream() {
+      calls++;
+      yield* parseInteractionStream(sse([{
+        event_type: "error",
+        error: { message: "upstream declined", code: "invalid_api_key", status: 401 },
+      }]), { mintCallId: () => "call", errorPrefix: "Gemini API error" });
+    } };
+    const fallback = mockProvider("anthropic", async function* () {
+      yield { type: "text_delta", text: "must not run" };
+    });
+    const provider = new FailoverProvider({
+      primary: new RetryProvider(gemini, 2), fallback: fallback.provider, fallbackModel: "claude-haiku-5-5",
+    });
+    const events = await collect(provider.stream(params));
+    expect(events).toEqual([expect.objectContaining({
+      type: "error", error: expect.objectContaining({ code: "invalid_api_key", status: 401 }),
+    })]);
+    expect(events.some(event => event.type === "retry")).toBe(false);
+    expect(events.some(event => event.type === "failover")).toBe(false);
+    expect(calls).toBe(1);
+    expect(fallback.fn).not.toHaveBeenCalled();
   });
 });

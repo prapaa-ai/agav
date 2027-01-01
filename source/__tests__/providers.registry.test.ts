@@ -9,6 +9,7 @@ import { GeminiProvider } from "../providers/gemini.js";
 import { OllamaProvider } from "../providers/ollama.js";
 import { VertexAIProvider } from "../providers/vertex-ai.js";
 import { RetryProvider } from "../providers/retry.js";
+import { FailoverProvider } from "../providers/failover.js";
 import type { AgavConfig } from "../config/config.js";
 
 const baseConfig: AgavConfig = {
@@ -134,5 +135,41 @@ describe("createProvider registry", () => {
     };
 
     expect(() => createProvider(config)).toThrow();
+  });
+
+  it("does not install a fallback that resolves to the exact failed route", () => {
+    const provider = createProvider({
+      ...baseConfig,
+      provider: "openai",
+      model: "gpt-5.4-mini",
+      openaiApiKey: "sk-test",
+      fallbackModel: "openai:gpt-5.4-mini",
+    });
+    expect(provider).toBeInstanceOf(RetryProvider);
+    expect(provider).not.toBeInstanceOf(FailoverProvider);
+  });
+
+  it("suppresses an alias that resolves to the primary provider and model", () => {
+    const provider = createProvider({
+      ...baseConfig,
+      provider: "openai",
+      model: "alias-fast",
+      openaiApiKey: "sk-test",
+      fastModel: { openai: "alias-fast" },
+      fallbackModel: "fast",
+    });
+    expect(provider).not.toBeInstanceOf(FailoverProvider);
+  });
+
+  it("keeps a fallback with the same model id on a genuinely different provider", () => {
+    const provider = createProvider({
+      ...baseConfig,
+      provider: "openai",
+      model: "gpt-5.4-mini",
+      openaiApiKey: "sk-test",
+      anthropicApiKey: "sk-ant-test",
+      fallbackModel: "anthropic:gpt-5.4-mini",
+    });
+    expect(provider).toBeInstanceOf(FailoverProvider);
   });
 });

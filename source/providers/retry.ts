@@ -2,6 +2,7 @@ import type { LLMProvider, StreamParams, StreamEvent } from "./types.js";
 import { setTimeout as delayWithSignal } from "node:timers/promises";
 import { APIConnectionError as AnthropicConnectionError } from "@anthropic-ai/sdk/core/error";
 import { APIConnectionError as OpenAIConnectionError } from "openai/core/error";
+import { classifyStructuredFailoverError } from "./failover.js";
 
 const DEFAULT_MAX_RETRIES = 5;
 const MAX_RETRY_AFTER_MS = 120_000;
@@ -52,6 +53,7 @@ function isRetryable(err: unknown): boolean {
     return status === 408 || status === 409 || status === 429 || (status >= 500 && status < 600);
   }
   if (err instanceof OpenAIConnectionError || err instanceof AnthropicConnectionError) return true;
+  if (classifyStructuredFailoverError(err)) return true;
 
   // Network errors
   if (err instanceof Error) {
@@ -104,13 +106,20 @@ export class RetryProvider implements LLMProvider {
   }
 
   async *stream(params: StreamParams): AsyncIterable<StreamEvent> {
-    let lastError: Error | null = null;
-
     for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
       let emittedContent = false;
+      let failure: Error | undefined;
       try {
         params.signal?.throwIfAborted();
         for await (const event of this.inner.stream(params)) {
+          // A structured error event before any output is the streamed form of
+          // a thrown request failure. Give it the same retry budget instead of
+          // committing it as output and skipping straight to failover.
+          if (event.type === "error" && !emittedContent && !params.signal?.aborted
+            && isRetryable(event.error)) {
+            failure = event.error instanceof Error ? event.error : new Error(String(event.error));
+            break;
+          }
           // Replaying committed thinking, visible output, or a partial tool call cannot be rolled back
           // safely, especially when stdout is streamed in headless mode.
           if ((event.type === "text_delta" || event.type === "thinking_delta") && event.text.length > 0
@@ -121,31 +130,31 @@ export class RetryProvider implements LLMProvider {
           }
           yield event;
         }
-        return;
+        if (!failure) return;
       } catch (err) {
-        lastError = err instanceof Error ? err : new Error(String(err));
-
-        if (!emittedContent && !params.signal?.aborted && attempt < this.maxRetries && isRetryable(err)) {
-          const delay = getRetryDelay(attempt, err);
-          if (delay === undefined) throw lastError;
-          // Print mode writes `message` to stderr, where "attempt" counts retries. The TUI
-          // counts requests from the structured fields instead (attempt + 1 of maxRetries + 1).
-          yield {
-            type: "retry",
-            message: `Request failed (${lastError.message}). Retrying in ${Math.ceil(delay / 1000)}s... (attempt ${attempt + 1}/${this.maxRetries})`,
-            delayMs: delay,
-            reason: lastError.message,
-            attempt: attempt + 1,
-            maxRetries: this.maxRetries,
-          };
-          await delayWithSignal(delay, undefined, { signal: params.signal });
-          continue;
-        }
-
-        throw lastError;
+        failure = err instanceof Error ? err : new Error(String(err));
       }
+
+      if (!emittedContent && !params.signal?.aborted && attempt < this.maxRetries && isRetryable(failure)) {
+        const delay = getRetryDelay(attempt, failure);
+        if (delay === undefined) throw failure;
+        // Print mode writes `message` to stderr, where "attempt" counts retries. The TUI
+        // counts requests from the structured fields instead (attempt + 1 of maxRetries + 1).
+        yield {
+          type: "retry",
+          message: `Request failed (${failure.message}). Retrying in ${Math.ceil(delay / 1000)}s... (attempt ${attempt + 1}/${this.maxRetries})`,
+          delayMs: delay,
+          reason: failure.message,
+          attempt: attempt + 1,
+          maxRetries: this.maxRetries,
+        };
+        await delayWithSignal(delay, undefined, { signal: params.signal });
+        continue;
+      }
+
+      throw failure;
     }
 
-    throw lastError ?? new Error("Maximum retries exceeded");
+    throw new Error("Maximum retries exceeded");
   }
 }

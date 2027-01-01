@@ -3,6 +3,7 @@ import { contextWindowSwitchWarning } from "./context-usage.js"
 import type { AgavConfig } from "../config/config.js"
 import { DEFAULT_DEEP_MODELS, DEFAULT_FAST_MODELS, resolveModelChoice } from "../config/provider-defaults.js"
 import { recordRecentModel } from "../config/recent-models.js"
+import { vertexLocationUnsupported } from "../config/startup.js"
 
 /** The configured model for the active provider, or its built-in default. */
 function chooseModel(
@@ -43,7 +44,7 @@ export const deepCommand: SlashCommand = {
   async execute(_args: string, context: CommandContext): Promise<CommandResult> {
     const { model, source } = chooseModel("deepModel", context.config, DEFAULT_DEEP_MODELS)
     const location = context.config.vertexAILocation || "global"
-    if (context.config.provider === "vertex-ai" && model === DEFAULT_DEEP_MODELS["vertex-ai"] && !["global", "us", "eu"].includes(location)) {
+    if (vertexLocationUnsupported(context.config.provider, model, context.config.vertexAILocation)) {
       return { type: "message", text: `Cannot select ${model} with vertexAILocation "${location}". Opus 5.5 requires a global or multi-region endpoint. Set vertexAILocation to "global", "us", or "eu", or select a regional model with /model. Your location has not been changed.` }
     }
     const error = context.setModel(model)

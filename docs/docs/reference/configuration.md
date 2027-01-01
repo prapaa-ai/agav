@@ -65,7 +65,7 @@ Because the key fields are removed from project config, a value like `openaiApiK
 | `provider` | `anthropic`, `openai`, `openrouter`, `nvidia`, `deepseek`, `gemini`, `vertex-ai`, or `ollama` |
 | `model` | Provider-specific model identifier |
 | `fastModel`, `deepModel` | Models for `/fast` and `/deep`: a model identifier, or a map from provider to model identifier such as `{ "ollama": "llama3.2:3b" }`. Without a value for the active provider, the command uses its [preset](/getting-started/providers#fast-and-deep-models). |
-| `fallbackModel` | Optional secondary model used after failover-worthy provider errors (HTTP 429, 529, 5xx, 408, and network failures): a model ID on the active provider, the `fast`/`deep` alias, or `provider:model` (also `provider/model` outside OpenRouter) to switch provider. Failover activates after retries are exhausted and only when the failed attempt emitted no output, and stays active for the same requested model. Can be overridden at startup with `--fallback-model`. |
+| `fallbackModel` | Optional secondary model used after failover-worthy provider errors (HTTP 429, 529, 5xx, 408, and network failures): a model ID on the active provider, the `fast`/`deep` alias, or `provider:model` (also `provider/model` outside OpenRouter and NVIDIA) to switch provider. NVIDIA vendor IDs such as `nvidia/nemotron-3.5-bolt-e4b` stay on NVIDIA; use `provider:model` for cross-provider switches. Failover activates after retries are exhausted and only when the failed attempt emitted no output, and stays active for the same requested model. Global config only — [project config cannot enable it](#project-config-restrictions). Can be overridden at startup with `--fallback-model`. |
 | `anthropicApiKey` | Anthropic API key. Global config only — encrypted at rest. Prefer `ANTHROPIC_API_KEY`. |
 | `openaiApiKey` | OpenAI API key. Global config only — encrypted at rest. Prefer `OPENAI_API_KEY`. |
 | `openrouterApiKey` | OpenRouter API key. Global config only — encrypted at rest. Prefer `OPENROUTER_API_KEY`. |
@@ -167,8 +167,11 @@ To prevent a malicious repository from redirecting API requests or escalating pe
 - **Permission escalation:** `permissionMode`
 - **Sandbox policy:** `sandboxRequired`, `sandboxNetwork`, `windowsSandbox`
 - **Unattended automation:** `backgroundAutomation`
+- **Cross-provider failover:** `fallbackModel`
 
 These fields are stripped from `./.agav/config.json` before it is merged, so a value placed there is **silently ignored** rather than applied — Agav does not warn about it. This ensures that cloning an untrusted repository cannot silently redirect your credentials to a third-party server or bypass tool confirmations. Set these fields in global config, via environment variables, or with `-c` instead.
+
+**Fallback trust boundary.** A cross-provider fallback sends conversation history, repository context and completed tool results to another provider, authenticated with your credentials. Only your global config (`~/.agav/config.json`), the `--fallback-model` flag, or an explicit `-c fallbackModel=...` session override may authorize it. A repository's `.agav/config.json` cannot enable, change or disable the fallback route. On Vertex AI, a fallback that resolves to `vertex/claude-opus-5-5` additionally requires `vertexAILocation` to be `global`, `us` or `eu`; a regional endpoint rejects that target before any request is sent.
 
 > **This is not the same as gitignore.** Ignoring `.agav/` in a repository only stops *you* from accidentally committing *your own* project config. It does not protect you when you clone *someone else's* repo: a malicious author can commit a poisoned `./.agav/config.json` anyway (for example with `git add -f`, which overrides `.gitignore`), and it arrives on your disk as a tracked file the moment you clone. Your local `.gitignore` never applies to it. The deny-list above is the actual defense against that clone-and-run threat, because it strips the dangerous fields at load time regardless of how the file got there. Do not rely on gitignore for credential safety.
 

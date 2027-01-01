@@ -2,8 +2,10 @@ import { createHash } from "node:crypto";
 import { APIConnectionError as AnthropicConnectionError } from "@anthropic-ai/sdk/core/error";
 import { APIConnectionError as OpenAIConnectionError } from "openai/core/error";
 import type {
+  ContentBlock,
   FailoverReason,
   LLMProvider,
+  Message,
   ProviderRoute,
   StreamEvent,
   StreamParams,
@@ -35,9 +37,33 @@ function readHeader(headers: unknown, name: string): string | undefined {
 function errorStatus(error: object): number | undefined {
   for (const key of ["status", "statusCode"] as const) {
     const value = (error as Record<string, unknown>)[key];
-    if (typeof value === "number") return value;
+    if (typeof value === "number" && Number.isFinite(value)) return value;
+    if (typeof value === "string" && /^\d{3}$/.test(value)) return Number(value);
   }
   return undefined;
+}
+
+const RATE_LIMIT_CODES = new Set([
+  "rate_limit", "rate_limit_error", "rate_limit_exceeded", "too_many_requests",
+]);
+const OVERLOAD_CODES = new Set([
+  "overloaded", "overloaded_error", "model_overloaded", "server_overloaded", "capacity_exceeded",
+]);
+const OUTAGE_CODES = new Set([
+  "service_unavailable", "internal_server_error", "bad_gateway", "gateway_timeout",
+  "upstream_error", "unavailable",
+]);
+const PERMANENT_CODES = new Set([
+  "authentication_error", "invalid_api_key", "unauthorized", "permission_denied",
+  "forbidden", "invalid_request_error", "validation_error", "bad_request",
+]);
+
+export function normalizeProviderErrorCode(code: string): string {
+  const normalized = code.trim().toLowerCase().replace(/[\s-]+/g, "_");
+  if (RATE_LIMIT_CODES.has(normalized)) return "rate_limit";
+  if (OVERLOAD_CODES.has(normalized)) return "overloaded";
+  if (OUTAGE_CODES.has(normalized)) return "outage";
+  return normalized;
 }
 
 function classifyNetworkCause(error: unknown, depth: number): FailoverReason | null {
@@ -52,19 +78,18 @@ function classifyNetworkCause(error: unknown, depth: number): FailoverReason | n
 }
 
 /**
- * Classify a provider error as failover-worthy. Rate limits (429), overload
- * (529), server outages (5xx), request timeouts (408), and network failures
- * qualify; authentication, validation, and "do not retry" responses do not.
+ * Classify only the fields an SDK or adapter reported explicitly. Message
+ * heuristics run afterwards so a numeric word in an unrelated detail cannot
+ * turn a validation failure into a provider switch.
  */
-export function classifyFailoverError(error: unknown): FailoverReason | null {
+export function classifyStructuredFailoverError(error: unknown): FailoverReason | null {
   if (!error || typeof error !== "object") return null;
+  const source = error as Record<string, unknown>;
+  const hint = "headers" in source ? readHeader(source.headers, "x-should-retry") : undefined;
+  if (hint === "false") return null;
 
-  const status = errorStatus(error);
+  const status = errorStatus(source);
   if (status !== undefined) {
-    const hint = "headers" in error
-      ? readHeader((error as { headers?: unknown }).headers, "x-should-retry")
-      : undefined;
-    if (hint === "false") return null;
     if (status === 429) return "rate_limit";
     if (status === 529) return "overloaded";
     if (status === 408) return "network";
@@ -72,13 +97,40 @@ export function classifyFailoverError(error: unknown): FailoverReason | null {
     return null;
   }
 
-  const network = classifyNetworkCause(error, 0);
-  if (network) return network;
+  if (typeof source.code === "string") {
+    const code = normalizeProviderErrorCode(source.code);
+    if (PERMANENT_CODES.has(code)) return null;
+    if (code === "rate_limit" || RATE_LIMIT_CODES.has(code)) return "rate_limit";
+    if (code === "overloaded" || OVERLOAD_CODES.has(code)) return "overloaded";
+    if (code === "outage" || OUTAGE_CODES.has(code)) return "outage";
+    if (code === "timeout" || code === "etimedout") return "network";
+  }
+
+  if (hint === "true") return "outage";
+  return classifyNetworkCause(error, 0);
+}
+
+/**
+ * Classify a provider error as failover-worthy. Rate limits (429), overload
+ * (529), server outages (5xx), request timeouts (408), and network failures
+ * qualify; authentication, validation, and "do not retry" responses do not.
+ */
+export function classifyFailoverError(error: unknown): FailoverReason | null {
+  const structured = classifyStructuredFailoverError(error);
+  if (structured) return structured;
+  if (!error || typeof error !== "object") return null;
+  const code = "code" in error && typeof (error as { code?: unknown }).code === "string"
+    ? normalizeProviderErrorCode((error as { code: string }).code) : "";
+  if (errorStatus(error) !== undefined || PERMANENT_CODES.has(code)) return null;
 
   if (error instanceof Error) {
     const message = error.message;
-    if (/\b429\b|rate.?limit|too many requests/i.test(message)) return "rate_limit";
-    if (/\b529\b|overloaded/i.test(message)) return "overloaded";
+    if (/\b(?:invalid (?:input|request|api key)|authentication (?:error|failed)|unauthori[sz]ed|permission denied|validation (?:error|failed)|cannot be accessed|access denied)\b/i.test(message)) return null;
+    if (/\b(?:http|status|api error)\s*[:=]?\s*429\b/i.test(message)
+      || /\b429\s+(?:too many requests|rate limit)/i.test(message)
+      || /\b(?:rate.?limit|too many requests)\b/i.test(message)) return "rate_limit";
+    if (/\b(?:http|status|api error)\s*[:=]?\s*529\b/i.test(message)
+      || /\boverloaded\b/i.test(message)) return "overloaded";
     if (/\b(?:api error|http|status)\s*[:=]?\s*5\d\d\b/i.test(message)
       || /\b(?:500|502|503|504)\b.*(?:error|unavailable|gateway|timeout|internal)/i.test(message)
       || /service unavailable|bad gateway|gateway timeout|internal server error/i.test(message)) {
@@ -90,6 +142,27 @@ export function classifyFailoverError(error: unknown): FailoverReason | null {
   }
 
   return null;
+}
+
+/** Carry an adapter's structured error fields through the stream boundary. */
+export function providerStreamError(prefix: string, detail: string, upstream?: unknown): Error {
+  const error = new Error(prefix ? `${prefix}: ${detail}` : detail);
+  if (!upstream || typeof upstream !== "object") return error;
+  const source = upstream as Record<string, unknown>;
+  const code = typeof source.code === "string" ? normalizeProviderErrorCode(source.code) : undefined;
+  const status = errorStatus(source);
+  const type = typeof source.type === "string" ? source.type : undefined;
+  const headers = source.headers;
+  const fields: Record<string, unknown> = {
+    ...(code ? { code } : {}),
+    ...(status !== undefined ? { status } : {}),
+    ...(type ? { type } : {}),
+    ...(headers && typeof headers === "object" ? { headers } : {}),
+  };
+  for (const [key, value] of Object.entries(fields)) {
+    Object.defineProperty(error, key, { value, enumerable: false, configurable: true, writable: true });
+  }
+  return error;
 }
 
 export function describeFailoverReason(reason: FailoverReason): string {
@@ -111,6 +184,101 @@ function isContentEvent(event: StreamEvent): boolean {
     || event.type === "tool_call_start" || event.type === "tool_call_delta"
     || event.type === "tool_call_end" || event.type === "message_end"
     || event.type === "thinking_block" || event.type === "failover";
+}
+
+function isThinkingBlock(block: ContentBlock): boolean {
+  return block.type === "thinking" || block.type === "redacted_thinking";
+}
+
+function thinkingRoute(block: ContentBlock): string | undefined {
+  const value = block.providerMetadata?.failoverThinkingRoute;
+  return typeof value === "string" ? value : undefined;
+}
+
+function markThinkingRoute(block: ContentBlock, route: string): ContentBlock {
+  return { ...block, providerMetadata: { ...block.providerMetadata, failoverThinkingRoute: route } };
+}
+
+function activeToolRoundStart(messages: Message[]): number | undefined {
+  let start: number | undefined;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]!;
+    if (message.role !== "assistant") continue;
+    if (!message.content.some(block => !isThinkingBlock(block))) continue;
+    if (message.content.some(block => block.type === "tool_use")) break;
+    start = i;
+  }
+  return start;
+}
+
+/**
+ * Rebuild request messages for a different signed-thinking prefix. Completed
+ * tool results stay in the transcript as historical text; no tool is run here.
+ */
+export function reconcileMessagesForPrefix(messages: Message[], prefix: string, route: string): Message[] {
+  const reconciled = messages.map(message => {
+    const content = message.content.filter(block => !isThinkingBlock(block) || thinkingRoute(block) === route);
+    return { ...message, content, ...(content.some(isThinkingBlock) ? { thinkingPrefix: prefix } : {}) };
+  });
+  const stale = messages.some(message => message.content.some(block => isThinkingBlock(block)
+    && thinkingRoute(block) !== route));
+  if (!stale) {
+    for (let i = 0; i < reconciled.length; i++) {
+      const next = reconciled[i]!;
+      const original = messages[i];
+      if (original && next.thinkingPrefix !== undefined && original.thinkingPrefix !== next.thinkingPrefix) {
+        original.thinkingPrefix = next.thinkingPrefix;
+      }
+    }
+    return messages;
+  }
+
+  let rewroteToolRound = false;
+  const rewritten = reconciled.map((message) => {
+    return { ...message, content: message.content.flatMap((block): ContentBlock[] => {
+      if (block.type === "tool_use") {
+        rewroteToolRound = true;
+        return [{ type: "text", text:
+          `[Previous tool call ${block.toolCallId}: ${block.toolName}] ${JSON.stringify(block.toolInput ?? {})}` }];
+      }
+      if (block.type === "tool_result") {
+        rewroteToolRound = true;
+        return [{ type: "text", text:
+          `[Previous tool result ${block.toolCallId}${block.isError ? " (error)" : ""}] ${block.toolResult ?? ""}` },
+        ...(block.toolResultContent ?? [])];
+      }
+      return [block];
+    }) };
+  });
+  if (rewroteToolRound) {
+    rewritten.push({ role: "user", internal: true, content: [{ type: "text", text:
+      "[Request prefix changed. The previous tool round is now historical context, not pending tool calls. Continue using the recorded results; do not repeat completed actions.]" }] });
+  }
+  // Messages come from `conversation.getMessages()`; update the shared objects
+  // so the conversation's own prefix bookkeeping stays in sync.
+  for (let i = 0; i < rewritten.length; i++) {
+    const next = rewritten[i]!;
+    const original = messages[i];
+    if (original) {
+      original.content = next.content;
+      if (next.thinkingPrefix !== undefined) original.thinkingPrefix = next.thinkingPrefix;
+    }
+  }
+  for (let i = messages.length; i < rewritten.length; i++) messages.push(rewritten[i]!);
+  return messages;
+}
+
+/** Prepare the request the target adapter will actually receive. */
+export function prepareFailoverRequest(
+  provider: LLMProvider,
+  params: StreamParams,
+  model: string,
+): { params: StreamParams; prefix: string } {
+  const projected: StreamParams = { ...params, model };
+  const prefix = provider.getThinkingPrefix?.(projected) ?? createHash("sha256")
+    .update(JSON.stringify([provider.name, model, projected.systemPrompt ?? "", projected.tools, projected.effort]))
+    .digest("hex");
+  return { params: { ...projected, messages: reconcileMessagesForPrefix(params.messages, prefix, `${provider.name}/${model}`) }, prefix };
 }
 
 export interface FailoverProviderOptions {
@@ -189,6 +357,11 @@ export class FailoverProvider implements LLMProvider {
   private thinkingPrefix(params: StreamParams): string {
     const route = this.routeFor(params.model);
     const projected = route.model === params.model ? params : { ...params, model: route.model };
+    // Thinking emitted by the active route keeps the prefix it was recorded
+    // with, even if the loop stamped it before the route switch.
+    const recorded = params.messages.find(message => message.thinkingPrefix
+      && message.content.some(block => thinkingRoute(block) === `${route.provider.name}/${route.model}`))?.thinkingPrefix;
+    if (recorded) return recorded;
     const inner = route.provider.getThinkingPrefix;
     if (inner) return inner.call(route.provider, projected);
     return createHash("sha256")
@@ -196,10 +369,20 @@ export class FailoverProvider implements LLMProvider {
       .digest("hex");
   }
 
+  private async *dispatch(provider: LLMProvider, params: StreamParams, model: string): AsyncIterable<StreamEvent> {
+    const prepared = prepareFailoverRequest(provider, params, model);
+    const route = `${provider.name}/${model}`;
+    for await (const event of provider.stream(prepared.params)) {
+      yield event.type === "thinking_block"
+        ? { ...event, block: markThinkingRoute(event.block, route) }
+        : event;
+    }
+  }
+
   async *stream(params: StreamParams): AsyncIterable<StreamEvent> {
     const current = this.routeFor(params.model);
     if (current.fallback) {
-      yield* current.provider.stream({ ...params, model: current.model });
+      yield* this.dispatch(current.provider, params, current.model);
       return;
     }
 
@@ -240,6 +423,6 @@ export class FailoverProvider implements LLMProvider {
     const to: ProviderRoute = { provider: this.fallback.name, model: this.fallbackModel };
     yield { type: "failover", message: failoverNotice(reason, from, to), reason, from, to };
     params.signal?.throwIfAborted();
-    yield* this.fallback.stream({ ...params, model: this.fallbackModel });
+    yield* this.dispatch(this.fallback, params, this.fallbackModel);
   }
 }

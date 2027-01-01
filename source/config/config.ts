@@ -370,7 +370,7 @@ export const PROJECT_CONFIG_TEMPLATE = {
     eg: { ollama: "qwen3.8:27b" },
   },
   fallbackModel: {
-    description: "Secondary model used after failover-worthy provider errors (429, 529, outages, network failures). Accepts a model ID, the fast/deep alias, or a provider-qualified model such as openai:gpt-5.4-mini.",
+    description: "Secondary model used after failover-worthy provider errors (429, 529, outages, network failures). Accepts a model ID, the fast/deep alias, or a provider-qualified model such as openai:gpt-5.4-mini. Global config only: a repository cannot silently move conversation history, repository context or tool results to another provider. Use --fallback-model or -c fallbackModel=... for an explicit one-session choice.",
     type: "string",
     eg: "openai:gpt-5.4-mini",
   },
@@ -687,6 +687,12 @@ const PROJECT_CONFIG_DENY = new Set<string>([
   "backgroundAutomation",
   // Workflows are an opt-in automation surface; a repository must not enable them.
   "workflowsEnabled",
+  // A cross-provider fallback sends conversation history, repository context and
+  // tool results to another provider using credentials the user configured for a
+  // different purpose. Only the user's global config or an explicit CLI flag may
+  // authorize that transfer; a cloned repository must not silently enable or
+  // redirect it.
+  "fallbackModel",
   // A project-supplied controlPlane would redirect `agav login` to post the
   // user's identity proof (id_token + nonce) to an attacker-controlled /session.
   // The control-plane address may come only from the --control-plane flag,

@@ -293,4 +293,78 @@ describe("session execution worker", () => {
     expect(execute).not.toHaveBeenCalled();
     expect((await store.read(record.id))?.status).toBe("starting");
   });
+
+  it("validates an OpenAI fallback endpoint against current trusted settings and the environment default", async () => {
+    const previous = process.env["OPENAI_BASE_URL"];
+    const local = { ...config, fallbackModel: "openai:gpt-5.4-mini" };
+    try {
+      process.env["OPENAI_BASE_URL"] = "https://current.example.invalid/v1";
+      const stale = await runtime({ fallbackModel: "openai:gpt-5.4-mini", openaiBaseURL: "https://old.example.invalid/v1" });
+      expect(() => sessionExecutionConfig(stale, local)).toThrow(/endpoint|routing/i);
+      expect(() => sessionExecutionConfig(stale, { ...local, openaiGatewayAuth: true,
+        openaiHeaders: { Authorization: "Bearer sk-or-v1-test" } })).toThrow(/endpoint|routing/i);
+      expect(sessionExecutionConfig(stale, { ...local, openaiBaseURL: "https://old.example.invalid/v1" }).openaiBaseURL)
+        .toBe("https://old.example.invalid/v1");
+      const matching = await runtime({ fallbackModel: "openai:gpt-5.4-mini", openaiBaseURL: "https://current.example.invalid/v1" });
+      expect(sessionExecutionConfig(matching, local).openaiBaseURL).toBe("https://current.example.invalid/v1");
+    } finally {
+      if (previous === undefined) delete process.env["OPENAI_BASE_URL"];
+      else process.env["OPENAI_BASE_URL"] = previous;
+    }
+  });
+
+  it("validates an Ollama fallback endpoint against current trusted settings", async () => {
+    const local = { ...config, fallbackModel: "ollama:llama3.2:3b" };
+    const stale = await runtime({ fallbackModel: "ollama:llama3.2:3b", ollamaEndpoint: "http://old.example.invalid:11434" });
+    expect(() => sessionExecutionConfig(stale, local)).toThrow(/endpoint|routing/i);
+    expect(sessionExecutionConfig(stale, { ...local, ollamaEndpoint: "http://old.example.invalid:11434" }).ollamaEndpoint)
+      .toBe("http://old.example.invalid:11434");
+    const matching = await runtime({ fallbackModel: "ollama:llama3.2:3b", ollamaEndpoint: "http://current.example.invalid:11434" });
+    expect(sessionExecutionConfig(matching, { ...local, ollamaEndpoint: "http://current.example.invalid:11434" }).ollamaEndpoint)
+      .toBe("http://current.example.invalid:11434");
+  });
+
+  it("publishes the effective route and one failover notice into worker snapshots", async () => {
+    const record = await runtime({ fallbackModel: "openai:gpt-5.4-mini" });
+    const notice = "Failover activated: anthropic/mock failed (rate limit). Switching to openai/gpt-5.4-mini.";
+    const to = { provider: "openai", model: "gpt-5.4-mini" };
+    const provider: LLMProvider = { name: "mock", stream: vi.fn(async function* (): AsyncGenerator<StreamEvent> {
+      yield { type: "failover", message: notice, reason: "rate_limit",
+        from: { provider: "anthropic", model: "mock" }, to };
+      yield { type: "text_delta", text: "done" };
+      yield { type: "message_end", stopReason: "end_turn" };
+    }) };
+    const handle = startSessionExecution(record.id, { store, config: { ...config, fallbackModel: "openai:gpt-5.4-mini" },
+      provider, registry: new ToolRegistry() });
+    handles.push(handle);
+    const result = await handle.done;
+    expect(result.status, result.error).toBe("completed");
+    expect(result.activeRoute).toEqual(to);
+    expect(result.failoverNotice).toBe(notice);
+  });
+
+  it("carries a sticky failover route into the successor worker until the model changes", async () => {
+    const workerConfig = { ...config, anthropicApiKey: "sk-ant-test", openaiApiKey: "sk-test", fallbackModel: "openai:gpt-5.4-mini" };
+    const first = await runtime(workerConfig);
+    const to = { provider: "openai", model: "gpt-5.4-mini" };
+    await store.update(first.id, first.generation, current => {
+      current.status = "completed";
+      current.activeRoute = to;
+      current.failoverNotice = "switch";
+    });
+    const conversation = new ConversationState();
+    conversation.addUserMessage("next worker turn");
+    const second = await createSessionExecution(store, workerConfig, { id: first.id, previousGeneration: first.generation, conversation });
+    expect(second.activeRoute).toEqual(to);
+    expect(sessionExecutionConfig(second, workerConfig)).toMatchObject({ provider: "openai", model: "gpt-5.4-mini",
+      fallbackModel: "openai:gpt-5.4-mini" });
+    await store.update(second.id, second.generation, current => { current.status = "completed"; });
+    const changed = new ConversationState();
+    changed.addUserMessage("explicit model switch");
+    const third = await createSessionExecution(store, { ...workerConfig, model: "claude-sonnet-5-5" },
+      { id: first.id, previousGeneration: second.generation, conversation: changed });
+    expect(third.activeRoute).toBeUndefined();
+    expect(sessionExecutionConfig(third, { ...workerConfig, model: "claude-sonnet-5-5" }))
+      .toMatchObject({ provider: "anthropic", model: "claude-sonnet-5-5" });
+  });
 });

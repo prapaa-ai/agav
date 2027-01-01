@@ -1,5 +1,5 @@
 import type { SlashCommand, CommandResult, CommandContext } from "./types.js";
-import { buildSummarySystemPrompt } from "../agent/loop.js";
+import { buildSummarySystemPrompt, resolveRouteContextWindow, type FailoverEvent } from "../agent/loop.js";
 import { attributeRequest } from "../utils/usage-attribution.js";
 import { formatKeyStroke } from "../config/keybindings.js";
 
@@ -20,6 +20,10 @@ export const compactCommand: SlashCommand = {
     // placeholder, but silently discarding the history the user asked to have
     // summarized is worth saying out loud.
     let summarizeError: string | undefined;
+    // A summary can fail over while it is being written. Keep the transition
+    // for the caller and adopt the route it actually used before returning.
+    const failovers: FailoverEvent[] = [];
+    const reportedRoutes = new Set<string>();
 
     if (context.provider) {
       const provider = context.provider;
@@ -37,6 +41,16 @@ export const compactCommand: SlashCommand = {
             effort: context.config.effort,
             optimizationPolicy: context.optimization?.active,
           })) {
+            if (event.type === "failover") {
+              await resolveRouteContextWindow({
+                provider, conversation: context.conversation, model: event.to.model,
+              });
+              const key = `${event.from.provider}/${event.from.model}->${event.to.provider}/${event.to.model}`;
+              if (!reportedRoutes.has(key)) {
+                reportedRoutes.add(key);
+                failovers.push(event);
+              }
+            }
             if (event.type === "text_delta") result += event.text;
             if (event.type === "usage") {
               context.addTokenUsage({
@@ -60,11 +74,14 @@ export const compactCommand: SlashCommand = {
     }
 
     const { compacted, droppedCount } = await context.conversation.compactIfNeeded(true, summarize);
+    const transitionNotice = failovers.map(event => event.message).join("\n");
 
     if (!compacted) {
       return {
         type: "message",
-        text: `Conversation is already compact (~${before} tokens).`,
+        text: transitionNotice
+          ? `${transitionNotice}\nConversation is already compact (~${before} tokens).`
+          : `Conversation is already compact (~${before} tokens).`,
       };
     }
 
@@ -73,17 +90,18 @@ export const compactCommand: SlashCommand = {
 
     const after = context.conversation.tokenCount;
 
+    const prefix = transitionNotice ? `${transitionNotice}\n` : "";
     if (summarizeError) {
       return {
         type: "message",
-        text: `\x1b[33mCompacted ${droppedCount} messages without a summary (${summarizeError}). `
+        text: prefix + `\x1b[33mCompacted ${droppedCount} messages without a summary (${summarizeError}). `
           + `Those messages are gone from context — ~${before} → ~${after} tokens.\x1b[0m`,
       };
     }
 
     return {
       type: "message",
-      text: `\x1b[2mCompacted: ${droppedCount} messages summarized, ~${before} → ~${after} tokens (${formatKeyStroke("ctrl+o")} to see full summary)\x1b[0m`,
+      text: prefix + `\x1b[2mCompacted: ${droppedCount} messages summarized, ~${before} → ~${after} tokens (${formatKeyStroke("ctrl+o")} to see full summary)\x1b[0m`,
     };
   },
 };

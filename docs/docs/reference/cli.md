@@ -53,7 +53,7 @@ Registered overrides also propagate privately to interactive session workers, us
 
 - A bare model ID stays on the active provider: `--fallback-model claude-haiku-5-5`.
 - `fast` and `deep` resolve through the active provider's `/fast` and `/deep` model settings.
-- `provider:model` (for example `openai:gpt-5.4-mini`) or `provider/model` switches to another configured provider; the fallback provider must have its own credentials and satisfy organization policy. On OpenRouter, vendor/model IDs stay on OpenRouter unless the colon form names another provider.
+- `provider:model` (for example `openai:gpt-5.4-mini`) or `provider/model` switches to another configured provider; the fallback provider must have its own credentials and satisfy organization policy. On OpenRouter and NVIDIA, vendor/model IDs such as `nvidia/nemotron-3.5-bolt-e4b` stay on that provider unless the colon form names another provider. `--fallback-model` is an explicit user choice: a repository's `.agav/config.json` cannot enable or redirect a cross-provider fallback.
 - Failover activates after the failed attempt has emitted no content, sends a notification in interactive and headless modes, and stays on the fallback for the same requested model until a different model is selected. It never replays partial output or tool calls.
 
 ### --provider-idle-timeout

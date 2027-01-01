@@ -20,6 +20,7 @@ import {
   type InteractionStep,
 } from "./gemini-interactions.js";
 import { providerHttpError } from "./retry.js";
+import { providerStreamError } from "./failover.js";
 import type { ContentBlock, LLMProvider, Message, StreamEvent, StreamParams, ToolSchema } from "./types.js";
 
 const CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform";
@@ -438,7 +439,8 @@ export class VertexAIProvider implements LLMProvider {
       let chunk: any;
       try { chunk = JSON.parse(payload); } catch { return; }
       if (chunk.error) {
-        yield { type: "error", error: new Error(chunk.error.message ?? JSON.stringify(chunk.error)) };
+        yield { type: "error", error: providerStreamError("",
+          chunk.error.message ?? JSON.stringify(chunk.error), chunk.error) };
         return;
       }
       if (chunk.usage) {
@@ -599,7 +601,8 @@ export class VertexAIProvider implements LLMProvider {
         if (Object.values(delta).some(value => value !== 0)) yield { type: "usage", ...delta };
       }
       if (event.type === "error") {
-        yield { type: "error", error: new Error(event.error?.message ?? JSON.stringify(event.error ?? event)) };
+        yield { type: "error", error: providerStreamError("",
+          event.error?.message ?? JSON.stringify(event.error ?? event), event.error) };
       } else if (event.type === "content_block_start") {
         if (event.content_block?.type === "tool_use") {
           blockToolIds.set(event.index, event.content_block.id);

@@ -275,6 +275,8 @@ agav --provider anthropic --model claude-sonnet-5-5 --fallback-model openai:gpt-
 
 Agav retries the primary provider first. Once retries are exhausted for a failover-worthy error (429, 529, 5xx, 408, or network failure) with no output emitted, it switches the request to the fallback route and shows a notification; the fallback stays active for the same requested model until you select a different model. A fallback on another provider needs that provider's credentials and must satisfy any organization policy.
 
+NVIDIA model IDs keep their `nvidia/` vendor prefix (`nvidia/nemotron-3.5-bolt-e4b` routes on NVIDIA, matching the `fast` alias); use `provider:model` for cross-provider switches. On Vertex AI, a fallback to `vertex/claude-opus-5-5` requires `vertexAILocation` to be `global`, `us`, or `eu`, the same restriction as `/deep`. Only your global config, `--fallback-model`, or `-c fallbackModel=...` may enable a cross-provider fallback: a cloned repository's `.agav/config.json` cannot silently send your conversation history, repository context or tool results to another provider.
+
 ## Make it stick
 
 If you do not want to pass `--provider` and `--model` every time, save defaults in your user config file:

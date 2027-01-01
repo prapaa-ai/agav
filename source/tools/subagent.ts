@@ -11,6 +11,7 @@ import type { AgavConfig, EffortLevel, PermissionMode } from "../config/config.j
 import { fetchAvailableModels, findMatchingModels } from "../commands/model.js";
 import type { FetchedModel } from "../commands/model.js";
 import { isProviderName, orgPolicyError } from "../config/startup.js";
+import { resolveFallbackRoute } from "../config/fallback.js";
 import { createProvider } from "../providers/registry.js";
 import type { ToolCallInfo } from "../components/tool-call-display.js";
 import { ConversationState } from "../agent/conversation.js";
@@ -405,11 +406,42 @@ export function createSubagentTool(deps: SubagentToolDeps): ToolDefinition & { c
           return { output: "Subagent provider configuration changed or the call was cancelled. No subagent was started.", isError: true };
         }
         try {
-          childProvider = createProvider({
+          const childConfig = {
             ...approvedConfig,
             provider: selectedModel.provider,
             model: selectedModel.id,
-          });
+          };
+          // An explicit approval names one provider/model. A fallback is a
+          // second destination, so inherit it only when it names that same
+          // approved route or the user authorizes it in its own prompt.
+          let fallbackModel: string | undefined;
+          const fallbackSpec = approvedConfig.fallbackModel?.trim();
+          if (fallbackSpec) {
+            const route = resolveFallbackRoute(childConfig, fallbackSpec);
+            const alternateRoute = route.provider !== selectedModel.provider || route.model !== selectedModel.id;
+            if (!alternateRoute) {
+              fallbackModel = approvedConfig.fallbackModel;
+            } else {
+              const fallbackApproval = await deps.confirmationQueue.enqueue({
+                toolName: "subagent_model",
+                input: {
+                  title,
+                  provider: route.provider,
+                  model: route.model,
+                  activeModel: selectedModel.id,
+                  fallbackFor: `${selectedModel.provider}:${selectedModel.id}`,
+                },
+                subagentTask: title,
+                explicitApprovalOnly: true,
+              }, deps.getSignal());
+              if (signal?.aborted || context?.signal?.aborted
+                || !isDeepStrictEqual(approvedConfig, deps.getProviderConfig?.())) {
+                return { output: "Subagent provider configuration changed or the call was cancelled. No subagent was started.", isError: true };
+              }
+              if (fallbackApproval === "yes") fallbackModel = approvedConfig.fallbackModel;
+            }
+          }
+          childProvider = createProvider({ ...childConfig, fallbackModel });
           childModel = selectedModel.id;
           contextWindow = selectedModel.contextWindow;
         } catch (error) {

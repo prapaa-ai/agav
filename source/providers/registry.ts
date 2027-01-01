@@ -95,6 +95,10 @@ export function createProvider(config: AgavConfig): LLMProvider {
   if (!fallbackSpec) return primary;
 
   const route = resolveFallbackRoute(config, fallbackSpec);
+  // A retry budget has already been spent on this exact route. Repeating it
+  // under a failover notice would emit a misleading switch and spend a second
+  // budget on the same provider/model pair.
+  if (route.provider === config.provider && route.model === config.model) return primary;
   const fallbackConfig = { ...config, provider: route.provider, model: route.model };
   const fallbackError = providerConfigurationError(fallbackConfig);
   if (fallbackError) throw new Error(fallbackError);

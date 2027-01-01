@@ -34,7 +34,7 @@ const KNOWN_FLAGS = [
   "--effort", "--cost-efficient", "--auto-accept", "-y", "--stream", "--output-schema", "--output-format", "--input-format",
   "--include-partial-messages", "--replay-user-messages", "--deny-writes",
   "--resume", "-r", "--ollama-host", "--ollama-port", "--ollama-endpoint",
-  "--cwd", "--ollama-api-key", "--print", "-P", "--permission", "--openai-api", "--max-turns", "--trajectory", "--export-jsonl", "--export-openai",
+  "--cwd", "--ollama-api-key", "--print", "-P", "--permission", "--openai-api", "--fallback-model", "--max-turns", "--trajectory", "--export-jsonl", "--export-openai",
   "--name", "--search","--provider-idle-timeout","--sandbox-required",
   "--sandbox-allow-network","--sandbox-no-network","--revoke-windows-sandbox","--config", "-c"
 ];
@@ -757,7 +757,10 @@ export async function runPipeMode(
             emitEvent(mapAgentEvent(event));
             continue;
           }
-          if (isJsonOut) continue;
+          if (isJsonOut) {
+            if (event.type === "failover") process.stderr.write(`  ${icons.warning} ${event.message}\n`);
+            continue;
+          }
 
           switch (event.type) {
             case "streaming_text":
@@ -1490,6 +1493,12 @@ export async function main() {
   const invocationOverrides: ConfigOverride[] = [...(configOverrides ?? [])];
   if (optimize !== undefined) {
     invocationOverrides.push({ path: ["optimizationMode"], value: optimize, optimizationSource: "--cost-efficient" });
+  }
+  if (typeof flags.fallbackModel === "string") {
+    // Dedicated flags outrank -c. Register the effective value as a session-only
+    // overlay so worker handoff, later loadConfig() calls and saveConfig() all
+    // preserve its precedence and lifetime.
+    invocationOverrides.push({ path: ["fallbackModel"], value: flags.fallbackModel });
   }
   if (invocationOverrides.length) {
     // Keep both invocation settings visible to later loadConfig() consumers.

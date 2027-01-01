@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
 import { compactCommand } from "../commands/compact.js";
+import { ConversationState } from "../agent/conversation.js";
 import type { CommandContext } from "../commands/types.js";
 
 type CompactResult = { compacted: boolean; droppedCount: number };
@@ -120,5 +121,36 @@ describe("commands/compact", () => {
 
     expect(systemPrompts).toHaveLength(1);
     expect(systemPrompts[0]).toContain("keep the API design decisions");
+  });
+
+  it("reports a summary failover once and adopts the fallback window", async () => {
+    const conversation = new ConversationState();
+    conversation.setModel("primary-model");
+    for (let i = 0; i < 8; i++) {
+      conversation.addUserMessage(`older context ${i}`.repeat(50));
+      conversation.addAssistantMessage([{ type: "text", text: `earlier answer ${i}`.repeat(50) }]);
+    }
+    const context = createContext(conversation as unknown as Parameters<typeof createContext>[0]);
+    const notice = "Failover activated: primary/primary-model failed (rate limit). Switching to backup/backup-small.";
+    const provider = {
+      name: "primary",
+      getContextWindow: vi.fn(async (model: string) => model === "backup-small" ? 2_000 : 200_000),
+      stream: vi.fn(async function* () {
+        yield { type: "failover", message: notice, reason: "rate_limit",
+          from: { provider: "primary", model: "primary-model" },
+          to: { provider: "backup", model: "backup-small" } };
+        yield { type: "text_delta", text: "summary" };
+      }),
+    };
+    (context as unknown as { provider: unknown }).provider = provider;
+    (context as unknown as { config: unknown }).config = { model: "primary-model", effort: undefined };
+
+    const result = await compactCommand.execute("", context);
+
+    expect(result.type).toBe("message");
+    if (result.type !== "message") return;
+    expect(result.text.match(/Failover activated/g)).toHaveLength(1);
+    expect(provider.getContextWindow).toHaveBeenCalledWith("backup-small", undefined);
+    expect(conversation.getContextWindow()).toBe(2_000);
   });
 });

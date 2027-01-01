@@ -1,6 +1,7 @@
 import type { EffortLevel } from "../config/config.js";
 import { mapGeminiThinkingLevel } from "./effort.js";
 import type { ContentBlock, Message, StreamEvent, ToolSchema } from "./types.js";
+import { providerStreamError } from "./failover.js";
 
 /**
  * Shared request building and stream parsing for the Gemini Interactions API,
@@ -324,7 +325,7 @@ export async function* parseInteractionStream(
       case "error": {
         failed = true;
         const message = event.error?.message ?? JSON.stringify(event.error ?? event);
-        yield { type: "error", error: new Error(`${options.errorPrefix}: ${message}`) };
+        yield { type: "error", error: providerStreamError(options.errorPrefix, message, event.error) };
         return;
       }
       case "step.start": {
@@ -430,7 +431,8 @@ export async function* parseInteractionStream(
           const detail = Array.isArray(interaction.errors) && interaction.errors.length
             ? interaction.errors.map((error: any) => error?.message ?? error?.code).filter(Boolean).join("; ")
             : `interaction ${status}`;
-          yield { type: "error", error: new Error(`${options.errorPrefix}: ${detail}`) };
+          const upstream = Array.isArray(interaction.errors) ? interaction.errors.find((error: any) => error && typeof error === "object") : undefined;
+          yield { type: "error", error: providerStreamError(options.errorPrefix, detail, upstream) };
           return;
         }
         yield {

@@ -34,6 +34,8 @@ vi.mock("../sessions/client.js", async importOriginal => ({
 }));
 
 import { clearSteers, createSteerQueue, drainSteers } from "../commands/steer.js";
+import { ConversationState } from "../agent/conversation.js";
+import { createSessionExecution } from "../sessions/runner.js";
 import { useAgent } from "../hooks/use-agent.js";
 import render from "../ink/render.js";
 import { SessionRuntimeStore } from "../sessions/store.js";
@@ -139,6 +141,56 @@ describe("useAgent durable session attachment", () => {
     await ui.until(() => ui.agent().messages.some(message => message.content.includes("Stopped at the 4-step limit")));
     expect(ui.agent().messages.filter(message => message.content.includes("Stopped at the 4-step limit"))).toHaveLength(1);
     expect(JSON.stringify(ui.agent().conversation.getMessages())).not.toContain("Stopped at the");
+  });
+
+  it("shows a worker failover notice once across polls, reattachment and a successor generation", async () => {
+    const record = await store.create({
+      cwd: root, provider: "anthropic", model: "mock", permissionMode: "ask", sandboxRequired: false,
+      messages: [{ role: "user", content: [{ type: "text", text: "worker prompt" }] }],
+    });
+    const session = await loadResumableSession(record.id);
+    const ui = await mount(session!);
+    const notice = "Failover activated: anthropic/mock failed (rate limit). Switching to openai/gpt-5.4-mini.";
+    const route = { provider: "openai", model: "gpt-5.4-mini" };
+    await store.update(record.id, record.generation, current => {
+      current.failoverNotice = notice;
+      current.activeRoute = route;
+      current.messages.push({ role: "assistant", content: [{ type: "text", text: "after switch" }] });
+    });
+    await ui.until(() => ui.agent().messages.some(message => message.content === notice));
+    expect(ui.agent().messages.filter(message => message.content === notice)).toHaveLength(1);
+    for (const text of ["poll one", "poll two"]) {
+      await store.update(record.id, record.generation, current => {
+        current.messages.push({ role: "assistant", content: [{ type: "text", text }] });
+      });
+      await ui.until(() => ui.agent().messages.some(message => message.content === text));
+      expect(ui.agent().messages.filter(message => message.content === notice)).toHaveLength(1);
+    }
+    ui.agent().loadSession((await loadResumableSession(record.id))!);
+    await ui.until(() => ui.agent().messages.some(message => message.content === "poll two"));
+    expect(ui.agent().messages.filter(message => message.content === notice)).toHaveLength(1);
+    expect(JSON.stringify(ui.agent().conversation.getMessages())).not.toContain("Failover activated");
+
+    await store.update(record.id, record.generation, current => { current.status = "completed"; });
+    const workerConfig = { ...config, anthropicApiKey: "sk-ant-test", openaiApiKey: "sk-test", fallbackModel: "openai:gpt-5.4-mini" };
+    const conversation = new ConversationState();
+    conversation.addUserMessage("successor worker turn");
+    const successor = await createSessionExecution(store, workerConfig, { id: record.id, previousGeneration: record.generation, conversation });
+    expect(successor.activeRoute).toEqual(route);
+    await store.update(successor.id, successor.generation, current => {
+      current.status = "running";
+      current.messages.push({ role: "assistant", content: [{ type: "text", text: "successor answer" }] });
+    });
+    ui.agent().loadSession((await loadResumableSession(record.id))!);
+    await ui.until(() => ui.agent().messages.some(message => message.content === "successor answer"));
+    expect(ui.agent().messages.filter(message => message.content === notice)).toHaveLength(1);
+
+    await store.update(successor.id, successor.generation, current => { current.status = "completed"; });
+    const switched = new ConversationState();
+    switched.addUserMessage("explicit model switch");
+    const other = await createSessionExecution(store, { ...workerConfig, model: "other-model" },
+      { id: record.id, previousGeneration: successor.generation, conversation: switched });
+    expect(other.activeRoute).toBeUndefined();
   });
 
   it("routes foreground directives to the main queue or only the named child", async () => {

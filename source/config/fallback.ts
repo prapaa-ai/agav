@@ -40,9 +40,10 @@ function splitProviderQualified(
   }
 
   // `provider/model` is accepted as shorthand on providers without vendor/model
-  // IDs. On OpenRouter a slash-prefixed ID names another vendor's model on the
-  // same provider, so only the explicit colon form switches provider there.
-  if (primaryProvider !== "openrouter") {
+  // IDs. OpenRouter and NVIDIA both use slash-prefixed vendor IDs, so there a
+  // slash keeps the full ID on the active provider and only the explicit colon
+  // form switches provider.
+  if (primaryProvider !== "openrouter" && primaryProvider !== "nvidia") {
     const slash = spec.indexOf("/");
     if (slash > 0) {
       const prefix = spec.slice(0, slash);
