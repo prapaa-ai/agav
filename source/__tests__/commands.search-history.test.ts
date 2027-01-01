@@ -299,7 +299,7 @@ describe("commands/search-history", () => {
   it.each(["0 bug", "-1 bug", "1.5 bug", "2x bug", "101 bug", ""])(
     "rejects invalid --limit arguments before loading sessions: %s", async (args) => {
       expect(await run(`--limit ${args}`)).toMatchObject({
-        text: "--limit must be a whole number from 1 to 100.\nUsage: /search [--limit 1-100] [--titles-only] <query>",
+        text: "--limit must be a whole number from 1 to 100.\nUsage: /search [--limit 1-100] [--titles-only] [--] <query>",
       });
       expect(listSessionsMock).not.toHaveBeenCalled();
     },
@@ -307,7 +307,7 @@ describe("commands/search-history", () => {
 
   it.each(["--limit 25", "--limit=25"])("asks for a query after a valid limit: %s", async (args) => {
     expect(await run(args)).toMatchObject({
-      text: "Enter a search query after --limit.\nUsage: /search [--limit 1-100] [--titles-only] <query>",
+      text: "Enter a search query after --limit.\nUsage: /search [--limit 1-100] [--titles-only] [--] <query>",
     });
     expect(listSessionsMock).not.toHaveBeenCalled();
   });
@@ -342,42 +342,162 @@ describe("commands/search-history", () => {
     expect(text.text).toContain('matched name "alias probe"');
   });
 
-  it("matches only names and titles with --titles-only and skips message hits", async () => {
+  it("skips message content getters entirely with --titles-only", async () => {
+    const unreadMessage = {
+      role: "user" as const,
+      get content(): never {
+        throw new Error("Message content must not be inspected");
+      },
+    } as unknown as SessionRecord["messages"][number];
+
     listSessionsMock.mockResolvedValue([
       session({
         id: "11111111-aaaa-bbbb-cccc-000000000001",
         name: "release-prep",
         title: "Prep notes",
-        messages: [textMessage("release appears inside a message too")],
+        messages: [unreadMessage],
       }),
       session({
         id: "22222222-aaaa-bbbb-cccc-000000000002",
         name: "unrelated",
         title: "Daily log",
-        messages: [textMessage("mentioned release in tool log")],
-      }),
-      session({
-        id: "33333333-aaaa-bbbb-cccc-000000000003",
-        title: "Q4 Release Plan",
-        messages: [textMessage("nothing here")],
+        messages: [unreadMessage],
       }),
     ]);
 
-    const res = (await run("--titles-only --limit=1 release")) as { text: string };
+    const res = (await run("--titles-only release")) as { text: string };
     expect(res.text).toContain("release-prep");
-    expect(res.text).toContain("More matches available");
+    expect(res.text).toContain("1 msgs");
     expect(res.text).not.toContain("Daily log");
     expect(res.text).not.toMatch(/\b\d+ match(?:es)?\b/);
-    expect(res.text).not.toContain("appears inside");
+  });
 
-    const reversed = (await run("--limit 5 --titles-only release")) as { text: string };
-    expect(reversed.text).toContain("2 sessions match");
-    expect(reversed.text).toContain("release-prep");
-    expect(reversed.text).toContain("Q4 Release Plan");
-    expect(reversed.text).not.toContain("Daily log");
-
-    expect(await run("--titles-only")).toMatchObject({
-      text: "Enter a search query.\nUsage: /search [--limit 1-100] [--titles-only] <query>",
+  it("filters before limiting, keeps newest-first deduplication, and emits unique /resume prefixes", async () => {
+    const newestMessageOnly = session({
+      id: "aaaaaaaa-0000-0000-0000-000000000001",
+      createdAt: "2026-03-01T00:00:00.000Z",
+      name: "daily-log",
+      title: "Morning sync",
+      messages: [textMessage("release mentioned only in transcript")],
     });
+    const metaHitBoth = session({
+      id: "11111111-aaaa-bbbb-cccc-000000000001",
+      createdAt: "2026-02-01T00:00:00.000Z",
+      name: "Release Prep",
+      title: "Q4 Release Plan",
+      messages: [textMessage("release appears inside a message too")],
+    });
+    const olderMetaHit = session({
+      id: "33333333-aaaa-bbbb-cccc-000000000003",
+      createdAt: "2026-01-15T00:00:00.000Z",
+      title: "Q3 Release Notes",
+      messages: [textMessage("nothing here")],
+    });
+    const collidingRuntimeOnly = session({
+      id: "11111111-bbbb-bbbb-cccc-000000000099",
+      createdAt: "2026-02-02T00:00:00.000Z",
+      title: "Unrelated runtime",
+      messages: [],
+    });
+
+    listSessionsMock.mockResolvedValue([newestMessageOnly, metaHitBoth, olderMetaHit]);
+    listResumableSessionsMock.mockResolvedValue([
+      newestMessageOnly,
+      metaHitBoth,
+      olderMetaHit,
+      collidingRuntimeOnly,
+    ]);
+
+    const res = (await run("--titles-only --limit=1 release")) as { text: string };
+    expect(res.text).toContain("More than 1 session matches");
+    expect(res.text).toContain('matched name "Release Prep" and title "Q4 Release Plan"');
+    expect(res.text).toContain("/resume 11111111-a");
+    expect(res.text).not.toContain("Morning sync");
+    expect(res.text).not.toContain("Q3 Release Notes");
+    expect(res.text).not.toContain("appears inside");
+    expect(res.text).not.toMatch(/\b\d+ match(?:es)?\b/);
+    // Appears exactly once even though both name and title matched.
+    expect(res.text.match(/Q4 Release Plan/g)?.length).toBe(2); // header + meta matched title
+
+    const all = (await run("--titles-only release")) as { text: string };
+    expect(all.text).toContain("2 sessions match");
+    expect(all.text.indexOf("Q4 Release Plan")).toBeLessThan(all.text.indexOf("Q3 Release Notes"));
+  });
+
+  it.each([
+    ["/search", "--titles-only --limit 5 Q4 Release Plan", searchCommand],
+    ["/search", "--titles-only --limit=5 Q4 Release Plan", searchCommand],
+    ["/search", "--limit 5 --titles-only Q4 Release Plan", searchCommand],
+    ["/search", "--limit=5 --titles-only Q4 Release Plan", searchCommand],
+    ["/search-history", "--titles-only --limit 5 Q4 Release Plan", searchHistoryCommand],
+    ["/search-history", "--titles-only --limit=5 Q4 Release Plan", searchHistoryCommand],
+    ["/search-history", "--limit 5 --titles-only Q4 Release Plan", searchHistoryCommand],
+    ["/search-history", "--limit=5 --titles-only Q4 Release Plan", searchHistoryCommand],
+  ])("supports %s: %s", async (_label, input, command) => {
+    listSessionsMock.mockResolvedValue([
+      session({
+        id: "44444444-aaaa-bbbb-cccc-000000000004",
+        title: "Q4 Release Plan",
+        messages: [textMessage("ignored transcript")],
+      }),
+    ]);
+
+    const res = (await command.execute(input, context)) as { text: string };
+    expect(res.text).toContain('1 session matches "q4 release plan"');
+    expect(res.text).toContain('matched title "Q4 Release Plan"');
+  });
+
+  it.each([
+    ["--titles-only --limit 0 release", "--limit must be a whole number from 1 to 100."],
+    ["--titles-only --limit 101 release", "--limit must be a whole number from 1 to 100."],
+    ["--titles-only --limit abc release", "--limit must be a whole number from 1 to 100."],
+    ["--titles-only --limit", "--limit must be a whole number from 1 to 100."],
+    ["--limit=0 --titles-only release", "--limit must be a whole number from 1 to 100."],
+    ["--titles-only", "Enter a search query."],
+    ["--titles-only --limit 5", "Enter a search query."],
+    ["--limit=5 --titles-only", "Enter a search query."],
+    ["--titles-only --", "Enter a search query."],
+  ])("rejects invalid combination %j without reading history", async (input, expectedPrefix) => {
+    const res = await run(input);
+    expect(res).toEqual({
+      type: "message",
+      text: `${expectedPrefix}\nUsage: /search [--limit 1-100] [--titles-only] [--] <query>`,
+    });
+    expect(listSessionsMock).not.toHaveBeenCalled();
+    expect(listResumableSessionsMock).not.toHaveBeenCalled();
+  });
+
+  it("stops flag parsing at repeated options and supports -- for literal flag queries", async () => {
+    listSessionsMock.mockResolvedValue([
+      session({ id: "55555555-aaaa-bbbb-cccc-000000000005", title: "see --limit 2 release" }),
+      session({ id: "66666666-aaaa-bbbb-cccc-000000000006", title: "release notes" }),
+      session({ id: "77777777-aaaa-bbbb-cccc-000000000007", title: "bare --limit" }),
+      session({ id: "88888888-aaaa-bbbb-cccc-000000000008", title: "literal --limit bad" }),
+      session({ id: "99999999-aaaa-bbbb-cccc-000000000009", title: "flag --titles-only docs" }),
+    ]);
+
+    const repeatedLimit = (await run("--limit 1 --limit 2 release")) as { text: string };
+    expect(repeatedLimit.text).toContain('1 session matches "--limit 2 release"');
+    expect(repeatedLimit.text).toContain("see --limit 2 release");
+    expect(repeatedLimit.text).not.toContain("release notes");
+
+    const trailingRepeat = (await run("--limit 5 --limit")) as { text: string };
+    expect(trailingRepeat.text).toContain('3 sessions match "--limit"');
+    expect(trailingRepeat.text).toContain("bare --limit");
+
+    const badRepeat = (await run("--limit 1 --limit bad")) as { text: string };
+    expect(badRepeat.text).toContain('1 session matches "--limit bad"');
+    expect(badRepeat.text).toContain("literal --limit bad");
+
+    const repeatedTitlesOnly = (await run("--titles-only --titles-only")) as { text: string };
+    expect(repeatedTitlesOnly.text).toContain('1 session matches "--titles-only"');
+    expect(repeatedTitlesOnly.text).toContain("flag --titles-only docs");
+
+    const sepTitles = (await run("-- --titles-only")) as { text: string };
+    expect(sepTitles.text).toContain('1 session matches "--titles-only"');
+    expect(sepTitles.text).toContain("flag --titles-only docs");
+
+    const sepWithLimit = (await run("--limit 1 -- --titles-only")) as { text: string };
+    expect(sepWithLimit.text).toContain('1 session matches "--titles-only"');
   });
 });
