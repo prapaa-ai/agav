@@ -37,13 +37,13 @@ describe("file mutation serialization across registries", () => {
   it("preserves independent parallel edits and their undo snapshots", async () => {
     const path = join(dir, "file.txt");
     await writeFile(path, "alpha\nbeta\n");
-    const originalPushUndo = undo.pushUndo;
+    const originalTakeUndoSnapshot = undo.takeUndoSnapshot;
     const entered = gate();
     const resume = gate();
-    vi.spyOn(undo, "pushUndo").mockImplementationOnce(async (...args) => {
+    vi.spyOn(undo, "takeUndoSnapshot").mockImplementationOnce(async (...args) => {
       entered.release();
       await resume.promise;
-      await originalPushUndo(...args);
+      return originalTakeUndoSnapshot(...args);
     });
     const first = registry().execute("edit_file", { path, old_string: "alpha", new_string: "ALPHA" });
     await entered.promise;
@@ -63,13 +63,13 @@ describe("file mutation serialization across registries", () => {
   it("makes an edit queued behind a write read the written content", async () => {
     const path = join(dir, "file.txt");
     await writeFile(path, "before");
-    const originalPushUndo = undo.pushUndo;
+    const originalTakeUndoSnapshot = undo.takeUndoSnapshot;
     const entered = gate();
     const resume = gate();
-    vi.spyOn(undo, "pushUndo").mockImplementationOnce(async (...args) => {
+    vi.spyOn(undo, "takeUndoSnapshot").mockImplementationOnce(async (...args) => {
       entered.release();
       await resume.promise;
-      await originalPushUndo(...args);
+      return originalTakeUndoSnapshot(...args);
     });
     const first = registry().execute("write_file", { path, content: "written" });
     await entered.promise;
@@ -180,13 +180,13 @@ describe("per-path lock", () => {
     expect(await registry().execute("write_file", { path, content: "first" })).toEqual({
       output: `Created ${path} (1 lines)`, isError: false,
     });
-    const originalPushUndo = undo.pushUndo;
+    const originalTakeUndoSnapshot = undo.takeUndoSnapshot;
     const entered = gate();
     const resume = gate();
-    vi.spyOn(undo, "pushUndo").mockImplementationOnce(async (...args) => {
+    vi.spyOn(undo, "takeUndoSnapshot").mockImplementationOnce(async (...args) => {
       entered.release();
       await resume.promise;
-      await originalPushUndo(...args);
+      return originalTakeUndoSnapshot(...args);
     });
     const first = registry().execute("write_file", { path, content: "second" });
     await entered.promise;

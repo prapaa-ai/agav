@@ -184,7 +184,7 @@ Agav records the prior content of files changed with `write_file`, `edit_file` a
 /undo <n>
 ```
 
-The stack contains up to twenty changes and does not survive process exit. A newly created file has no previous content to restore. `/undo <n>` reverts only the change numbered `<n>` in `/undo list` (1 is the most recent entry) and leaves newer changes in place. `/undo show <n>` uses the same numbering to display the diff between the current file and the content `/undo <n>` would restore, and says when reverting would delete a newly created file or when the file already matches. It never changes files.
+The stack contains up to twenty changes and does not survive process exit. A newly created file has no previous content to restore. A write that fails and leaves the file as it was adds nothing to the stack. A write that fails after it changed part of the file does, so `/undo` brings the previous content back. Agav does not write to an existing file that it cannot read, or through a symbolic link whose target does not exist, because it could not undo either. `/undo <n>` reverts only the change numbered `<n>` in `/undo list` (1 is the most recent entry) and leaves newer changes in place. `/undo show <n>` uses the same numbering to display the diff between the current file and the content `/undo <n>` would restore, and says when reverting would delete a newly created file or when the file already matches. It never changes files.
 
 ## File boundaries
 
