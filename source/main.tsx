@@ -331,10 +331,14 @@ export function parseArgs(argv: string[]) {
       flags.permission = argv[++i] ?? "";
     } else if (arg.startsWith("--permission=")) {
       flags.permission = arg.slice("--permission=".length);
-    } else if (arg === "--openai-api") {
-      flags.openaiApi = argv[++i] ?? "";
-    } else if (arg.startsWith("--openai-api=")) {
-      flags.openaiApi = arg.slice("--openai-api=".length);
+    } else if (arg === "--openai-api" || arg.startsWith("--openai-api=")) {
+      const val = arg === "--openai-api" ? argv[++i] : arg.slice("--openai-api=".length);
+      if (val !== "chat" && val !== "responses") {
+        // Do not echo the value: it may be the next flag, or something private.
+        process.stderr.write("Error: --openai-api must be \"chat\" or \"responses\".\n");
+        process.exit(1);
+      }
+      flags.openaiApi = val;
     } else if (arg === "--max-turns") {
       flags.maxTurns = parseMaxTurns(argv[++i] ?? "");
     } else if (arg.startsWith("--max-turns=")) {
