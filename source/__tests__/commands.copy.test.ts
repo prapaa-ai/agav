@@ -353,12 +353,44 @@ describe("commands/copy", () => {
       { role: "assistant", content: [{ type: "text", text: "```\nlatest\n```" }] },
     ] as Message[]);
 
-    for (const args of ["", "code", "prompt", "prompt 2", "code 2 --response 2"]) {
+    for (const args of ["", "2", "code", "prompt", "prompt 2", "code 2 --response 2"]) {
       await copyCommand.execute(args, context);
     }
     expect(writeClipboardMock.mock.calls.map((call) => call[1])).toEqual([
-      "```\nlatest\n```", "latest", "latest prompt", "older prompt", "older b",
+      "```\nlatest\n```", "```\nolder a\n```\n\n```\nolder b\n```", "latest", "latest prompt", "older prompt", "older b",
     ]);
+  });
+
+  /** An assistant reply whose first block already shows it has text; reading the second one throws. */
+  const guardedReply = (first: string) => ({
+    role: "assistant",
+    content: [
+      { type: "text", text: first },
+      { type: "text", get text(): never { throw new Error("read a response that was not requested"); } },
+    ],
+  }) as unknown as Message;
+
+  it("does not assemble newer responses it skips", async () => {
+    const context = createContext([
+      { role: "assistant", content: [{ type: "text", text: "intro" }, { type: "text", text: "```\ntarget\n```" }] },
+      guardedReply("newest"),
+    ] as Message[]);
+
+    for (const args of ["2", "code --response 2"]) await copyCommand.execute(args, context);
+    expect(writeClipboardMock.mock.calls.map((call) => call[1])).toEqual(["intro\n```\ntarget\n```", "target"]);
+  });
+
+  it.each(["3", "code --response 3"])("counts responses without assembling them for out-of-range %s", async (args) => {
+    const context = createContext([
+      guardedReply("older"),
+      { role: "assistant", content: [{ type: "tool_use", toolCallId: "t1", toolName: "shell", toolInput: {} }] },
+      guardedReply("newest"),
+    ] as Message[]);
+
+    expect(await copyCommand.execute(args, context)).toEqual({
+      type: "message", text: "Nothing to copy (only 2 assistant messages available).",
+    });
+    expect(writeClipboardMock).not.toHaveBeenCalled();
   });
 
   it("joins multiple text blocks correctly", async () => {

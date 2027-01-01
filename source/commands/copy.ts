@@ -45,24 +45,29 @@ function promptText(msg: Message): string | undefined {
  * without this, /copy 2 would land on a tool-only turn and report "no text"
  * instead of reaching the previous real response.
  */
-function responseText(msg: Message): string | undefined {
-  if (msg.role !== "assistant") return undefined;
-  const text = msg.content.filter((block) => block.type === "text").map((block) => block.text).join("\n");
-  return text.trim() ? text : undefined;
+function hasResponseText(msg: Message): boolean {
+  return msg.role === "assistant" && msg.content.some((block) => block.type === "text" && !!block.text?.trim());
 }
 
-/** `count` covers the whole history only when `text` is undefined: the walk stops at the nth match. */
-function nthNewest(
+/** `count` covers the whole history only when `match` is undefined: the walk stops at the nth match. */
+function nthNewest<T>(
   messages: Message[],
   n: number,
-  read: (msg: Message) => string | undefined,
-): { text?: string; count: number } {
+  read: (msg: Message) => T | undefined,
+): { match?: T; count: number } {
   let count = 0;
   for (let i = messages.length - 1; i >= 0; i--) {
-    const text = read(messages[i]);
-    if (text !== undefined && ++count === n) return { text, count };
+    const match = read(messages[i]);
+    if (match !== undefined && ++count === n) return { match, count };
   }
   return { count };
+}
+
+/** Joins the text blocks of the selected response only; the ones it walks past are just checked for text. */
+function nthResponse(messages: Message[], n: number): { text?: string; count: number } {
+  const { match, count } = nthNewest(messages, n, (msg) => hasResponseText(msg) ? msg : undefined);
+  const text = match?.content.filter((block) => block.type === "text").map((block) => block.text).join("\n");
+  return { text, count };
 }
 
 /** Handles the /copy command. */
@@ -84,7 +89,7 @@ export const copyCommand: SlashCommand = {
       if ((index && !/^\d+$/.test(index)) || !Number.isSafeInteger(n) || n < 1) {
         return { type: "message", text: "Invalid prompt number. Expected a positive integer." };
       }
-      const { text, count } = nthNewest(messages, n, promptText);
+      const { match: text, count } = nthNewest(messages, n, promptText);
       if (text === undefined) {
         return { type: "message", text: count === 0
           ? "Nothing to copy (no user prompts found)."
@@ -113,7 +118,7 @@ export const copyCommand: SlashCommand = {
       if (flag && (!/^\d+$/.test(response) || !Number.isSafeInteger(m) || m < 1)) {
         return { type: "message", text: "Invalid response number. Expected a positive integer." };
       }
-      const { text, count } = nthNewest(messages, m, responseText);
+      const { text, count } = nthResponse(messages, m);
       if (text === undefined) return missing(count);
       const where = m === 1 ? "the latest response" : `response -${m}`;
       const blocks = completeFencedBlocks(text);
@@ -136,13 +141,14 @@ export const copyCommand: SlashCommand = {
       const parsed = Number(input);
       if (!Number.isInteger(parsed) || parsed < 1) {
         // An empty history is reported before a bad number.
-        const { count } = nthNewest(messages, 1, responseText);
-        return count === 0 ? missing(0) : { type: "message", text: "Invalid message number. Expected a positive integer." };
+        return messages.some(hasResponseText)
+          ? { type: "message", text: "Invalid message number. Expected a positive integer." }
+          : missing(0);
       }
       n = parsed;
     }
 
-    const { text, count } = nthNewest(messages, n, responseText);
+    const { text, count } = nthResponse(messages, n);
     if (text === undefined) return missing(count);
 
     writeClipboard(process.stdout, text);
