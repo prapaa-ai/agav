@@ -416,7 +416,9 @@ export function useAgent(
   const [streamingText, applyStreamingText] = useState("");
   const [setStreamingText] = useState(() => clockPaced(applyStreamingText));
   useEffect(() => setStreamingText.cancel, [setStreamingText]);
-  const [thinkingText, setThinkingText] = useState("");
+  const [thinkingText, applyThinkingText] = useState("");
+  const [setThinkingText] = useState(() => clockPaced(applyThinkingText));
+  useEffect(() => setThinkingText.cancel, [setThinkingText]);
   const [isLoading, setIsLoading] = useState(false);
   const [turnStartTime, setTurnStartTime] = useState<number | null>(null);
   const turnStartTimeRef = useRef<number | null>(null);
@@ -970,6 +972,8 @@ export function useAgent(
     isPausedRef.current = false;
     setIsGenerationPaused(false);
     setRetryStatus(null);
+    // The aborted turn may take a while to unwind; its queued reasoning must not show meanwhile.
+    setThinkingText("");
     syncToolPause();
   }, [invalidateContinuation, syncToolPause]);
 
@@ -1448,6 +1452,7 @@ export function useAgent(
       setLastTurnDurationMs(null);
       setOutputSpeed(null);
       setStreamingText("");
+      setThinkingText("");
       activeToolCallsRef.current = [];
       flushToolArgUpdates.cancel();
       setToolCalls([]);
@@ -1905,7 +1910,7 @@ export function useAgent(
               case "thinking":
                 responseFirstTokenAt ??= Date.now();
                 currentThinking += event.text;
-                setThinkingText(currentThinking);
+                setThinkingText.queue(currentThinking);
                 break;
 
               case "streaming_text":
@@ -2274,6 +2279,7 @@ export function useAgent(
         // A cancelled explicit skill still spent tokens and produced a tool result.
         if (skillInvocation && abortController.signal.aborted && sessionRevision === sessionRevisionRef.current) saveNow();
         setStreamingText("");
+        setThinkingText("");
         setRetryStatus(null);
         activeToolCallsRef.current = [];
         flushToolArgUpdates.cancel();
@@ -2352,6 +2358,7 @@ export function useAgent(
       updateTurnStart(Date.now());
       setLastTurnDurationMs(null);
       setStreamingText("");
+      setThinkingText("");
       activeToolCallsRef.current = [];
       flushToolArgUpdates.cancel();
       setToolCalls([]);
@@ -2433,6 +2440,7 @@ export function useAgent(
           finalizeTurnTimer(abortController.signal.aborted);
           setSubagentStates([]);
           setStreamingText("");
+          setThinkingText("");
           activeToolCallsRef.current = [];
           flushToolArgUpdates.cancel();
           setToolCalls([]);
