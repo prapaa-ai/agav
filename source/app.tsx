@@ -2635,6 +2635,7 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
             tools={toolMessages}
             focusedId={focusedToolId}
             closeKey={formatKeybinding(keybindings, "toggleToolDetail")}
+            onOpenToolDetail={handleOpenToolDetail}
           />
         )}
 
