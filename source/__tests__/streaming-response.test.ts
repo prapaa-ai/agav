@@ -7,6 +7,12 @@ import { Lexer } from "marked";
 import render from "../ink/render.js";
 import Ink from "../ink/ink.js";
 import { stripAnsi } from "../utils/wrap-text.js";
+import { terminalRelativePaths } from "../utils/display-path.js";
+
+vi.mock("../utils/display-path.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../utils/display-path.js")>();
+  return { ...actual, terminalRelativePaths: vi.fn(actual.terminalRelativePaths) };
+});
 
 async function expectResponse(props: Partial<ComponentProps<typeof StreamingResponse>>, expected: string) {
   const stdout = Object.assign(new PassThrough(), { columns: 80, rows: 24, isTTY: true });
@@ -170,6 +176,38 @@ it("formats reasoning only while its preview is visible", async () => {
     lexed.mockClear();
     await show({ thinkingText: `${latest} more`, showThinking: false });
     expect(lexed).not.toHaveBeenCalled();
+  } finally {
+    lexed.mockRestore();
+    instance.unmount();
+  }
+});
+
+it.each([
+  ["the preview is toggled off", { showThinking: false }],
+  ["a reply is streaming", { text: "Reply text" }],
+  ["loading has finished", { isLoading: false }],
+])("does not format reasoning while %s", async (state, hidden) => {
+  // Unique per case: renderMarkdown caches by text, so a repeat would skip the lexer.
+  const marker = `Reasoning while ${state}`;
+  const stdout = Object.assign(new PassThrough(), { columns: 80, rows: 24, isTTY: true });
+  const element = (props: Partial<ComponentProps<typeof StreamingResponse>>) => createElement(StreamingResponse, {
+    text: "", thinkingText: marker, isLoading: true, showThinking: true, ...props,
+  });
+  const lexed = vi.spyOn(Lexer, "lex");
+  const paths = vi.mocked(terminalRelativePaths);
+  paths.mockClear();
+  const formatted = (mock: { mock: { calls: unknown[][] } }) => mock.mock.calls.some(([source]) => String(source).includes(marker));
+  const instance = render(element(hidden), { stdout: stdout as unknown as NodeJS.WriteStream, patchConsole: false, exitOnCtrlC: false });
+  try {
+    await instance.waitUntilRenderFlush();
+    expect(formatted(paths)).toBe(false);
+    expect(formatted(lexed)).toBe(false);
+
+    // The same marker reaches both formatters once the preview is visible.
+    instance.rerender(element({}));
+    await instance.waitUntilRenderFlush();
+    expect(formatted(paths)).toBe(true);
+    expect(formatted(lexed)).toBe(true);
   } finally {
     lexed.mockRestore();
     instance.unmount();
