@@ -146,8 +146,10 @@ describe("CLI argument parsing", () => {
     expect(parseArgs(["--openai-api", "chat"]).openaiApi).toBe("chat");
     expect(parseArgs(["--openai-api=responses"]).openaiApi).toBe("responses");
     expect(parseArgs([]).openaiApi).toBeUndefined();
-    // After -- it is a literal argument, not a flag.
-    expect(parseArgs(["--", "--openai-api=chta"]).openaiApi).toBeUndefined();
+    // After -- in run mode it is a literal prompt argument, not a flag.
+    const literal = parseArgs(["run", "--", "--openai-api=chta"]);
+    expect(literal.openaiApi).toBeUndefined();
+    expect(literal.runPrompt).toBe("--openai-api=chta");
   });
 
   it.each([
