@@ -2585,8 +2585,8 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
               {subagentStates.map((sa, i) => {
                 const isSelected = i === selectedSubagentIdx;
                 return (
-                  <Box key={sa.id} alignSelf="flex-start" onMouseMove={pointerSelect(() => { if (canClickSubagent()) setSelectedSubagentIdx(i); })} onClick={onSubagentClick(() => inspectSubagent(i))}>
-                    {isSelected ? <Text color="cyan">{"▸ "}</Text> : <Text>{"  "}</Text>}
+                  <Box key={sa.id} alignSelf="flex-start" maxWidth="100%" onMouseMove={pointerSelect(() => { if (canClickSubagent()) setSelectedSubagentIdx(i); })} onClick={onSubagentClick(() => inspectSubagent(i))}>
+                    <Box flexShrink={0}>{isSelected ? <Text color="cyan">{"▸ "}</Text> : <Text>{"  "}</Text>}</Box>
                     <SubagentDisplay progress={sa} mode="compact" index={i} active={isSelected} />
                   </Box>
                 );
