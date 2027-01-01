@@ -253,6 +253,22 @@ async function runSessionsList(args: string[]): Promise<number> {
   }
 }
 
+/** Find a session by exact ID, then by unique prefix. Reports a missing or ambiguous ID and returns undefined. */
+async function findSession(id: string): Promise<SessionRecord | undefined> {
+  const sessions = await listSessions(id);
+  const exact = sessions.find((s) => s.id === id);
+  const matching = exact ? [exact] : sessions.filter((s) => s.id.startsWith(id));
+  if (matching.length === 0) {
+    console.error(`\nError: Session '${safe(id)}' not found.\n`);
+    return undefined;
+  }
+  if (matching.length > 1) {
+    console.error(`\nError: Ambiguous session ID prefix '${safe(id)}' matches ${matching.length} sessions.\n`);
+    return undefined;
+  }
+  return matching[0];
+}
+
 const RENAME_USAGE = "Usage: agav sessions rename <id-or-prefix> <name>\n";
 
 async function runSessionsRename(args: string[]): Promise<number> {
@@ -279,19 +295,10 @@ async function runSessionsRename(args: string[]): Promise<number> {
     return 1;
   }
 
-  const sessions = await listSessions(id);
-  const exact = sessions.find((s) => s.id === id);
-  const matching = exact ? [exact] : sessions.filter((s) => s.id.startsWith(id));
-  if (matching.length === 0) {
-    console.error(`\nError: Session '${safe(id)}' not found.\n`);
-    return 1;
-  }
-  if (matching.length > 1) {
-    console.error(`\nError: Ambiguous session ID prefix '${safe(id)}' matches ${matching.length} sessions.\n`);
-    return 1;
-  }
+  const session = await findSession(id);
+  if (!session) return 1;
 
-  const targetId = matching[0]!.id;
+  const targetId = session.id;
   try {
     if (!(await renameSession(targetId, name))) {
       console.error(`\nError: Failed to rename session '${safe(targetId)}'.\n`);
@@ -302,8 +309,13 @@ async function runSessionsRename(args: string[]): Promise<number> {
     return 1;
   }
 
-  console.log(`\n✓ Renamed session ${safe(targetId)} to "${name}"\n`);
-  return 0;
+  try {
+    await writeStdout(`\n✓ Renamed session ${safe(targetId)} to "${name}"\n\n`);
+    return 0;
+  } catch (error) {
+    console.error(`\nError: Session '${safe(targetId)}' was renamed, but the confirmation could not be written: ${safe(error instanceof Error ? error.message : String(error))}\n`);
+    return 1;
+  }
 }
 
 /**
@@ -358,27 +370,9 @@ export async function runSessionsCommand(
         return 1;
       }
 
-      const sessions = await listSessions(id);
-
-      // Support exact ID match or unique prefix matching
-      const exact = command === "show" ? sessions.find((s) => s.id === id) : undefined;
-      const matching = exact ? [exact] : sessions.filter((s) => s.id.startsWith(id));
-
-      if (matching.length === 0) {
-        console.error(`\nError: Session '${command === "show" ? safe(id) : id}' not found.\n`);
-        return 1;
-      }
-
-      if (matching.length > 1) {
-        console.error(
-          `\nError: Ambiguous session ID prefix '${command === "show" ? safe(id) : id}' matches ${matching.length} sessions.\n`,
-        );
-        return 1;
-      }
-
-      const targetId = matching[0]!.id;
       if (command === "show") {
-        const session = matching[0]!;
+        const session = await findSession(id);
+        if (!session) return 1;
         if (json) {
           console.log(toSafeJson(sessionMetadata(session)));
           return 0;
@@ -386,6 +380,23 @@ export async function runSessionsCommand(
         console.log(`ID: ${safe(session.id)}\nTitle: ${safe(session.title)}\nProvider: ${safe(session.provider)}\nModel: ${safe(session.model)}\nCreated: ${safe(session.createdAt ?? session.updatedAt ?? "Unknown")}\nLast activity: ${safe(session.updatedAt ?? "Unknown")}\nMessages: ${session.messages.length}`);
         return 0;
       }
+
+      // Unlike show and rename, an exact ID that prefixes other IDs stays ambiguous here.
+      const matching = (await listSessions(id)).filter((s) => s.id.startsWith(id));
+
+      if (matching.length === 0) {
+        console.error(`\nError: Session '${id}' not found.\n`);
+        return 1;
+      }
+
+      if (matching.length > 1) {
+        console.error(
+          `\nError: Ambiguous session ID prefix '${id}' matches ${matching.length} sessions.\n`,
+        );
+        return 1;
+      }
+
+      const targetId = matching[0]!.id;
       if (dryRun) {
         console.log(`\nWould delete session ${safe(targetId)}\nTitle: ${safe(matching[0]!.title)}\nDry run: nothing was removed.\n`);
         return 0;
