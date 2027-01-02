@@ -9,7 +9,9 @@ import { OllamaProvider } from "./ollama.js";
 import { GeminiProvider } from "./gemini.js";
 import { VertexAIProvider } from "./vertex-ai.js";
 import { RetryProvider } from "./retry.js";
+import { FailoverProvider } from "./failover.js";
 import { providerConfigurationError } from "../config/startup.js";
+import { resolveFallbackRoute } from "../config/fallback.js";
 
 /**
  * `providerConfigurationError` has already rejected a config that is missing
@@ -22,10 +24,7 @@ function required(value: string | undefined, description: string): string {
   return value;
 }
 
-export function createProvider(config: AgavConfig): LLMProvider {
-  const configurationError = providerConfigurationError(config);
-  if (configurationError) throw new Error(configurationError);
-
+function createBaseProvider(config: AgavConfig): LLMProvider {
   let provider: LLMProvider;
 
   switch (config.provider) {
@@ -84,5 +83,30 @@ export function createProvider(config: AgavConfig): LLMProvider {
       throw new Error(`Unknown provider: ${config.provider}`);
   }
 
-  return new RetryProvider(provider, config.errorRetries);
+  return provider;
+}
+
+export function createProvider(config: AgavConfig): LLMProvider {
+  const configurationError = providerConfigurationError(config);
+  if (configurationError) throw new Error(configurationError);
+
+  const primary = new RetryProvider(createBaseProvider(config), config.errorRetries);
+  const fallbackSpec = config.fallbackModel?.trim();
+  if (!fallbackSpec) return primary;
+
+  const route = resolveFallbackRoute(config, fallbackSpec);
+  // A retry budget has already been spent on this exact route. Repeating it
+  // under a failover notice would emit a misleading switch and spend a second
+  // budget on the same provider/model pair.
+  if (route.provider === config.provider && route.model === config.model) return primary;
+  const fallbackConfig = { ...config, provider: route.provider, model: route.model };
+  const fallbackError = providerConfigurationError(fallbackConfig);
+  if (fallbackError) throw new Error(fallbackError);
+
+  // Same-provider failover only changes the model passed to `stream`; a
+  // different provider gets its own client and retry wrapper.
+  const fallback = route.provider === config.provider
+    ? primary
+    : new RetryProvider(createBaseProvider(fallbackConfig), config.errorRetries);
+  return new FailoverProvider({ primary, fallback, fallbackModel: route.model });
 }

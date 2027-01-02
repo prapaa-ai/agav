@@ -34,7 +34,7 @@ const KNOWN_FLAGS = [
   "--effort", "--cost-efficient", "--auto-accept", "-y", "--stream", "--output-schema", "--output-format", "--input-format",
   "--include-partial-messages", "--replay-user-messages", "--deny-writes",
   "--resume", "-r", "--ollama-host", "--ollama-port", "--ollama-endpoint",
-  "--cwd", "--ollama-api-key", "--print", "-P", "--permission", "--openai-api", "--max-turns", "--trajectory", "--export-jsonl", "--export-openai",
+  "--cwd", "--ollama-api-key", "--print", "-P", "--permission", "--openai-api", "--fallback-model", "--max-turns", "--trajectory", "--export-jsonl", "--export-openai",
   "--name", "--search","--provider-idle-timeout","--sandbox-required",
   "--sandbox-allow-network","--sandbox-no-network","--revoke-windows-sandbox","--config", "-c"
 ];
@@ -194,6 +194,13 @@ export function parseArgs(argv: string[]) {
         process.exit(1);
       }
       flags.provider = val;
+    } else if (arg === "--fallback-model") {
+      const nextArg = argv[i + 1];
+      if (!nextArg?.trim() || nextArg.startsWith("-")) {
+        process.stderr.write("Error: --fallback-model requires a model name.\n");
+        process.exit(1);
+      }
+      flags.fallbackModel = argv[++i]!;
     } else if (arg.startsWith("--model=")) {
       const val = arg.slice("--model=".length);
       if (!val.trim()) {
@@ -201,6 +208,13 @@ export function parseArgs(argv: string[]) {
         process.exit(1);
       }
       flags.model = val;
+    } else if (arg.startsWith("--fallback-model=")) {
+      const val = arg.slice("--fallback-model=".length);
+      if (!val.trim()) {
+        process.stderr.write("Error: --fallback-model requires a model name.\n");
+        process.exit(1);
+      }
+      flags.fallbackModel = val;
     } else if (arg === "--effort" || arg.startsWith("--effort=")) {
       const effort = arg === "--effort" ? argv[++i] : arg.slice("--effort=".length);
       const trimmedEffort = effort?.trim();
@@ -756,7 +770,10 @@ export async function runPipeMode(
             emitEvent(mapAgentEvent(event));
             continue;
           }
-          if (isJsonOut) continue;
+          if (isJsonOut) {
+            if (event.type === "failover") process.stderr.write(`  ${icons.warning} ${event.message}\n`);
+            continue;
+          }
 
           switch (event.type) {
             case "streaming_text":
@@ -779,6 +796,9 @@ export async function runPipeMode(
               process.stderr.write(`  ${icons.warning} Auto-compacted: ${event.droppedCount} messages summarized\n`);
               break;
             case "retry":
+              process.stderr.write(`  ${icons.warning} ${event.message}\n`);
+              break;
+            case "failover":
               process.stderr.write(`  ${icons.warning} ${event.message}\n`);
               break;
             case "error":
@@ -1135,6 +1155,10 @@ export async function main() {
   Options
     --provider, -p       LLM provider: anthropic, openai, openrouter, nvidia, deepseek, gemini, vertex-ai, or ollama (default: anthropic)
     --model, -m          Model name (default: claude-sonnet-4-20250514 / gpt-4o / llama3.2)
+    --fallback-model <model>
+                         Fallback model used after 429, 529, 5xx, or network failures.
+                         Accepts a model ID, the fast/deep alias, or provider:model
+                         (for example openai:gpt-5.4-mini) to switch provider.
     --name <title>       Set initial name for the session
     --cwd <dir>          Set the working directory for the session
     --effort             Reasoning effort: minimal, low, medium, high, or max (default: high)
@@ -1156,6 +1180,7 @@ export async function main() {
                            hook_start {hook, toolName, toolCallId} | hook_end {hook, toolName, toolCallId, hasOutput, output?}
                            usage {inputTokens, outputTokens, cacheReadTokens?, cacheWriteTokens?}
                            retry {message, delayMs?, reason?, attempt?, maxRetries?}
+                           failover {message, reason, from, to}
                            compacted {droppedCount} | planning {plan} | steer_applied {directives}
                            turn_complete {stepLimit?} | error {error: {message, reason?}}
                            result {status: "success"|"error", text, usage, durationMs, error?}
@@ -1412,6 +1437,7 @@ export async function main() {
       resolveStartupSelection,
       selectConfiguredProvider,
     },
+    { fallbackConfigurationError },
     { applyGatewayToken, applyOrgConfig, clampPermissionMode, loadOrgPolicy },
   ] = await Promise.all([
     import("./utils/temp-output.js"),
@@ -1423,6 +1449,7 @@ export async function main() {
     import("./agents/a2a-client.js"),
     import("./utils/output-schema.js"),
     import("./config/startup.js"),
+    import("./config/fallback.js"),
     import("./config/org-config.js"),
   ]);
 
@@ -1480,6 +1507,12 @@ export async function main() {
   const invocationOverrides: ConfigOverride[] = [...(configOverrides ?? [])];
   if (optimize !== undefined) {
     invocationOverrides.push({ path: ["optimizationMode"], value: optimize, optimizationSource: "--cost-efficient" });
+  }
+  if (typeof flags.fallbackModel === "string") {
+    // Dedicated flags outrank -c. Register the effective value as a session-only
+    // overlay so worker handoff, later loadConfig() calls and saveConfig() all
+    // preserve its precedence and lifetime.
+    invocationOverrides.push({ path: ["fallbackModel"], value: flags.fallbackModel });
   }
   if (invocationOverrides.length) {
     // Keep both invocation settings visible to later loadConfig() consumers.
@@ -1556,6 +1589,9 @@ export async function main() {
   }
   if (flags.search === true) {
     config.search = true;
+  }
+  if (typeof flags.fallbackModel === "string") {
+    config.fallbackModel = flags.fallbackModel;
   }
 
   if (!config.systemPrompt) {
@@ -1765,6 +1801,14 @@ export async function main() {
       + (models.length > 1 ? ` Also installed: ${models.slice(1).join(", ")}.` : "")
       + "\n\n",
     );
+  }
+
+  if (config.fallbackModel) {
+    const fallbackError = fallbackConfigurationError(config);
+    if (fallbackError) {
+      process.stderr.write(`\n  Agav — ${fallbackError}\n\n`);
+      process.exit(1);
+    }
   }
 
   startupFinished = true;

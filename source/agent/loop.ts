@@ -24,6 +24,7 @@ import { clampPermissionMode } from "../config/org-config.js";
 import { isMutatingFetchCall } from "../utils/http-method.js";
 import { invalidateProjectFileIndex } from "../utils/project-files.js";
 import { attributeRequest, type PromptSegment, type TextClaim, type UsageComponents } from "../utils/usage-attribution.js";
+import { estimateConversationTokens, estimateMessageTokens, estimateTokens, getContextLimits } from "../utils/tokens.js";
 import {
   MAX_STEPS_PROMPT,
   NEEDS_VERIFY_PROMPT,
@@ -46,6 +47,7 @@ const budgetReservations = new WeakMap<object, { count: number; waiters: Set<() 
 
 export type AgentEvent =
   | Extract<StreamEvent, { type: "retry" }>
+  | Extract<StreamEvent, { type: "failover" }>
   | { type: "planning"; plan: string }
   | { type: "thinking"; text: string }
   | { type: "streaming_text"; text: string }
@@ -368,6 +370,77 @@ export interface LoopParams {
   };
 }
 
+export type FailoverEvent = Extract<StreamEvent, { type: "failover" }>;
+
+/**
+ * Adopt the route a failover actually dispatched to. ConversationState caches
+ * windows by model, so changing the route without changing its model leaves a
+ * primary-sized window applied to a much smaller fallback (and vice versa).
+ * One resolution path serves loop start, route changes, compact summaries and
+ * the manual `/compact` command.
+ */
+export async function resolveRouteContextWindow(options: {
+  provider: LLMProvider;
+  conversation: ConversationState;
+  model: string;
+  signal?: AbortSignal;
+  requestManualContextWindow?: LoopParams["requestManualContextWindow"];
+}): Promise<number | undefined> {
+  const { provider, conversation, model, signal } = options;
+  conversation.setModel?.(model);
+  const manual = conversation.getManualContextWindow?.(model);
+  if (manual !== undefined) {
+    conversation.setContextWindow(manual);
+    return manual;
+  }
+  if (!provider.getContextWindow) return conversation.getContextWindow?.();
+  let resolved: number | undefined;
+  try {
+    resolved = await provider.getContextWindow(model, signal);
+  } catch {
+    // Non-fatal — the name-based estimate stays in place.
+  }
+  if (signal?.aborted) return conversation.getContextWindow?.();
+  const assumed = conversation.hasAssumedContextWindow?.(model);
+  if (resolved === undefined && (assumed || provider.isContextWindowConfirmedMissing?.(model))) {
+    let supplied: number | undefined;
+    if (!assumed && options.requestManualContextWindow) {
+      try {
+        supplied = await options.requestManualContextWindow(model, signal);
+      } catch {
+        supplied = undefined;
+      }
+    }
+    if (signal?.aborted) return conversation.getContextWindow?.();
+    if (supplied && supplied > 0) {
+      resolved = supplied;
+      conversation.setManualContextWindow?.(model, supplied);
+    } else {
+      resolved = DEFAULT_UNKNOWN_CONTEXT_WINDOW;
+      conversation.setAssumedContextWindow?.(model);
+    }
+  }
+  conversation.setContextWindow(resolved);
+  return resolved;
+}
+
+/** Refresh Lean pricing when a request moves to a different provider/model. */
+export function createRouteLeanContext(options: {
+  params: LoopParams;
+  optimizationPolicy: OptimizationPolicy;
+  providerName: string;
+  model: string;
+  effort: import("../config/config.js").EffortLevel | undefined;
+}): LeanContextCache | undefined {
+  const { params, optimizationPolicy, providerName, model, effort } = options;
+  if (optimizationPolicy.mode !== "lean" || !leanFeatureEnabled(optimizationPolicy, "context")) return undefined;
+  const contextOptions = params.leanContext;
+  const pricing = contextOptions?.exactRoutePricing
+    ? contextOptions.exactRoutePricing(providerName, model)
+    : resolveLeanCachePricing(providerName, model, effort);
+  return new LeanContextCache(pricing, contextOptions?.onSignal);
+}
+
 /** Instruction for compaction summaries; shared with the manual `/compact` command. */
 export const SUMMARY_SYSTEM_PROMPT =
   "Summarize this conversation concisely. Structure your summary as:\n\n" +
@@ -392,6 +465,64 @@ export const buildSummarySystemPrompt = (keepInstructions?: string): string => {
 
 /** Assumed window for a model no catalog can report and the user declined to specify. */
 export const DEFAULT_UNKNOWN_CONTEXT_WINDOW = 200_000;
+
+/** Maximum output reserve for compaction summaries. */
+export const SUMMARY_OUTPUT_RESERVE = 2048;
+
+/**
+ * Output reserve for a compaction summary on a route with the given window.
+ * Small windows need a proportionally smaller cap so summaries stay possible.
+ */
+export function summaryOutputReserve(contextWindow?: number): number {
+  return Math.min(SUMMARY_OUTPUT_RESERVE, Math.max(1, Math.floor(getContextLimits("summary", contextWindow).maxTokens * 0.25)));
+}
+
+/**
+ * Estimate the full request cost against a route's context window: messages,
+ * system instructions, tool schemas and the reserved output tokens.
+ */
+export function estimateRequestTokens(options: {
+  messages: Message[];
+  systemPrompt?: string;
+  tools?: unknown[];
+  outputReserve?: number;
+}): number {
+  return estimateConversationTokens(options.messages)
+    + estimateTokens(options.systemPrompt ?? "")
+    + (options.tools?.length ? estimateTokens(JSON.stringify(options.tools)) : 0)
+    + (options.outputReserve ?? 0);
+}
+
+/** Whether a full request (including instructions, schemas and output reserve) fits the route's window. */
+export function requestFitsWindow(options: {
+  model: string;
+  contextWindow?: number;
+  messages: Message[];
+  systemPrompt?: string;
+  tools?: unknown[];
+  outputReserve?: number;
+}): boolean {
+  const limits = getContextLimits(options.model, options.contextWindow);
+  return estimateRequestTokens(options) <= limits.maxTokens;
+}
+
+/**
+ * Return the newest messages that fit within `budget` tokens, preserving message
+ * boundaries. Used to bound a dropped-history summary on a smaller fallback route.
+ */
+export function boundMessagesToBudget(messages: Message[], budget: number): Message[] | undefined {
+  if (budget < 0) return undefined;
+  if (messages.length === 0) return [];
+  let tokens = 0;
+  let start = messages.length;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const next = estimateMessageTokens(messages[i]!);
+    if (tokens + next > budget) break;
+    tokens += next;
+    start = i;
+  }
+  return start < messages.length ? messages.slice(start) : undefined;
+}
 
 // Tools that never need confirmation because they cannot modify the working
 // tree or reach outside the session. `save_memory` and `update_plan` write only
@@ -507,24 +638,26 @@ export async function* runAgentLoop(
   if (!params.iterationsBudget) {
       throw new Error("iterationsBudget is required");
   }
+  // A failover-capable provider projects the requested model onto the route it
+  // will actually dispatch. Keep that route in sync for bookkeeping, context
+  // windows, and attempts without changing the caller's requested model.
+  const initialRoute = provider.projectRoute?.(model) ?? { provider: provider.name, model };
+  let activeProviderName = initialRoute.provider;
+  let activeModel = initialRoute.model;
+  let contextWindowRoute = `${activeProviderName}/${activeModel}`;
   const optimizationPolicy = params.optimizationPolicy ?? resolveOptimizationPolicy({});
   // Freeze the subagent schema choice for the loop, without freezing the rest
   // of the registry. A later host change can revoke routing, not enable it.
   const subagent = toolRegistry.get("subagent");
   const routingSnapshot = !params.headless && subagent?.getLeanRoutingSchema
-    ? captureLeanRoutingSnapshot(provider.name, model, effort, optimizationPolicy)
+    ? captureLeanRoutingSnapshot(activeProviderName, activeModel, effort, optimizationPolicy)
     : undefined;
   const routedSubagentSchema = routingSnapshot && subagent?.getLeanRoutingSchema?.(routingSnapshot);
   const attemptLedger: AttemptLedgerRecorder | undefined =
     params.attemptLedger ?? (optimizationPolicy.mode === "lean" ? new AttemptLedger() : undefined);
-  let leanContext: LeanContextCache | undefined;
-  if (optimizationPolicy.mode === "lean" && leanFeatureEnabled(optimizationPolicy, "context")) {
-    const contextOptions = params.leanContext;
-    const pricing = contextOptions?.exactRoutePricing
-      ? contextOptions.exactRoutePricing(provider.name, model)
-      : resolveLeanCachePricing(provider.name, model, effort);
-    leanContext = new LeanContextCache(pricing, contextOptions?.onSignal);
-  }
+  let leanContext: LeanContextCache | undefined = createRouteLeanContext({
+    params, optimizationPolicy, providerName: activeProviderName, model: activeModel, effort,
+  });
   const defaultAttemptPhase: AttemptPhase =
     params.attemptPhase ?? attemptLedger?.scope.defaultPhase ?? "execution";
   let nextMainAttemptPhase: AttemptPhase = defaultAttemptPhase;
@@ -534,10 +667,10 @@ export async function* runAgentLoop(
   ): AttemptHandle | undefined => attemptLedger?.startAttempt({
     phase,
     ...(retry ? { originPhase: retry.originPhase, retryNumber: retry.retryNumber } : {}),
-    provider: provider.name,
-    model,
+    provider: activeProviderName,
+    model: activeModel,
     effort,
-    cachedInputReportedSeparately: provider.reportsCachedInputSeparately?.(model) ?? false,
+    cachedInputReportedSeparately: provider.reportsCachedInputSeparately?.(activeModel) ?? false,
     optimizationMode: optimizationPolicy.mode,
     policyVersion: optimizationPolicy.version,
   });
@@ -583,6 +716,9 @@ export async function* runAgentLoop(
   };
 
   let pendingSummarizeUsage: Record<string, number> | null = null;
+  // A failover inside summarization adopts the new route without going through
+  // the main stream's fallback gate; remember it for the next main request.
+  let summaryFailoverOccurred = false;
 
   const attribution = params.usageAttribution;
   // MCP tools are told apart by registry metadata, matching `/context`.
@@ -600,13 +736,6 @@ export async function* runAgentLoop(
       if (signal?.aborted || !hasIteration()) return "";
       iterationsBudget.remaining--;
     }
-    // The summary instruction is Agav's, not the session's prompt; the
-    // summarized messages are the session's own content, sent once more.
-    attribution?.onRequest(attributeRequest({
-      systemPrompt: SUMMARY_SYSTEM_PROMPT, systemPromptFallback: "other",
-      messages: msgs, claimText: attribution.claimText,
-    }));
-
     const timeoutMs =
       typeof params.providerIdleTimeout === "number" && params.providerIdleTimeout > 0
         ? params.providerIdleTimeout
@@ -623,55 +752,94 @@ export async function* runAgentLoop(
 
     let summarizeAttempt: AttemptHandle | undefined;
     let summarizeRetryNumber = 0;
-    let summarizeSawError = false;
+    let summaryMessages = msgs;
+    let switchedRoute = false;
     try {
-      watchdog.reset();
-      summarizeAttempt = startStreamAttempt("summary");
-      for await (const event of provider.stream({
-        model,
-        messages: msgs,
-        optimizationPolicy,
-        systemPrompt: SUMMARY_SYSTEM_PROMPT,
-        effort,
-        maxTokens: 2048,
-        signal: summarizeController.signal,
-      })) {
-        if (event.type === "retry") {
-          const backoffMs = event.delayMs ?? (() => {
-            const match = event.message.match(/Retrying in (\d+)s/);
-            return match ? parseInt(match[1], 10) * 1000 : 0;
-          })();
-          watchdog.suspendForBackoff(backoffMs);
-          summarizeAttempt?.finish("retry");
-          summarizeAttempt = startStreamAttempt("retry", {
-            originPhase: "summary",
-            retryNumber: ++summarizeRetryNumber,
-          });
-          continue;
+      // A provider emits `failover` immediately before dispatching its fallback
+      // with the original params. Stop the stream at that event, adopt the new
+      // route's window, and re-budget the summary before the next request.
+      for (let routeAttempt = 0; routeAttempt < 3; routeAttempt++) {
+        const limits = getContextLimits(activeModel, activeWindow);
+        const reserve = summaryOutputReserve(activeWindow);
+        // Summary requests carry no tools, but system instructions and the
+        // output reserve still count against the route's context window. Bound
+        // only after a switch: the primary route already sized the compaction.
+        if (switchedRoute) {
+          const budget = limits.maxTokens - estimateTokens(SUMMARY_SYSTEM_PROMPT) - reserve;
+          const bounded = boundMessagesToBudget(summaryMessages, budget);
+          // Nothing fits: skip the summary so compaction uses its local placeholder.
+          if (!bounded) return "";
+          summaryMessages = bounded;
         }
-
+        let failoverEvent: FailoverEvent | undefined;
+        let summarizeSawError = false;
         watchdog.reset();
+        attribution?.onRequest(attributeRequest({
+          systemPrompt: SUMMARY_SYSTEM_PROMPT, systemPromptFallback: "other",
+          messages: summaryMessages, claimText: attribution.claimText,
+        }));
+        summarizeAttempt = switchedRoute
+          ? startStreamAttempt("retry", { originPhase: "summary", retryNumber: ++summarizeRetryNumber })
+          : startStreamAttempt("summary");
+        for await (const event of provider.stream({
+          model: activeModel,
+          messages: summaryMessages,
+          optimizationPolicy,
+          systemPrompt: SUMMARY_SYSTEM_PROMPT,
+          effort,
+          maxTokens: reserve,
+          signal: summarizeController.signal,
+        })) {
+          if (event.type === "retry") {
+            const backoffMs = event.delayMs ?? (() => {
+              const match = event.message.match(/Retrying in (\d+)s/);
+              return match ? parseInt(match[1], 10) * 1000 : 0;
+            })();
+            watchdog.suspendForBackoff(backoffMs);
+            summarizeAttempt?.finish("retry");
+            summarizeAttempt = startStreamAttempt("retry", {
+              originPhase: "summary",
+              retryNumber: ++summarizeRetryNumber,
+            });
+            continue;
+          }
+          if (event.type === "failover") {
+            failoverEvent = event;
+            break;
+          }
+
+          watchdog.reset();
+          if (summarizeController.signal.aborted) {
+            summarizeAttempt?.finish(summarizeTimedOut ? "timeout" : "abort");
+            return "";
+          }
+          if (event.type === "text_delta") result += event.text;
+          if (event.type === "error") summarizeSawError = true;
+          if (event.type === "usage") {
+            summarizeAttempt?.recordUsage(event);
+            // Providers may split input/cache and output usage across events.
+            pendingSummarizeUsage ??= { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
+            pendingSummarizeUsage["inputTokens"]! += event.inputTokens;
+            pendingSummarizeUsage["outputTokens"]! += event.outputTokens;
+            pendingSummarizeUsage["cacheReadTokens"]! += event.cacheReadTokens ?? 0;
+            pendingSummarizeUsage["cacheWriteTokens"]! += event.cacheWriteTokens ?? 0;
+          }
+        }
         if (summarizeController.signal.aborted) {
           summarizeAttempt?.finish(summarizeTimedOut ? "timeout" : "abort");
           return "";
         }
-        if (event.type === "text_delta") result += event.text;
-        if (event.type === "error") summarizeSawError = true;
-        if (event.type === "usage") {
-          summarizeAttempt?.recordUsage(event);
-          // Providers may split input/cache and output usage across events.
-          pendingSummarizeUsage ??= { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
-          pendingSummarizeUsage["inputTokens"]! += event.inputTokens;
-          pendingSummarizeUsage["outputTokens"]! += event.outputTokens;
-          pendingSummarizeUsage["cacheReadTokens"]! += event.cacheReadTokens ?? 0;
-          pendingSummarizeUsage["cacheWriteTokens"]! += event.cacheWriteTokens ?? 0;
-        }
+        summarizeAttempt?.finish(failoverEvent ? "retry" : summarizeSawError ? "error" : "ok");
+        summarizeAttempt = undefined;
+        if (!failoverEvent) break;
+        // The summary's route switch is the route for the next main request,
+        // too: adopt its window and pricing before the next dispatch.
+        await adoptFailoverRoute(failoverEvent.to);
+        pendingFailoverEvents.push(failoverEvent);
+        summaryFailoverOccurred = true;
+        result = "";
+        switchedRoute = true;
       }
-      if (summarizeController.signal.aborted) {
-        summarizeAttempt?.finish(summarizeTimedOut ? "timeout" : "abort");
-        return "";
-      }
-      summarizeAttempt?.finish(summarizeSawError ? "error" : "ok");
     } catch (err) {
       if (summarizeTimedOut || err instanceof ProviderIdleTimeoutError || summarizeController.signal.reason instanceof ProviderIdleTimeoutError) {
         summarizeAttempt?.finish("timeout");
@@ -693,60 +861,56 @@ export async function* runAgentLoop(
   };
 
   // Ask the provider for the window it will actually enforce before the first
-  // compaction check runs. Providers cache this, so it costs at most one probe
-  // per model; a failure just leaves the name-based estimate in place.
-  //
-  // Optional chaining throughout: lightweight conversation stand-ins (unit
-  // tests driving runAgentLoop directly) only implement the subset of
-  // ConversationState they exercise, so these calls must tolerate a mock that
-  // predates this feature rather than requiring every call site to update.
+  // compaction check runs. The same resolution serves start, route changes,
+  // compaction summaries and the fallback pre-dispatch gate below.
   if (signal?.aborted) {
     yield { type: "error", error: new Error("Aborted") };
     return;
   }
-  const manualOverride = conversation.getManualContextWindow?.(model);
-  if (manualOverride !== undefined) {
-    conversation.setContextWindow(manualOverride);
-  } else if (provider.getContextWindow) {
-    let resolved: number | undefined;
-    try {
-      resolved = await provider.getContextWindow(model, signal);
-    } catch {
-      // Non-fatal — fall back to the name-based limits.
-    }
-
-    if (signal?.aborted) {
-      yield { type: "error", error: new Error("Aborted") };
-      return;
-    }
-
-    const assumed = conversation.hasAssumedContextWindow?.(model);
-    if (resolved === undefined && (assumed || provider.isContextWindowConfirmedMissing?.(model))) {
-      // Ask only after a confirmed catalog miss. A previous automatic default
-      // suppresses repeat prompts, but never skips the provider's TTL refresh.
-      let manual: number | undefined;
-      if (!assumed && params.requestManualContextWindow) {
-        try {
-          manual = await params.requestManualContextWindow(model, signal);
-        } catch {
-          manual = undefined;
-        }
-      }
-      if (signal?.aborted) {
-        yield { type: "error", error: new Error("Aborted") };
-        return;
-      }
-      if (manual && manual > 0) {
-        resolved = manual;
-        conversation.setManualContextWindow?.(model, manual);
-      } else {
-        resolved = DEFAULT_UNKNOWN_CONTEXT_WINDOW;
-        conversation.setAssumedContextWindow?.(model);
-      }
-    }
-
-    conversation.setContextWindow(resolved);
+  const hostWindow = conversation.getContextWindow?.();
+  await resolveRouteContextWindow({
+    provider, conversation, model: activeModel, signal,
+    requestManualContextWindow: params.requestManualContextWindow,
+  });
+  // A host may have set a window for the requested model before the loop saw
+  // the route. Keep it when the route is unprojected and no provider catalog
+  // or manual answer supersedes it.
+  if (activeModel === model && conversation.getContextWindow?.() === undefined
+    && hostWindow !== undefined && conversation.getManualContextWindow?.(activeModel) === undefined
+    && !provider.getContextWindow) {
+    conversation.setContextWindow(hostWindow);
   }
+  if (signal?.aborted) {
+    yield { type: "error", error: new Error("Aborted") };
+    return;
+  }
+  let activeWindow = conversation.getContextWindow?.();
+  let lastReportedInputTokens = conversation.getReportedInputTokens?.();
+  // Summary streams can fail over too. Those transitions are collected here
+  // and published with the compaction result, once per concrete route switch.
+  const pendingFailoverEvents: FailoverEvent[] = [];
+  const reportedFailoverRoutes = new Set<string>();
+  const publishFailover = function* (event: FailoverEvent): Generator<AgentEvent, void, unknown> {
+    const key = `${event.from.provider}/${event.from.model}->${event.to.provider}/${event.to.model}`;
+    if (reportedFailoverRoutes.has(key)) return;
+    reportedFailoverRoutes.add(key);
+    yield event;
+  };
+  const adoptFailoverRoute = async (route: { provider: string; model: string }) => {
+    activeProviderName = route.provider;
+    activeModel = route.model;
+    contextWindowRoute = `${route.provider}/${route.model}`;
+    activeWindow = await resolveRouteContextWindow({
+      provider, conversation, model: route.model, signal,
+      requestManualContextWindow: params.requestManualContextWindow,
+    });
+    // The previous route's reported usage no longer describes this request.
+    conversation.setReportedInputTokens?.(undefined);
+    lastReportedInputTokens = undefined;
+    leanContext = createRouteLeanContext({
+      params, optimizationPolicy, providerName: route.provider, model: route.model, effort,
+    });
+  };
   conversation.setSystemPrompt?.(systemPrompt ?? "", params.usageAttribution?.systemPromptSegments);
   let reservations = budgetReservations.get(iterationsBudget);
   if (!reservations) {
@@ -803,6 +967,33 @@ export async function* runAgentLoop(
       yield { type: "error", error: new Error("Aborted") };
       return;
     }
+    const iterationRoute = provider.projectRoute?.(model) ?? { provider: provider.name, model };
+    activeProviderName = iterationRoute.provider;
+    activeModel = iterationRoute.model;
+    const routeKey = `${activeProviderName}/${activeModel}`;
+    if (routeKey !== contextWindowRoute) {
+      contextWindowRoute = routeKey;
+      activeWindow = await resolveRouteContextWindow({
+        provider, conversation, model: activeModel, signal,
+        requestManualContextWindow: params.requestManualContextWindow,
+      });
+      leanContext = createRouteLeanContext({
+        params, optimizationPolicy, providerName: activeProviderName, model: activeModel, effort,
+      });
+    } else {
+      // A host rerender can reapply the configured primary model. Restore the
+      // route this loop is actually using, including its window and reported
+      // usage, before the next request is prepared.
+      conversation.setModel?.(activeModel);
+      conversation.setContextWindow?.(activeWindow);
+      if (conversation.getReportedInputTokens?.() === undefined && lastReportedInputTokens !== undefined) {
+        conversation.setReportedInputTokens?.(lastReportedInputTokens);
+      }
+    }
+    if (signal?.aborted) {
+      yield { type: "error", error: new Error("Aborted") };
+      return;
+    }
     // Reserve the shared request budget before an asynchronous steering drain
     // lets another delegated loop claim the same remaining iteration.
     if (!seededCall && !continuationReserved) {
@@ -834,6 +1025,7 @@ export async function* runAgentLoop(
         pendingSummarizeUsage = null;
       }
     }
+    for (const event of pendingFailoverEvents.splice(0)) yield* publishFailover(event);
 
     if (parentStepReserve && signal?.aborted) {
       yield { type: "error", error: new Error("Aborted") };
@@ -868,18 +1060,21 @@ export async function* runAgentLoop(
     const timeoutMs = params.providerIdleTimeout;
     const hasIdleTimeout = typeof timeoutMs === "number" && timeoutMs > 0;
     const timeoutError = hasIdleTimeout ? new ProviderIdleTimeoutError(timeoutMs) : undefined;
-    const attemptController = new AbortController();
-
-    const watchdog = createIdleWatchdog({
-      timeoutMs,
-      controller: attemptController,
-      signal,
-      // Record that the abort was an idle timeout so the stream drain below can
-      // preserve partial text and emit provider_idle_timeout rather than a
-      // generic abort.
-      onTimeout: () => { timedOut = true; },
-    });
-    const resetIdleTimer = watchdog.reset;
+    let attemptController = new AbortController();
+    const makeWatchdog = () => {
+      const controller = attemptController;
+      return createIdleWatchdog({
+        timeoutMs,
+        controller,
+        signal,
+        // Record that the abort was an idle timeout so the stream drain below can
+        // preserve partial text and emit provider_idle_timeout rather than a
+        // generic abort.
+        onTimeout: () => { timedOut = true; },
+      });
+    };
+    let watchdog = makeWatchdog();
+    let resetIdleTimer = watchdog.reset;
 
     const commitPartialText = function* (): Generator<AgentEvent, void, unknown> {
       if (textAccum) {
@@ -895,12 +1090,91 @@ export async function* runAgentLoop(
       activeAttempt = undefined;
       leanContext?.observe(attempt);
     };
+    // Gate every main request on the active route's full request budget:
+    // messages, system instructions, tool schemas and the output reserve.
+    const ensureDispatchFits = async function* (
+      target?: { provider: string; model: string },
+    ): AsyncGenerator<AgentEvent, boolean> {
+      if (signal?.aborted) {
+        yield { type: "error", error: new Error("Aborted") };
+        return false;
+      }
+      const limits = getContextLimits(activeModel, activeWindow);
+      const tools = routedSubagentSchema && toolRegistry.get("subagent") === subagent
+        ? toolRegistry.getSchemas().map(schema => schema.name === "subagent" ? routedSubagentSchema : schema)
+        : toolRegistry.getSchemas();
+      const requestTokens = () => estimateRequestTokens({
+        messages: conversation.getMessages(), systemPrompt, tools, outputReserve: maxTokens,
+      });
+      for (let round = 0; requestTokens() > limits.maxTokens && round < 3; round++) {
+        const { compacted, droppedCount } = await conversation.compactIfNeeded(true, (msgs) => {
+          // The dropped history must not itself become an oversized request on
+          // the new route; use the local placeholder in that case.
+          return requestFitsWindow({
+            model: activeModel, contextWindow: activeWindow,
+            messages: msgs, systemPrompt: SUMMARY_SYSTEM_PROMPT,
+            outputReserve: summaryOutputReserve(activeWindow),
+          }) ? summarize(msgs) : Promise.resolve("");
+        });
+        if (!compacted) break;
+        lookupFailure = undefined;
+        yield { type: "compacted", droppedCount };
+        if (pendingSummarizeUsage) {
+          yield { type: "usage", inputTokens: pendingSummarizeUsage["inputTokens"]!, outputTokens: pendingSummarizeUsage["outputTokens"]!, cacheReadTokens: pendingSummarizeUsage["cacheReadTokens"], cacheWriteTokens: pendingSummarizeUsage["cacheWriteTokens"] };
+          pendingSummarizeUsage = null;
+        }
+        for (const transition of pendingFailoverEvents.splice(0)) yield* publishFailover(transition);
+      }
+      if (signal?.aborted) {
+        yield { type: "error", error: new Error("Aborted") };
+        return false;
+      }
+      const tokens = requestTokens();
+      if (tokens > limits.maxTokens) {
+        const label = target
+          ? `Fallback to ${target.provider}/${target.model}`
+          : `Request to ${activeProviderName}/${activeModel}`;
+        yield { type: "error", error: new Error(
+          `${label} needs ~${tokens} tokens, but its context window is ${limits.maxTokens}. `
+          + "Compact the conversation (for example with /compact) before continuing.",
+        ) };
+        return false;
+      }
+      return true;
+    };
+    // A provider can dispatch its fallback from inside the same stream, right
+    // after the failover event. Close the stream at that event, make the
+    // target's window safe, and only then prepare and send the fallback
+    // request. Closing the generator here prevents an oversized dispatch.
+    const prepareFallbackDispatch = async function* (
+      event: FailoverEvent,
+    ): AsyncGenerator<AgentEvent, boolean> {
+      await adoptFailoverRoute(event.to);
+      return yield* ensureDispatchFits(event.to);
+    };
     try {
       // Seeded skill dispatches are synthetic tool calls with no provider stream; the idle timer only arms when a real stream starts.
       if (!seededCall) {
-        resetIdleTimer();
-        const baseRequest: StreamParams = {
-          model, messages: conversation.getMessages(),
+        const attemptOriginPhase = nextMainAttemptPhase;
+        nextMainAttemptPhase = defaultAttemptPhase;
+        let retryNumber = 0;
+        for (let dispatchRound = 0; dispatchRound < 2; dispatchRound++) {
+          if (summaryFailoverOccurred) {
+            summaryFailoverOccurred = false;
+            // A failover inside summarization already adopted the new window;
+            // recheck the retained conversation before the next main request.
+            if (!(yield* ensureDispatchFits())) return;
+          }
+          if (dispatchRound > 0) {
+            attemptController = new AbortController();
+            watchdog = makeWatchdog();
+            resetIdleTimer = watchdog.reset;
+            timedOut = false;
+          }
+          let failoverRequested: FailoverEvent | undefined;
+          resetIdleTimer();
+          const baseRequest: StreamParams = {
+          model: activeModel, messages: conversation.getMessages(),
           tools: routedSubagentSchema && toolRegistry.get("subagent") === subagent
             ? toolRegistry.getSchemas().map(schema => schema.name === "subagent" ? routedSubagentSchema : schema)
             : toolRegistry.getSchemas(),
@@ -909,10 +1183,10 @@ export async function* runAgentLoop(
         };
         conversation.setTools?.(baseRequest.tools ?? []);
         const prefix = provider.getThinkingPrefix?.(baseRequest) ?? createHash("sha256")
-          .update(JSON.stringify([provider.name, model, systemPrompt ?? "", baseRequest.tools, effort])).digest("hex");
+          .update(JSON.stringify([activeProviderName, activeModel, systemPrompt ?? "", baseRequest.tools, effort])).digest("hex");
         conversation.prepareThinkingPrefix?.(prefix);
         baseRequest.messages = conversation.getMessages();
-        const providerRequest = leanContext?.dispatch(baseRequest, provider.name, prefix) ?? baseRequest;
+        const providerRequest = leanContext?.dispatch(baseRequest, activeProviderName, prefix) ?? baseRequest;
         attribution?.onRequest(attributeRequest({
           systemPrompt, systemPromptSegments: attribution.systemPromptSegments,
           tools: providerRequest.tools, isMcpTool: mcpToolMatcher(),
@@ -922,11 +1196,8 @@ export async function* runAgentLoop(
           continuationReserved = false;
           settleReservation();
         }
-        const attemptOriginPhase = nextMainAttemptPhase;
-        nextMainAttemptPhase = defaultAttemptPhase;
-        let retryNumber = 0;
-        activeAttempt = startStreamAttempt(attemptOriginPhase);
-        for await (const event of provider.stream(providerRequest)) {
+        if (dispatchRound === 0) activeAttempt = startStreamAttempt(attemptOriginPhase);
+        streamEvents: for await (const event of provider.stream(providerRequest)) {
           resetIdleTimer();
 
           if (attemptController.signal.aborted) {
@@ -992,15 +1263,35 @@ export async function* runAgentLoop(
 
             case "usage":
               activeAttempt?.recordUsage(event);
-              requestInputTokens += event.inputTokens + (provider.reportsCachedInputSeparately?.(model)
+              requestInputTokens += event.inputTokens + (provider.reportsCachedInputSeparately?.(activeModel)
                 ? (event.cacheReadTokens ?? 0) + (event.cacheWriteTokens ?? 0) : 0);
-              if (requestInputTokens > 0) conversation.setReportedInputTokens?.(requestInputTokens);
+              if (requestInputTokens > 0) {
+                conversation.setReportedInputTokens?.(requestInputTokens);
+                lastReportedInputTokens = requestInputTokens;
+              }
               yield { type: "usage", inputTokens: event.inputTokens, outputTokens: event.outputTokens, cacheReadTokens: event.cacheReadTokens, cacheWriteTokens: event.cacheWriteTokens };
               break;
 
             case "message_end":
               stopReason = event.stopReason;
               break;
+
+            case "failover": {
+              // Do not pull the next event: the provider dispatches its
+              // fallback immediately after this one. Close the stream here,
+              // then gate that dispatch on the target's context window.
+              failoverRequested = event;
+              activeProviderName = event.to.provider;
+              activeModel = event.to.model;
+              finishMainAttempt("error");
+              activeAttempt = startStreamAttempt("retry", {
+                originPhase: attemptOriginPhase,
+                retryNumber: ++retryNumber,
+              });
+              requestInputTokens = 0;
+              yield* publishFailover(event);
+              break streamEvents;
+            }
 
             case "retry": {
               const backoffMs = event.delayMs ?? (() => {
@@ -1025,6 +1316,14 @@ export async function* runAgentLoop(
               return;
           }
         }
+        if (failoverRequested) {
+          watchdog.cleanup();
+          // Belt and braces: the stream is already closed, and this abort also
+          // stops adapters that start eagerly when the provider is resumed.
+          attemptController.abort();
+          if (!(yield* prepareFallbackDispatch(failoverRequested))) return;
+          continue;
+        }
         if (attemptController.signal.aborted || signal?.aborted) {
           if (timedOut || attemptController.signal.reason instanceof ProviderIdleTimeoutError) {
             finishMainAttempt("timeout");
@@ -1041,6 +1340,8 @@ export async function* runAgentLoop(
           return;
         }
         finishMainAttempt("ok");
+        break;
+        }
       }
     } catch (err) {
       if (timedOut || attemptController.signal.reason instanceof ProviderIdleTimeoutError || err instanceof ProviderIdleTimeoutError) {
@@ -1069,6 +1370,7 @@ export async function* runAgentLoop(
             yield { type: "usage", inputTokens: pendingSummarizeUsage["inputTokens"]!, outputTokens: pendingSummarizeUsage["outputTokens"]!, cacheReadTokens: pendingSummarizeUsage["cacheReadTokens"], cacheWriteTokens: pendingSummarizeUsage["cacheWriteTokens"] };
             pendingSummarizeUsage = null;
           }
+          for (const transition of pendingFailoverEvents.splice(0)) yield* publishFailover(transition);
           continue;
         }
       }

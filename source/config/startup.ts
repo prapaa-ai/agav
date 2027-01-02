@@ -5,10 +5,39 @@ import { findLatestSession } from "./history.js";
 import { clampPermissionMode, managedPinError } from "./org-config.js";
 import {
   PROVIDERS,
+  DEFAULT_DEEP_MODELS,
   defaultModelForProvider,
   isProviderName,
   type ProviderName,
 } from "./provider-defaults.js";
+
+/** Locations that serve the built-in Opus 5.5 model on Vertex AI. */
+export const VERTEX_MULTIREGION_LOCATIONS: readonly string[] = ["global", "us", "eu"];
+
+/**
+ * Shared compatibility check for `/deep`, startup validation and provider
+ * construction: Vertex's Opus 5.5 endpoint exists only on multi-region
+ * locations, so a regional endpoint cannot serve that model.
+ */
+export function vertexLocationUnsupported(
+  provider: ProviderName,
+  model: string,
+  location: string | undefined,
+): boolean {
+  return provider === "vertex-ai"
+    && model === DEFAULT_DEEP_MODELS["vertex-ai"]
+    && !VERTEX_MULTIREGION_LOCATIONS.includes(location || "global");
+}
+
+/** User-facing form of the Vertex location check, used by configuration errors. */
+export function vertexLocationCompatibilityError(
+  config: Pick<AgavConfig, "provider" | "model" | "vertexAILocation">,
+): string | null {
+  if (!vertexLocationUnsupported(config.provider, config.model, config.vertexAILocation)) return null;
+  const location = config.vertexAILocation || "global";
+  return `${config.model} requires a Vertex AI global or multi-region endpoint; vertexAILocation "${location}" is regional. `
+    + `Set vertexAILocation to "global", "us", or "eu", or select a regional model.`;
+}
 
 // Re-exported for existing importers (provider defaults now live in a tiny
 // standalone module shared with the org-policy layer).
@@ -276,6 +305,11 @@ export function rejectedKeyHint(config: Pick<AgavConfig, "provider" | "openaiGat
 export function providerConfigurationError(config: AgavConfig): string | null {
   const policyError = orgPolicyError(config);
   if (policyError) return policyError;
+
+  // Also applies to a resolved fallback route: reject an unsupported built-in
+  // target before an outage, both at startup and when constructing its client.
+  const locationError = vertexLocationCompatibilityError(config);
+  if (locationError) return locationError;
 
   switch (config.provider) {
     case "anthropic":

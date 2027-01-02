@@ -164,6 +164,14 @@ describe("Vertex deep location compatibility", () => {
     expect(context.setModel).toHaveBeenCalledWith("vertex/claude-opus-5-5");
     expect(context.config.vertexAILocation).toBe(location);
   });
+  it("rejects an explicitly configured Opus 5.5 deep model on a regional endpoint", async () => {
+    const context = createContext("vertex-ai");
+    context.config.vertexAILocation = "us-east5";
+    context.config.deepModel = "vertex/claude-opus-5-5";
+    const result = await deepCommand.execute("", context);
+    expect(context.setModel).not.toHaveBeenCalled();
+    expect((result as { text: string }).text).toContain("vertexAILocation");
+  });
 });
 
 describe("context window warning after a switch", () => {

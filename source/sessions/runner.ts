@@ -5,8 +5,9 @@ import { appendFile } from "node:fs/promises";
 import type { AgavConfig } from "../config/config.js";
 import { loadConfig } from "../config/config.js";
 import { clampPermissionMode } from "../config/org-config.js";
-import { isProviderName, orgPolicyError } from "../config/startup.js";
-import type { LLMProvider } from "../providers/types.js";
+import { isProviderName, orgPolicyError, providerConfigurationError } from "../config/startup.js";
+import { resolveFallbackRoute } from "../config/fallback.js";
+import type { LLMProvider, ProviderRoute } from "../providers/types.js";
 import { createProvider } from "../providers/registry.js";
 import { saveSessionRuntime, type SessionTokenUsage } from "../config/history.js";
 import { addRequestAttribution, restoreUsageAttribution, type PromptSegment, type UsageAttribution, type UsageComponents } from "../utils/usage-attribution.js";
@@ -83,6 +84,7 @@ export async function createSessionExecution(store: SessionRuntimeStore, config:
   const messages = structuredClone(input.conversation.getMessages());
   const compacted = input.conversation.wasCompacted;
   const checkpoint = await checkpointTranscript(id, input.conversation.getTranscriptState(), store.root);
+  const inherited = await inheritedActiveRoute(store, input, config);
   return store.create({
     ...checkpoint, id, generation: randomUUID(), cwd: input.cwd ?? process.cwd(),
     model: config.model, provider: config.provider, effort: config.effort, maxTokens: config.maxTokens,
@@ -90,6 +92,7 @@ export async function createSessionExecution(store: SessionRuntimeStore, config:
       openaiChatOutputLimitField: config.openaiChatOutputLimitField,
       ollamaEndpoint: config.ollamaEndpoint, ollamaHost: config.ollamaHost, ollamaPort: config.ollamaPort,
       vertexAILocation: config.vertexAILocation },
+    ...(inherited ? { activeRoute: inherited.route, ...(inherited.notice ? { failoverNotice: inherited.notice } : {}) } : {}),
     // This is a new request. Restored prompt metadata describes the last request only.
     systemPrompt: config.systemPrompt, systemPromptSegments: input.systemPromptSegments,
     permissionMode: clampPermissionMode(input.permissionMode ?? config.permissionMode, config.orgPermissionFloor),
@@ -103,28 +106,82 @@ export async function createSessionExecution(store: SessionRuntimeStore, config:
   }, input.previousGeneration);
 }
 
-/** Stored selection wins over local defaults, but a newly tightened organization policy still wins. */
-export function sessionExecutionConfig(record: SessionRuntimeRecord, local: AgavConfig): AgavConfig {
-  if (!isProviderName(record.provider)) throw new Error(`Unsupported session provider: ${record.provider}`);
-  // Credentials and org gateway headers come from the current trusted configuration.
-  // Never redirect them to a previously selected endpoint after routing policy changes.
-  if (record.provider === "openai" && record.connection &&
-      record.connection.openaiBaseURL !== (local.openaiBaseURL ?? process.env["OPENAI_BASE_URL"])) {
-    throw new Error("Session endpoint routing changed; refusing to send current credentials to the stored endpoint.");
-  }
-  if (record.provider === "ollama" && record.connection) {
-    // Match createProvider's endpoint > host/port > defaults resolution. loadConfig
-    // has already applied environment overrides to the current trusted route.
-    const endpoint = (connection: Pick<AgavConfig, "ollamaEndpoint" | "ollamaHost" | "ollamaPort">) =>
-      connection.ollamaEndpoint ?? `http://${connection.ollamaHost ?? "localhost"}:${connection.ollamaPort ?? 11434}`;
-    if (endpoint(record.connection) !== endpoint(local)) {
+function ollamaEndpoint(connection: Pick<AgavConfig, "ollamaEndpoint" | "ollamaHost" | "ollamaPort">): string {
+  // Match createProvider's endpoint > host/port > defaults resolution. loadConfig
+  // has already applied environment overrides to the current trusted route.
+  return connection.ollamaEndpoint ?? `http://${connection.ollamaHost ?? "localhost"}:${connection.ollamaPort ?? 11434}`;
+}
+
+/** The endpoint an OpenAI client actually uses under the current trusted settings. */
+function effectiveOpenAIBaseURL(settings: Pick<AgavConfig, "openaiBaseURL">): string | undefined {
+  return settings.openaiBaseURL ?? process.env["OPENAI_BASE_URL"];
+}
+
+/** Credentials follow the current trusted settings; a stored destination must agree with them. */
+function assertStoredEndpoint(record: SessionRuntimeRecord, local: AgavConfig, provider: string): void {
+  if (!record.connection) return;
+  if (provider === "openai") {
+    const trusted = effectiveOpenAIBaseURL(local);
+    const stored = record.connection.openaiBaseURL;
+    // A stored URL cannot rebind current credentials to a missing or changed endpoint.
+    if (stored !== undefined && stored !== trusted) {
       throw new Error("Session endpoint routing changed; refusing to send current credentials to the stored endpoint.");
     }
   }
+  if (provider === "ollama" && ollamaEndpoint(record.connection) !== ollamaEndpoint(local)) {
+    throw new Error("Session endpoint routing changed; refusing to send current credentials to the stored endpoint.");
+  }
+}
+
+/** A sticky route is only honoured while the requested model and trusted fallback still name it. */
+type NamedRoute = { provider: AgavConfig["provider"]; model: string };
+
+function trustedActiveRoute(record: SessionRuntimeRecord, config: AgavConfig): NamedRoute | undefined {
+  const route = record.activeRoute;
+  if (!route || !isProviderName(route.provider)) return undefined;
+  const spec = config.fallbackModel?.trim();
+  if (!spec) return undefined;
+  try {
+    const trusted = resolveFallbackRoute(config, spec);
+    if (trusted.provider !== route.provider || trusted.model !== route.model) return undefined;
+  } catch { return undefined; }
+  const target = { ...config, provider: route.provider, model: route.model };
+  if (orgPolicyError(target) || providerConfigurationError(target)) return undefined;
+  return { provider: route.provider, model: route.model };
+}
+
+/** Carry a worker's effective route into its successor only for the same requested model. */
+async function inheritedActiveRoute(store: SessionRuntimeStore, input: { id?: string; previousGeneration?: string },
+  config: AgavConfig): Promise<{ route: NamedRoute; notice?: string } | undefined> {
+  if (!input.id || !input.previousGeneration) return undefined;
+  const previous = await store.read(input.id);
+  if (!previous || previous.generation !== input.previousGeneration || !previous.activeRoute) return undefined;
+  if (previous.model !== config.model || previous.provider !== config.provider) return undefined;
+  const route = trustedActiveRoute(previous, config);
+  if (!route) return undefined;
+  return { route, notice: previous.failoverNotice };
+}
+
+/** Stored selection wins over local defaults, but a newly tightened organization policy still wins. */
+export function sessionExecutionConfig(record: SessionRuntimeRecord, local: AgavConfig): AgavConfig {
+  if (!isProviderName(record.provider)) throw new Error(`Unsupported session provider: ${record.provider}`);
+  // Build the requested pair first: fallback specs such as `provider/model` resolve
+  // relative to the stored primary provider, which may differ from reloaded defaults.
+  const requested: NamedRoute = { provider: record.provider, model: record.model };
+  const routes: ProviderRoute[] = [requested];
+  const spec = local.fallbackModel?.trim();
+  if (spec) {
+    try { routes.push(resolveFallbackRoute({ ...local, ...requested }, spec)); } catch { /* createProvider reports invalid specs. */ }
+  }
+  if (record.activeRoute && isProviderName(record.activeRoute.provider)) routes.push(record.activeRoute);
+  // Credentials and org gateway headers come from the current trusted configuration.
+  // Refuse every effective route whose stored destination has drifted from it,
+  // and snapshot the trusted endpoint so an absent stored URL never overwrites it.
+  for (const route of routes) assertStoredEndpoint(record, local, route.provider);
   const permissionFloor = clampPermissionMode(record.permissionFloor ?? "auto-accept", local.orgPermissionFloor);
-  const config: AgavConfig = {
+  const base: AgavConfig = {
     ...local, ...(record.connection ? {
-      openaiApi: record.connection.openaiApi, openaiBaseURL: record.connection.openaiBaseURL,
+      openaiApi: record.connection.openaiApi, openaiBaseURL: effectiveOpenAIBaseURL(local),
       openaiChatOutputLimitField: record.connection.openaiChatOutputLimitField,
       ollamaEndpoint: record.connection.ollamaEndpoint, ollamaHost: record.connection.ollamaHost,
       ollamaPort: record.connection.ollamaPort, vertexAILocation: record.connection.vertexAILocation,
@@ -135,6 +192,8 @@ export function sessionExecutionConfig(record: SessionRuntimeRecord, local: Agav
     sandboxRequired: record.sandboxRequired || local.sandboxRequired === true || isSandboxRequired(),
     sandboxNetwork: record.sandboxNetwork ?? (local.sandboxNetwork === "deny" ? "deny" : "allow"),
   };
+  const route = trustedActiveRoute(record, base) ?? { provider: record.provider, model: record.model };
+  const config: AgavConfig = { ...base, provider: route.provider, model: route.model };
   const error = orgPolicyError(config);
   if (error) throw new Error(`Session cannot execute: ${error}`);
   return config;
@@ -247,7 +306,9 @@ export function startSessionExecution(id: string, deps: SessionExecutionDeps): S
     let pendingSnapshot: Partial<SessionRuntimeRecord> = {};
     const live: Partial<SessionRuntimeRecord> = { toolCalls: [], subagentStates: [], streamingText: "", thinkingText: "",
       tokenUsage: initial.tokenUsage ?? { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
-      usageAttribution: restoreUsageAttribution(initial.usageAttribution, initial.tokenUsage) };
+      usageAttribution: restoreUsageAttribution(initial.usageAttribution, initial.tokenUsage),
+      ...(initial.activeRoute ? { activeRoute: initial.activeRoute } : {}),
+      ...(initial.failoverNotice ? { failoverNotice: initial.failoverNotice } : {}) };
     const flushProgress = (mirrorHistory = false): Promise<void> => {
       clearTimeout(snapshotTimer);
       snapshotTimer = undefined;
@@ -402,6 +463,10 @@ export function startSessionExecution(id: string, deps: SessionExecutionDeps): S
             // across consent and execution; drop only results from previous rounds.
             live.toolCalls = event.type === "turn_complete" ? []
               : live.toolCalls?.filter(call => call.status === "running");
+          }
+          if (event.type === "failover") {
+            live.activeRoute = event.to;
+            live.failoverNotice = event.message;
           }
           if (event.type === "usage") addTokenUsage(event);
           pendingSnapshot = { ...pendingSnapshot, ...live };

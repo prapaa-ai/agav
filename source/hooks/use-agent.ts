@@ -73,6 +73,8 @@ function endsRetry(event: AgentEvent): boolean {
     case "usage":
     case "error":
       return false;
+    case "failover":
+      return true;
     case "planning":
     case "compacted":
     case "tool_call_start":
@@ -587,6 +589,7 @@ export function useAgent(
   conversationRef.current.setModel(config.model);
   const previousExecutionRef = useRef<string | undefined>(resumeRuntime?.generation);
   const attachedTranscriptRef = useRef<AttachedTranscriptSnapshot | null>(null);
+  const shownFailoverRef = useRef<string | undefined>(undefined);
   const attachment = useSessionAttachment({
     initialId: resumeSessionId, initialRuntime: resumeRuntime,
     onSnapshot: ({ record, transcriptPrefix }) => {
@@ -614,20 +617,33 @@ export function useAgent(
         tools: record.tools,
         stepLimit: record.stepLimit,
       };
-      if (!sameAttachedTranscript(attachedTranscriptRef.current, nextTranscript)) {
+      const noticeKey = record.failoverNotice ? `${record.id}:${record.failoverNotice}` : undefined;
+      const newNotice = noticeKey !== undefined && shownFailoverRef.current !== noticeKey;
+      const transcriptChanged = !sameAttachedTranscript(attachedTranscriptRef.current, nextTranscript);
+      if (transcriptChanged) {
         attachedTranscriptRef.current = nextTranscript;
         conversationRef.current.setMessages(record.messages, record.compacted, { ...record, transcriptPrefix });
         const display = messagesToDisplay(record.messages);
         if (record.stepLimit !== undefined) {
           display.push({ id: `step-limit-${record.generation}`, role: "system", content: stepLimitNotice(record.stepLimit) });
         }
+        // A transcript replacement must carry the display-only notice with it,
+        // whether this poll introduced it or merely repeated the stored snapshot.
+        if (record.failoverNotice) {
+          display.push({ id: `failover-${record.id}`, role: "system", content: record.failoverNotice });
+        }
         setMessages(display);
+        if (newNotice) shownFailoverRef.current = noticeKey;
         setTranscriptRevision(revision => revision + 1);
       }
       if (record.tokenUsage) {
         const nextUsage = record.tokenUsage;
         setTokenUsage(prev => (jsonEqual(prev, nextUsage) ? prev : nextUsage));
         usageAttributionRef.current = restoreUsageAttribution(record.usageAttribution, nextUsage);
+      }
+      if (newNotice && !transcriptChanged) {
+        shownFailoverRef.current = noticeKey;
+        setMessages(prev => [...prev, { id: `failover-${record.id}`, role: "system", content: record.failoverNotice! }]);
       }
       if (record.error) setError(record.error);
     },
@@ -1651,16 +1667,18 @@ export function useAgent(
             const planMessages: import("../providers/types.js").Message[] = [{ role: "user", content: [{ type: "text", text: trimmed }] }];
             // The planning instruction is Agav's; the user's request is conversation.
             addUsageAttribution(attributeRequest({ systemPrompt: planPrompt, systemPromptFallback: "other", messages: planMessages }));
+            let planProviderName = provider.name;
+            let planModel = config.model;
             const startPlanAttempt = (
               phase: AttemptPhase,
               retryNumber?: number,
             ): AttemptHandle | undefined => turnAttemptLedger?.startAttempt({
               phase,
               ...(retryNumber !== undefined ? { originPhase: "planning" as const, retryNumber } : {}),
-              provider: provider.name,
-              model: config.model,
+              provider: planProviderName,
+              model: planModel,
               effort: config.effort,
-              cachedInputReportedSeparately: provider.reportsCachedInputSeparately?.(config.model) ?? false,
+              cachedInputReportedSeparately: provider.reportsCachedInputSeparately?.(planModel) ?? false,
               optimizationMode: optimizationPolicy.mode,
               policyVersion: optimizationPolicy.version,
             });
@@ -1683,6 +1701,16 @@ export function useAgent(
                 if (event.type === "retry") {
                   planAttempt?.finish("retry");
                   planAttempt = startPlanAttempt("retry", ++planRetryNumber);
+                  continue;
+                }
+                if (event.type === "failover") {
+                  planProviderName = event.to.provider;
+                  planModel = event.to.model;
+                  planAttempt?.finish("retry");
+                  planAttempt = startPlanAttempt("retry", ++planRetryNumber);
+                  setMessages((prev) => [...prev, {
+                    id: nextId(), role: "system", content: event.message,
+                  }]);
                   continue;
                 }
                 if (event.type === "text_delta") planJson += event.text;
@@ -2177,6 +2205,16 @@ export function useAgent(
                     content: `\x1b[2mDelivered ${count} steer${count === 1 ? "" : "s"} to the running agent.\x1b[0m`,
                   },
                 ]);
+                break;
+              }
+
+              case "failover": {
+                resetSpeedWindow();
+                lastRetryAttempt = 0;
+                setRetryStatus(null);
+                setMessages((prev) => [...prev, {
+                  id: nextId(), role: "system", content: event.message,
+                }]);
                 break;
               }
 

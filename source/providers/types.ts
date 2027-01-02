@@ -55,6 +55,15 @@ export interface Message {
   autoContinuation?: boolean;
 }
 
+/** Why a provider error is eligible for failover to the configured fallback model. */
+export type FailoverReason = "rate_limit" | "overloaded" | "outage" | "network";
+
+/** Concrete provider/model pair that handles requests. */
+export interface ProviderRoute {
+  provider: string;
+  model: string;
+}
+
 export type StreamEvent =
   | { type: "thinking_block"; block: ContentBlock }
   | { type: "thinking_delta"; text: string }
@@ -66,6 +75,7 @@ export type StreamEvent =
   | { type: "message_end"; stopReason: string }
   | { type: "usage"; inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number }
   | { type: "retry"; message: string; delayMs?: number; reason?: string; attempt?: number; maxRetries?: number }
+  | { type: "failover"; message: string; reason: FailoverReason; from: ProviderRoute; to: ProviderRoute }
   | { type: "error"; error: Error };
 
 export interface ToolSchema {
@@ -90,6 +100,11 @@ export interface StreamParams {
 export interface LLMProvider {
   readonly name: string;
   stream(params: StreamParams): AsyncIterable<StreamEvent>;
+  /**
+   * The actual provider/model pair a request for `model` will dispatch to.
+   * Optional: ordinary providers dispatch exactly the requested model.
+   */
+  projectRoute?(model: string): ProviderRoute;
   /** Adapter-specific effective system/tools/model identity for signed replay. */
   getThinkingPrefix?(params: StreamParams): string;
   /**

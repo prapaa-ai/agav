@@ -11,6 +11,7 @@ import type { AgavConfig, EffortLevel, PermissionMode } from "../config/config.j
 import { fetchAvailableModels, findMatchingModels } from "../commands/model.js";
 import type { FetchedModel } from "../commands/model.js";
 import { isProviderName, orgPolicyError } from "../config/startup.js";
+import { resolveFallbackRoute } from "../config/fallback.js";
 import { createProvider } from "../providers/registry.js";
 import type { ToolCallInfo } from "../components/tool-call-display.js";
 import { ConversationState } from "../agent/conversation.js";
@@ -83,6 +84,41 @@ export interface SubagentToolDeps {
   onSteerApplied?: (id: string, title: string, directives: string[]) => void;
   onTokenUsage: (usage: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number }) => void;
   getSignal: () => AbortSignal | undefined;
+}
+
+/**
+ * Give a default child its own failover route state. Sharing `deps.provider`
+ * would let a child's failover mutate the parent's sticky route, so the next
+ * parent request would silently switch without a visible failover event.
+ * Providers without dynamic routes (plain adapters, test mocks) stay as-is.
+ */
+function isolateDefaultChildProvider(
+  deps: SubagentToolDeps,
+  config: ReturnType<SubagentToolDeps["getConfig"]>,
+): LLMProvider {
+  const provider = deps.provider;
+  if (typeof provider.projectRoute !== "function") return provider;
+  const providerConfig = deps.getProviderConfig?.();
+  if (!providerConfig) return provider;
+  try {
+    const effective = provider.projectRoute(config.model);
+    if (!isProviderName(effective.provider)) return provider;
+    const spec = providerConfig.fallbackModel?.trim();
+    const fallbackRoute = spec ? resolveFallbackRoute(providerConfig, spec) : undefined;
+    const alreadyOnFallback = fallbackRoute
+      && fallbackRoute.provider === effective.provider && fallbackRoute.model === effective.model;
+    const fallbackModel = !alreadyOnFallback && fallbackRoute
+      ? `${fallbackRoute.provider}:${fallbackRoute.model}`
+      : undefined;
+    return createProvider({
+      ...providerConfig,
+      provider: effective.provider,
+      model: effective.model,
+      fallbackModel,
+    });
+  } catch {
+    return provider;
+  }
 }
 
 /** Build the subagent tool, including progress tracking and optional isolated worktrees. */
@@ -267,7 +303,7 @@ export function createSubagentTool(deps: SubagentToolDeps): ToolDefinition & { c
       }
 
       const id = `sa-${++counter}`;
-      let childProvider = deps.provider;
+      let childProvider = isolateDefaultChildProvider(deps, config);
       let childModel = config.model;
       let contextWindow: number | undefined;
       let clearDuplicate = () => {};
@@ -308,7 +344,7 @@ export function createSubagentTool(deps: SubagentToolDeps): ToolDefinition & { c
           if (!routeStillValid() || !hasRouteBudget() || process.cwd() !== cwd || active.size >= MAX_CONCURRENT) {
             return { output: "Approved automatic route is no longer eligible. No subagent was started.", isError: true };
           }
-          const provider = createProvider({ ...approvedConfig, model: automatic.model });
+          const provider = createProvider({ ...approvedConfig, model: automatic.model, fallbackModel: undefined });
           if (provider.name !== routeRequest.provider) throw new Error("Provider changed.");
           // The host snapshot supplies the context; don't trigger provider model
           // discovery. Recheck before an actual stream (the loop awaits steers).
@@ -405,11 +441,42 @@ export function createSubagentTool(deps: SubagentToolDeps): ToolDefinition & { c
           return { output: "Subagent provider configuration changed or the call was cancelled. No subagent was started.", isError: true };
         }
         try {
-          childProvider = createProvider({
+          const childConfig = {
             ...approvedConfig,
             provider: selectedModel.provider,
             model: selectedModel.id,
-          });
+          };
+          // An explicit approval names one provider/model. A fallback is a
+          // second destination, so inherit it only when it names that same
+          // approved route or the user authorizes it in its own prompt.
+          let fallbackModel: string | undefined;
+          const fallbackSpec = approvedConfig.fallbackModel?.trim();
+          if (fallbackSpec) {
+            const route = resolveFallbackRoute(childConfig, fallbackSpec);
+            const alternateRoute = route.provider !== selectedModel.provider || route.model !== selectedModel.id;
+            if (!alternateRoute) {
+              fallbackModel = approvedConfig.fallbackModel;
+            } else {
+              const fallbackApproval = await deps.confirmationQueue.enqueue({
+                toolName: "subagent_model",
+                input: {
+                  title,
+                  provider: route.provider,
+                  model: route.model,
+                  activeModel: selectedModel.id,
+                  fallbackFor: `${selectedModel.provider}:${selectedModel.id}`,
+                },
+                subagentTask: title,
+                explicitApprovalOnly: true,
+              }, deps.getSignal());
+              if (signal?.aborted || context?.signal?.aborted
+                || !isDeepStrictEqual(approvedConfig, deps.getProviderConfig?.())) {
+                return { output: "Subagent provider configuration changed or the call was cancelled. No subagent was started.", isError: true };
+              }
+              if (fallbackApproval === "yes") fallbackModel = approvedConfig.fallbackModel;
+            }
+          }
+          childProvider = createProvider({ ...childConfig, fallbackModel });
           childModel = selectedModel.id;
           contextWindow = selectedModel.contextWindow;
         } catch (error) {
@@ -624,6 +691,12 @@ export function createSubagentTool(deps: SubagentToolDeps): ToolDefinition & { c
               finalText = event.text;
               progress.streamingText = "";
               startNewReasoningSummary = true;
+              broadcastNow();
+              break;
+
+            case "failover":
+              progress.model = event.to.model;
+              progress.notice = event.message;
               broadcastNow();
               break;
 

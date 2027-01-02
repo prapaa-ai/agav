@@ -83,7 +83,9 @@ function CompactView({ progress, elapsed, totalTools, prefix, active }: {
       <Text dimColor>{"  "}{prefix}</Text>
       <Text color="cyan"><Spinner />{" "}</Text>
       <Text bold color="cyan" inverse={active}>{progress.title}</Text>
+      {progress.model && <Text dimColor> · {progress.model}</Text>}
       <Text dimColor> ({elapsed}{totalTools > 0 ? ` · ${totalTools} tool${totalTools !== 1 ? "s" : ""}` : ""}{tokenSummary})</Text>
+      {progress.notice && <Text dimColor> · {progress.notice}</Text>}
     </Box>
   );
 }
@@ -108,6 +110,7 @@ function DetailView({ progress, elapsed }: {
         <Text bold color="cyan">{progress.title}</Text>
         {progress.model && <Text dimColor> · {progress.model}</Text>}
         <Text dimColor> ({elapsed})</Text>
+        {progress.notice && <Text dimColor> · {progress.notice}</Text>}
       </Box>
 
       <Box flexDirection="column" paddingLeft={2} marginTop={1}>

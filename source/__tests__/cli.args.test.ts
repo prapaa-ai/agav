@@ -142,6 +142,39 @@ describe("CLI argument parsing", () => {
     }
   });
 
+  it("parses --fallback-model with space and equals forms", () => {
+    expect(parseArgs(["--fallback-model", "openai:gpt-5.4-mini"]).fallbackModel).toBe("openai:gpt-5.4-mini");
+    expect(parseArgs(["--fallback-model=openai:gpt-5.4-mini"]).fallbackModel).toBe("openai:gpt-5.4-mini");
+    expect(parseArgs(["--fallback-model", "vertex/gemini-3.5-flash"]).fallbackModel).toBe("vertex/gemini-3.5-flash");
+  });
+
+  it("leaves fallbackModel undefined when --fallback-model is omitted", () => {
+    expect(parseArgs(["--model", "gpt-4o"]).fallbackModel).toBeUndefined();
+  });
+
+  it.each([
+    { argv: ["--fallback-model"] },
+    { argv: ["--fallback-model", "--version"] },
+    { argv: ["--fallback-model="] },
+    { argv: ["--fallback-model", "   "] },
+    { argv: ["--fallback-model=   "] },
+  ])("exits nonzero when --fallback-model has no value for $argv", ({ argv }) => {
+    const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const exitSpy = vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
+      throw new Error(`EXIT:${code}`);
+    }) as never);
+
+    try {
+      expect(() => parseArgs(argv)).toThrow("EXIT:1");
+      expect(exitSpy).toHaveBeenCalledWith(1);
+      const output = stderrSpy.mock.calls.map((c) => String(c[0])).join("");
+      expect(output).toContain("--fallback-model");
+    } finally {
+      stderrSpy.mockRestore();
+      exitSpy.mockRestore();
+    }
+  });
+
   it("parses --openai-api in both forms", () => {
     expect(parseArgs(["--openai-api", "chat"]).openaiApi).toBe("chat");
     expect(parseArgs(["--openai-api=responses"]).openaiApi).toBe("responses");
@@ -166,6 +199,7 @@ describe("CLI argument parsing", () => {
 
     try {
       expect(() => parseArgs(argv)).toThrow("EXIT:1");
+      expect(exitSpy).toHaveBeenCalledWith(1);
       const output = stderrSpy.mock.calls.map((c) => String(c[0])).join("");
       expect(output).toContain("--openai-api");
       expect(output).toContain("chat");

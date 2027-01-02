@@ -13,6 +13,7 @@ import {
   supportsNativeEffort,
   supportsOpenAIChatToolEffort,
 } from "./effort.js";
+import { providerStreamError } from "./failover.js";
 
 type ResponseInput = OpenAI.Responses.ResponseInput;
 type ResponseInputItem = OpenAI.Responses.ResponseInputItem;
@@ -181,10 +182,10 @@ export class OpenAIProvider implements LLMProvider {
             };
           }
           if (terminal.type === "response.failed") {
+            const upstream = terminal.response.error ?? (terminal.response as any).status_details?.error;
             yield {
               type: "error",
-              error: new Error(terminal.response.error?.message
-                ?? (terminal.response as any).status_details?.error?.message ?? "Response failed"),
+              error: providerStreamError("", upstream?.message ?? "Response failed", upstream),
             };
           } else {
             yield {
