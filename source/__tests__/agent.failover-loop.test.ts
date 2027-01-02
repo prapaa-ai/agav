@@ -4,7 +4,7 @@ import { ConversationState } from "../agent/conversation.js";
 import { FailoverProvider } from "../providers/failover.js";
 import { ToolRegistry } from "../tools/registry.js";
 import type { ContentBlock, LLMProvider, StreamEvent, StreamParams } from "../providers/types.js";
-import { estimateConversationTokens } from "../utils/tokens.js";
+import { estimateConversationTokens, estimateTokens } from "../utils/tokens.js";
 
 interface RecordedCall {
   name: string;
@@ -48,6 +48,17 @@ async function collect(loop: AsyncIterable<AgentEvent>): Promise<AgentEvent[]> {
   const events: AgentEvent[] = [];
   for await (const event of loop) events.push(event);
   return events;
+}
+
+function fullRequestTokens(params: StreamParams, outputReserve: number): number {
+  return estimateConversationTokens(params.messages)
+    + estimateTokens(params.systemPrompt ?? "")
+    + (params.tools?.length ? estimateTokens(JSON.stringify(params.tools)) : 0)
+    + outputReserve;
+}
+
+function summaryReserve(contextWindow: number): number {
+  return Math.min(2048, Math.floor(contextWindow * 0.25));
 }
 
 function failoverPair(options: {
@@ -220,32 +231,33 @@ describe("agent loop failover route safety", () => {
     expect(backup.calls).toHaveLength(1);
   });
 
-  it("reports a failover during automatic summarization exactly once and keeps the backup route", async () => {
+  it("forces a summary failover, bounds every backup payload and keeps one transition notice", async () => {
+    const backupWindow = 3_000;
     const windowCalls: string[] = [];
-    const primary = makeProvider("primary", async function* (params: StreamParams) {
+    const primary = makeProvider("primary", async function* () {
+      // Fail before any content so the summary itself switches the route.
+      yield rateLimited();
+    }, 20_000);
+    const backup = makeProvider("backup", async function* (params: StreamParams) {
       if (params.systemPrompt?.startsWith("Summarize this conversation")) {
-        yield { type: "text_delta", text: "partial summary" };
-        yield rateLimited();
+        yield { type: "text_delta", text: "Bounded summary of dropped context." };
+        yield { type: "usage", inputTokens: 100, outputTokens: 10 };
+        yield { type: "message_end", stopReason: "end_turn" };
         return;
       }
-      yield rateLimited();
-    }, 200_000);
-    const backup: LLMProvider = {
-      name: "backup",
-      getContextWindow: vi.fn(async (model: string) => {
-        windowCalls.push(model);
-        return 2_000;
-      }),
-      stream: () => normalAnswer(),
-    };
+      yield* normalAnswer();
+    });
+    backup.getContextWindow = vi.fn(async (model: string) => {
+      windowCalls.push(model);
+      return backupWindow;
+    });
     const provider = new FailoverProvider({ primary, fallback: backup, fallbackModel: "backup-small" });
     const conversation = new ConversationState();
     conversation.setModel("primary-model");
-    conversation.setContextWindow(1_000);
-    conversation.addUserMessage("Keep this summary. ".repeat(400));
-    for (let i = 0; i < 6; i++) {
-      conversation.addAssistantMessage([{ type: "text", text: `Reply ${i} `.repeat(100) }]);
-      conversation.addUserMessage(`Question ${i} `.repeat(100));
+    const paragraph = "context block alpha beta gamma ".repeat(20);
+    while (estimateConversationTokens(conversation.getMessages()) < 17_000) {
+      conversation.addUserMessage(paragraph);
+      conversation.addAssistantMessage([{ type: "text", text: paragraph }]);
     }
 
     const events = await collect(runAgentLoop({
@@ -253,13 +265,54 @@ describe("agent loop failover route safety", () => {
       iterationsBudget: { remaining: 3, total: 3 },
     }));
 
+    // The primary's reported 20,000-token window (not a small conversation
+    // window) is what forces automatic compaction on the first request.
+    expect(primary.calls.length).toBeGreaterThan(0);
+    expect(primary.calls[0]!.params.systemPrompt?.startsWith("Summarize this conversation")).toBe(true);
     const failovers = events.filter(event => event.type === "failover");
     expect(failovers).toHaveLength(1);
     expect(events.findIndex(event => event.type === "failover"))
       .toBeLessThan(events.findIndex(event => event.type === "assistant_message_complete"));
     expect(windowCalls).toContain("backup-small");
-    expect(conversation.getContextWindow()).toBe(2_000);
+    expect(conversation.getContextWindow()).toBe(backupWindow);
     expect(provider.projectRoute("primary-model")).toEqual({ provider: "backup", model: "backup-small" });
+    expect(backup.calls.some(call => call.params.systemPrompt?.startsWith("Summarize this conversation"))).toBe(true);
+    expect(backup.calls.some(call => !call.params.systemPrompt?.startsWith("Summarize this conversation"))).toBe(true);
+    for (const call of backup.calls) {
+      const isSummary = call.params.systemPrompt?.startsWith("Summarize this conversation") ?? false;
+      const requestTokens = fullRequestTokens(call.params, isSummary ? summaryReserve(backupWindow) : 0);
+      expect(requestTokens).toBeLessThanOrEqual(backupWindow);
+    }
+    expect(events.at(-1)).toEqual({ type: "turn_complete" });
+  });
+
+  it("suppresses failover and replay after partial summary content", async () => {
+    const primary = makeProvider("primary", async function* (params: StreamParams) {
+      if (params.systemPrompt?.startsWith("Summarize this conversation")) {
+        yield { type: "text_delta", text: "partial summary" };
+        yield rateLimited();
+        return;
+      }
+      yield* normalAnswer();
+    }, 20_000);
+    const backup = makeProvider("backup", normalAnswer, 3_000);
+    const provider = new FailoverProvider({ primary, fallback: backup, fallbackModel: "backup-small" });
+    const conversation = new ConversationState();
+    conversation.setModel("primary-model");
+    const paragraph = "context block alpha beta gamma ".repeat(20);
+    while (estimateConversationTokens(conversation.getMessages()) < 17_000) {
+      conversation.addUserMessage(paragraph);
+      conversation.addAssistantMessage([{ type: "text", text: paragraph }]);
+    }
+
+    const events = await collect(runAgentLoop({
+      provider, conversation, toolRegistry: new ToolRegistry(), model: "primary-model",
+      iterationsBudget: { remaining: 3, total: 3 },
+    }));
+
+    expect(events.filter(event => event.type === "failover")).toHaveLength(0);
+    expect(backup.calls).toHaveLength(0);
+    expect(primary.calls.filter(call => call.params.systemPrompt?.startsWith("Summarize this conversation"))).toHaveLength(1);
     expect(events.at(-1)).toEqual({ type: "turn_complete" });
   });
 });

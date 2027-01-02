@@ -2,7 +2,10 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 
 import { compactCommand } from "../commands/compact.js";
 import { ConversationState } from "../agent/conversation.js";
+import { estimateConversationTokens, estimateTokens } from "../utils/tokens.js";
+import { FailoverProvider } from "../providers/failover.js";
 import type { CommandContext } from "../commands/types.js";
+import type { LLMProvider, StreamEvent, StreamParams } from "../providers/types.js";
 
 type CompactResult = { compacted: boolean; droppedCount: number };
 
@@ -152,5 +155,97 @@ describe("commands/compact", () => {
     expect(result.text.match(/Failover activated/g)).toHaveLength(1);
     expect(provider.getContextWindow).toHaveBeenCalledWith("backup-small", undefined);
     expect(conversation.getContextWindow()).toBe(2_000);
+  });
+
+  it("skips an oversized summary on a smaller provider and reports the accurate notice", async () => {
+    const notice = "Failover activated: primary/primary-model failed (rate limit). Switching to backup/backup-small.";
+    const backupCalls: StreamParams[] = [];
+    const primaryCalls: StreamParams[] = [];
+    const makeAdapter = (name: string, calls: StreamParams[], window: number): LLMProvider => ({
+      name,
+      getContextWindow: vi.fn(async () => window),
+      stream: (params: StreamParams) => {
+        calls.push(params);
+        return (async function* (): AsyncGenerator<StreamEvent> {
+          if (name === "primary") {
+            yield { type: "error", error: Object.assign(new Error("Rate limited"), { status: 429 }) };
+            return;
+          }
+          yield { type: "text_delta", text: "should never be sent" };
+        })();
+      },
+    });
+    const provider = new FailoverProvider({
+      primary: makeAdapter("primary", primaryCalls, 20_000),
+      fallback: makeAdapter("backup", backupCalls, 1_000),
+      fallbackModel: "backup-small",
+    });
+    const conversation = new ConversationState();
+    conversation.setModel("primary-model");
+    // Each dropped message is larger than the backup's summary budget.
+    for (let i = 0; i < 8; i++) {
+      conversation.addUserMessage(`older context ${i} `.repeat(300));
+      conversation.addAssistantMessage([{ type: "text", text: `earlier answer ${i} `.repeat(300) }]);
+    }
+    const context = createContext(conversation as unknown as Parameters<typeof createContext>[0]);
+    (context as unknown as { provider: unknown }).provider = provider;
+    (context as unknown as { config: unknown }).config = { model: "primary-model", effort: undefined };
+
+    const result = await compactCommand.execute("", context);
+
+    expect(result.type).toBe("message");
+    if (result.type !== "message") return;
+    expect(result.text.match(/Failover activated/g)).toHaveLength(1);
+    expect(result.text).toContain("without a summary (summary skipped:");
+    expect(primaryCalls.length).toBeGreaterThan(0);
+    expect(backupCalls).toHaveLength(0);
+    expect(conversation.getContextWindow()).toBe(1_000);
+    expect(result.text).toContain(notice);
+  });
+
+  it("bounds the dropped-history summary so every smaller-provider request fits", async () => {
+    const backupWindow = 3_000;
+    const backupCalls: StreamParams[] = [];
+    const primaryCalls: StreamParams[] = [];
+    const makeAdapter = (name: string, calls: StreamParams[], window: number): LLMProvider => ({
+      name,
+      getContextWindow: vi.fn(async () => window),
+      stream: (params: StreamParams) => {
+        calls.push(params);
+        return (async function* (): AsyncGenerator<StreamEvent> {
+          if (name === "primary") {
+            yield { type: "error", error: Object.assign(new Error("Rate limited"), { status: 429 }) };
+            return;
+          }
+          yield { type: "text_delta", text: "Bounded summary of dropped context." };
+        })();
+      },
+    });
+    const provider = new FailoverProvider({
+      primary: makeAdapter("primary", primaryCalls, 20_000),
+      fallback: makeAdapter("backup", backupCalls, backupWindow),
+      fallbackModel: "backup-small",
+    });
+    const conversation = new ConversationState();
+    conversation.setModel("primary-model");
+    for (let i = 0; i < 12; i++) {
+      conversation.addUserMessage(`older context ${i} `.repeat(50));
+      conversation.addAssistantMessage([{ type: "text", text: `earlier answer ${i} `.repeat(50) }]);
+    }
+    const context = createContext(conversation as unknown as Parameters<typeof createContext>[0]);
+    (context as unknown as { provider: unknown }).provider = provider;
+    (context as unknown as { config: unknown }).config = { model: "primary-model", effort: undefined };
+
+    const result = await compactCommand.execute("", context);
+
+    expect(result.type).toBe("message");
+    if (result.type !== "message") return;
+    expect(result.text.match(/Failover activated/g)).toHaveLength(1);
+    expect(result.text).toContain("messages summarized");
+    expect(backupCalls.length).toBe(1);
+    const requestTokens = estimateConversationTokens(backupCalls[0]!.messages)
+      + estimateTokens(backupCalls[0]!.systemPrompt ?? "")
+      + Math.min(2048, Math.floor(backupWindow * 0.25));
+    expect(requestTokens).toBeLessThanOrEqual(backupWindow);
   });
 });

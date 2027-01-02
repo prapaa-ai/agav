@@ -24,7 +24,7 @@ import { clampPermissionMode } from "../config/org-config.js";
 import { isMutatingFetchCall } from "../utils/http-method.js";
 import { invalidateProjectFileIndex } from "../utils/project-files.js";
 import { attributeRequest, type PromptSegment, type TextClaim, type UsageComponents } from "../utils/usage-attribution.js";
-import { estimateConversationTokens, getContextLimits } from "../utils/tokens.js";
+import { estimateConversationTokens, estimateMessageTokens, estimateTokens, getContextLimits } from "../utils/tokens.js";
 import {
   MAX_STEPS_PROMPT,
   NEEDS_VERIFY_PROMPT,
@@ -466,6 +466,64 @@ export const buildSummarySystemPrompt = (keepInstructions?: string): string => {
 /** Assumed window for a model no catalog can report and the user declined to specify. */
 export const DEFAULT_UNKNOWN_CONTEXT_WINDOW = 200_000;
 
+/** Maximum output reserve for compaction summaries. */
+export const SUMMARY_OUTPUT_RESERVE = 2048;
+
+/**
+ * Output reserve for a compaction summary on a route with the given window.
+ * Small windows need a proportionally smaller cap so summaries stay possible.
+ */
+export function summaryOutputReserve(contextWindow?: number): number {
+  return Math.min(SUMMARY_OUTPUT_RESERVE, Math.max(1, Math.floor(getContextLimits("summary", contextWindow).maxTokens * 0.25)));
+}
+
+/**
+ * Estimate the full request cost against a route's context window: messages,
+ * system instructions, tool schemas and the reserved output tokens.
+ */
+export function estimateRequestTokens(options: {
+  messages: Message[];
+  systemPrompt?: string;
+  tools?: unknown[];
+  outputReserve?: number;
+}): number {
+  return estimateConversationTokens(options.messages)
+    + estimateTokens(options.systemPrompt ?? "")
+    + (options.tools?.length ? estimateTokens(JSON.stringify(options.tools)) : 0)
+    + (options.outputReserve ?? 0);
+}
+
+/** Whether a full request (including instructions, schemas and output reserve) fits the route's window. */
+export function requestFitsWindow(options: {
+  model: string;
+  contextWindow?: number;
+  messages: Message[];
+  systemPrompt?: string;
+  tools?: unknown[];
+  outputReserve?: number;
+}): boolean {
+  const limits = getContextLimits(options.model, options.contextWindow);
+  return estimateRequestTokens(options) <= limits.maxTokens;
+}
+
+/**
+ * Return the newest messages that fit within `budget` tokens, preserving message
+ * boundaries. Used to bound a dropped-history summary on a smaller fallback route.
+ */
+export function boundMessagesToBudget(messages: Message[], budget: number): Message[] | undefined {
+  if (budget < 0) return undefined;
+  if (messages.length === 0) return [];
+  let tokens = 0;
+  let start = messages.length;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const next = estimateMessageTokens(messages[i]!);
+    if (tokens + next > budget) break;
+    tokens += next;
+    start = i;
+  }
+  return start < messages.length ? messages.slice(start) : undefined;
+}
+
 // Tools that never need confirmation because they cannot modify the working
 // tree or reach outside the session. `save_memory` and `update_plan` write only
 // to Agav's own state — the plan is in-memory scratch space the model rewrites
@@ -658,6 +716,9 @@ export async function* runAgentLoop(
   };
 
   let pendingSummarizeUsage: Record<string, number> | null = null;
+  // A failover inside summarization adopts the new route without going through
+  // the main stream's fallback gate; remember it for the next main request.
+  let summaryFailoverOccurred = false;
 
   const attribution = params.usageAttribution;
   // MCP tools are told apart by registry metadata, matching `/context`.
@@ -675,13 +736,6 @@ export async function* runAgentLoop(
       if (signal?.aborted || !hasIteration()) return "";
       iterationsBudget.remaining--;
     }
-    // The summary instruction is Agav's, not the session's prompt; the
-    // summarized messages are the session's own content, sent once more.
-    attribution?.onRequest(attributeRequest({
-      systemPrompt: SUMMARY_SYSTEM_PROMPT, systemPromptFallback: "other",
-      messages: msgs, claimText: attribution.claimText,
-    }));
-
     const timeoutMs =
       typeof params.providerIdleTimeout === "number" && params.providerIdleTimeout > 0
         ? params.providerIdleTimeout
@@ -698,67 +752,94 @@ export async function* runAgentLoop(
 
     let summarizeAttempt: AttemptHandle | undefined;
     let summarizeRetryNumber = 0;
-    let summarizeSawError = false;
+    let summaryMessages = msgs;
+    let switchedRoute = false;
     try {
-      watchdog.reset();
-      summarizeAttempt = startStreamAttempt("summary");
-      for await (const event of provider.stream({
-        model: activeModel,
-        messages: msgs,
-        optimizationPolicy,
-        systemPrompt: SUMMARY_SYSTEM_PROMPT,
-        effort,
-        maxTokens: 2048,
-        signal: summarizeController.signal,
-      })) {
-        if (event.type === "retry") {
-          const backoffMs = event.delayMs ?? (() => {
-            const match = event.message.match(/Retrying in (\d+)s/);
-            return match ? parseInt(match[1], 10) * 1000 : 0;
-          })();
-          watchdog.suspendForBackoff(backoffMs);
-          summarizeAttempt?.finish("retry");
-          summarizeAttempt = startStreamAttempt("retry", {
-            originPhase: "summary",
-            retryNumber: ++summarizeRetryNumber,
-          });
-          continue;
+      // A provider emits `failover` immediately before dispatching its fallback
+      // with the original params. Stop the stream at that event, adopt the new
+      // route's window, and re-budget the summary before the next request.
+      for (let routeAttempt = 0; routeAttempt < 3; routeAttempt++) {
+        const limits = getContextLimits(activeModel, activeWindow);
+        const reserve = summaryOutputReserve(activeWindow);
+        // Summary requests carry no tools, but system instructions and the
+        // output reserve still count against the route's context window. Bound
+        // only after a switch: the primary route already sized the compaction.
+        if (switchedRoute) {
+          const budget = limits.maxTokens - estimateTokens(SUMMARY_SYSTEM_PROMPT) - reserve;
+          const bounded = boundMessagesToBudget(summaryMessages, budget);
+          // Nothing fits: skip the summary so compaction uses its local placeholder.
+          if (!bounded) return "";
+          summaryMessages = bounded;
         }
-        if (event.type === "failover") {
-          // The summary's route switch is the route for the next main request,
-          // too: adopt its window and pricing before the request is prepared.
-          await adoptFailoverRoute(event.to);
-          pendingFailoverEvents.push(event);
-          summarizeAttempt?.finish("retry");
-          summarizeAttempt = startStreamAttempt("retry", {
-            originPhase: "summary",
-            retryNumber: ++summarizeRetryNumber,
-          });
-          continue;
-        }
-
+        let failoverEvent: FailoverEvent | undefined;
+        let summarizeSawError = false;
         watchdog.reset();
+        attribution?.onRequest(attributeRequest({
+          systemPrompt: SUMMARY_SYSTEM_PROMPT, systemPromptFallback: "other",
+          messages: summaryMessages, claimText: attribution.claimText,
+        }));
+        summarizeAttempt = switchedRoute
+          ? startStreamAttempt("retry", { originPhase: "summary", retryNumber: ++summarizeRetryNumber })
+          : startStreamAttempt("summary");
+        for await (const event of provider.stream({
+          model: activeModel,
+          messages: summaryMessages,
+          optimizationPolicy,
+          systemPrompt: SUMMARY_SYSTEM_PROMPT,
+          effort,
+          maxTokens: reserve,
+          signal: summarizeController.signal,
+        })) {
+          if (event.type === "retry") {
+            const backoffMs = event.delayMs ?? (() => {
+              const match = event.message.match(/Retrying in (\d+)s/);
+              return match ? parseInt(match[1], 10) * 1000 : 0;
+            })();
+            watchdog.suspendForBackoff(backoffMs);
+            summarizeAttempt?.finish("retry");
+            summarizeAttempt = startStreamAttempt("retry", {
+              originPhase: "summary",
+              retryNumber: ++summarizeRetryNumber,
+            });
+            continue;
+          }
+          if (event.type === "failover") {
+            failoverEvent = event;
+            break;
+          }
+
+          watchdog.reset();
+          if (summarizeController.signal.aborted) {
+            summarizeAttempt?.finish(summarizeTimedOut ? "timeout" : "abort");
+            return "";
+          }
+          if (event.type === "text_delta") result += event.text;
+          if (event.type === "error") summarizeSawError = true;
+          if (event.type === "usage") {
+            summarizeAttempt?.recordUsage(event);
+            // Providers may split input/cache and output usage across events.
+            pendingSummarizeUsage ??= { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
+            pendingSummarizeUsage["inputTokens"]! += event.inputTokens;
+            pendingSummarizeUsage["outputTokens"]! += event.outputTokens;
+            pendingSummarizeUsage["cacheReadTokens"]! += event.cacheReadTokens ?? 0;
+            pendingSummarizeUsage["cacheWriteTokens"]! += event.cacheWriteTokens ?? 0;
+          }
+        }
         if (summarizeController.signal.aborted) {
           summarizeAttempt?.finish(summarizeTimedOut ? "timeout" : "abort");
           return "";
         }
-        if (event.type === "text_delta") result += event.text;
-        if (event.type === "error") summarizeSawError = true;
-        if (event.type === "usage") {
-          summarizeAttempt?.recordUsage(event);
-          // Providers may split input/cache and output usage across events.
-          pendingSummarizeUsage ??= { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
-          pendingSummarizeUsage["inputTokens"]! += event.inputTokens;
-          pendingSummarizeUsage["outputTokens"]! += event.outputTokens;
-          pendingSummarizeUsage["cacheReadTokens"]! += event.cacheReadTokens ?? 0;
-          pendingSummarizeUsage["cacheWriteTokens"]! += event.cacheWriteTokens ?? 0;
-        }
+        summarizeAttempt?.finish(failoverEvent ? "retry" : summarizeSawError ? "error" : "ok");
+        summarizeAttempt = undefined;
+        if (!failoverEvent) break;
+        // The summary's route switch is the route for the next main request,
+        // too: adopt its window and pricing before the next dispatch.
+        await adoptFailoverRoute(failoverEvent.to);
+        pendingFailoverEvents.push(failoverEvent);
+        summaryFailoverOccurred = true;
+        result = "";
+        switchedRoute = true;
       }
-      if (summarizeController.signal.aborted) {
-        summarizeAttempt?.finish(summarizeTimedOut ? "timeout" : "abort");
-        return "";
-      }
-      summarizeAttempt?.finish(summarizeSawError ? "error" : "ok");
     } catch (err) {
       if (summarizeTimedOut || err instanceof ProviderIdleTimeoutError || summarizeController.signal.reason instanceof ProviderIdleTimeoutError) {
         summarizeAttempt?.finish("timeout");
@@ -823,7 +904,9 @@ export async function* runAgentLoop(
       provider, conversation, model: route.model, signal,
       requestManualContextWindow: params.requestManualContextWindow,
     });
-    lastReportedInputTokens = conversation.getReportedInputTokens?.();
+    // The previous route's reported usage no longer describes this request.
+    conversation.setReportedInputTokens?.(undefined);
+    lastReportedInputTokens = undefined;
     leanContext = createRouteLeanContext({
       params, optimizationPolicy, providerName: route.provider, model: route.model, effort,
     });
@@ -1007,27 +1090,31 @@ export async function* runAgentLoop(
       activeAttempt = undefined;
       leanContext?.observe(attempt);
     };
-    // A provider can dispatch its fallback from inside the same stream, right
-    // after the failover event. Close the stream at that event, make the
-    // target's window safe, and only then prepare and send the fallback
-    // request. Closing the generator here prevents an oversized dispatch.
-    const prepareFallbackDispatch = async function* (
-      event: FailoverEvent,
+    // Gate every main request on the active route's full request budget:
+    // messages, system instructions, tool schemas and the output reserve.
+    const ensureDispatchFits = async function* (
+      target?: { provider: string; model: string },
     ): AsyncGenerator<AgentEvent, boolean> {
-      await adoptFailoverRoute(event.to);
       if (signal?.aborted) {
         yield { type: "error", error: new Error("Aborted") };
         return false;
       }
       const limits = getContextLimits(activeModel, activeWindow);
-      let tokens = conversation.tokenCount;
-      for (let round = 0; tokens > limits.maxTokens && round < 3; round++) {
+      const tools = routedSubagentSchema && toolRegistry.get("subagent") === subagent
+        ? toolRegistry.getSchemas().map(schema => schema.name === "subagent" ? routedSubagentSchema : schema)
+        : toolRegistry.getSchemas();
+      const requestTokens = () => estimateRequestTokens({
+        messages: conversation.getMessages(), systemPrompt, tools, outputReserve: maxTokens,
+      });
+      for (let round = 0; requestTokens() > limits.maxTokens && round < 3; round++) {
         const { compacted, droppedCount } = await conversation.compactIfNeeded(true, (msgs) => {
           // The dropped history must not itself become an oversized request on
           // the new route; use the local placeholder in that case.
-          return estimateConversationTokens(msgs) > limits.maxTokens
-            ? Promise.resolve("")
-            : summarize(msgs);
+          return requestFitsWindow({
+            model: activeModel, contextWindow: activeWindow,
+            messages: msgs, systemPrompt: SUMMARY_SYSTEM_PROMPT,
+            outputReserve: summaryOutputReserve(activeWindow),
+          }) ? summarize(msgs) : Promise.resolve("");
         });
         if (!compacted) break;
         lookupFailure = undefined;
@@ -1037,23 +1124,33 @@ export async function* runAgentLoop(
           pendingSummarizeUsage = null;
         }
         for (const transition of pendingFailoverEvents.splice(0)) yield* publishFailover(transition);
-        tokens = conversation.tokenCount;
       }
       if (signal?.aborted) {
         yield { type: "error", error: new Error("Aborted") };
         return false;
       }
+      const tokens = requestTokens();
       if (tokens > limits.maxTokens) {
+        const label = target
+          ? `Fallback to ${target.provider}/${target.model}`
+          : `Request to ${activeProviderName}/${activeModel}`;
         yield { type: "error", error: new Error(
-          `Fallback to ${event.to.provider}/${event.to.model} needs ~${tokens} tokens, but its context window is ${limits.maxTokens}. `
+          `${label} needs ~${tokens} tokens, but its context window is ${limits.maxTokens}. `
           + "Compact the conversation (for example with /compact) before continuing.",
         ) };
         return false;
       }
-      // The previous route's reported usage no longer describes this request.
-      conversation.setReportedInputTokens?.(undefined);
-      lastReportedInputTokens = undefined;
       return true;
+    };
+    // A provider can dispatch its fallback from inside the same stream, right
+    // after the failover event. Close the stream at that event, make the
+    // target's window safe, and only then prepare and send the fallback
+    // request. Closing the generator here prevents an oversized dispatch.
+    const prepareFallbackDispatch = async function* (
+      event: FailoverEvent,
+    ): AsyncGenerator<AgentEvent, boolean> {
+      await adoptFailoverRoute(event.to);
+      return yield* ensureDispatchFits(event.to);
     };
     try {
       // Seeded skill dispatches are synthetic tool calls with no provider stream; the idle timer only arms when a real stream starts.
@@ -1062,6 +1159,12 @@ export async function* runAgentLoop(
         nextMainAttemptPhase = defaultAttemptPhase;
         let retryNumber = 0;
         for (let dispatchRound = 0; dispatchRound < 2; dispatchRound++) {
+          if (summaryFailoverOccurred) {
+            summaryFailoverOccurred = false;
+            // A failover inside summarization already adopted the new window;
+            // recheck the retained conversation before the next main request.
+            if (!(yield* ensureDispatchFits())) return;
+          }
           if (dispatchRound > 0) {
             attemptController = new AbortController();
             watchdog = makeWatchdog();

@@ -1,7 +1,12 @@
 import type { SlashCommand, CommandResult, CommandContext } from "./types.js";
-import { buildSummarySystemPrompt, resolveRouteContextWindow, type FailoverEvent } from "../agent/loop.js";
+import {
+  boundMessagesToBudget, buildSummarySystemPrompt, resolveRouteContextWindow,
+  summaryOutputReserve, type FailoverEvent,
+} from "../agent/loop.js";
+import { estimateTokens, getContextLimits } from "../utils/tokens.js";
 import { attributeRequest } from "../utils/usage-attribution.js";
 import { formatKeyStroke } from "../config/keybindings.js";
+import type { Message } from "../providers/types.js";
 
 /** Handles the /compact command. */
 export const compactCommand: SlashCommand = {
@@ -27,42 +32,77 @@ export const compactCommand: SlashCommand = {
 
     if (context.provider) {
       const provider = context.provider;
-      const model = context.config.model;
+      let activeModel = context.config.model;
+      let activeWindow = context.conversation.getContextWindow?.();
+      let reserve = summaryOutputReserve(activeWindow);
+      const dispatchSummary = async (messages: Message[]) => {
+        let result = "";
+        let failover: FailoverEvent | undefined;
+        // As in automatic compaction: the instruction is Agav's, the messages the session's.
+        context.addUsageAttribution?.(attributeRequest({ systemPrompt, systemPromptFallback: "other", messages }));
+        for await (const event of provider.stream({
+          model: activeModel,
+          messages,
+          systemPrompt,
+          maxTokens: reserve,
+          effort: context.config.effort,
+          optimizationPolicy: context.optimization?.active,
+        })) {
+          // Stop the stream before the provider dispatches its fallback with
+          // the original payload; the caller re-budgets for the adopted route.
+          if (event.type === "failover") {
+            failover = event;
+            break;
+          }
+          if (event.type === "text_delta") result += event.text;
+          if (event.type === "usage") {
+            context.addTokenUsage({
+              inputTokens: event.inputTokens,
+              outputTokens: event.outputTokens,
+              cacheReadTokens: event.cacheReadTokens ?? 0,
+              cacheWriteTokens: event.cacheWriteTokens ?? 0,
+            });
+          }
+        }
+        return { result, failover };
+      };
       summarize = async (msgs) => {
         let result = "";
-        // As in automatic compaction: the instruction is Agav's, the messages the session's.
-        context.addUsageAttribution?.(attributeRequest({ systemPrompt, systemPromptFallback: "other", messages: msgs }));
+        let summaryMessages = msgs;
         try {
-          for await (const event of provider.stream({
-            model,
-            messages: msgs,
-            systemPrompt,
-            maxTokens: 2048,
-            effort: context.config.effort,
-            optimizationPolicy: context.optimization?.active,
-          })) {
-            if (event.type === "failover") {
-              await resolveRouteContextWindow({
-                provider, conversation: context.conversation, model: event.to.model,
-              });
-              const key = `${event.from.provider}/${event.from.model}->${event.to.provider}/${event.to.model}`;
-              if (!reportedRoutes.has(key)) {
-                reportedRoutes.add(key);
-                failovers.push(event);
+          for (let routeAttempt = 0; routeAttempt < 3; routeAttempt++) {
+            const limits = getContextLimits(activeModel, activeWindow);
+            reserve = summaryOutputReserve(activeWindow);
+            // Only bound after a switch: the primary route already sized the
+            // dropped history, and the smaller route needs a bounded payload.
+            if (routeAttempt > 0) {
+              const budget = limits.maxTokens - estimateTokens(systemPrompt) - reserve;
+              const bounded = boundMessagesToBudget(summaryMessages, budget);
+              if (!bounded) {
+                summarizeError = `summary skipped: dropped history exceeds the ${activeModel} context window (${limits.maxTokens} tokens)`;
+                throw new Error(summarizeError);
               }
+              summaryMessages = bounded;
             }
-            if (event.type === "text_delta") result += event.text;
-            if (event.type === "usage") {
-              context.addTokenUsage({
-                inputTokens: event.inputTokens,
-                outputTokens: event.outputTokens,
-                cacheReadTokens: event.cacheReadTokens ?? 0,
-                cacheWriteTokens: event.cacheWriteTokens ?? 0,
-              });
+            const attempt = await dispatchSummary(summaryMessages);
+            result = attempt.result;
+            if (!attempt.failover) break;
+            const event = attempt.failover;
+            await resolveRouteContextWindow({
+              provider, conversation: context.conversation, model: event.to.model,
+            });
+            activeModel = event.to.model;
+            activeWindow = context.conversation.getContextWindow?.();
+            reserve = summaryOutputReserve(activeWindow);
+            const key = `${event.from.provider}/${event.from.model}->${event.to.provider}/${event.to.model}`;
+            if (!reportedRoutes.has(key)) {
+              reportedRoutes.add(key);
+              failovers.push(event);
             }
+            result = "";
           }
         } catch (error) {
-          summarizeError = error instanceof Error ? error.message : String(error);
+          summarizeError ??= error instanceof Error ? error.message : String(error);
           throw error;
         }
         if (!result.trim()) {
