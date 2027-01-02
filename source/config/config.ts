@@ -65,6 +65,8 @@ export interface AgavConfig {
   deepseekApiKey?: string;
   openaiApi?: "chat" | "responses";
   openaiChatOutputLimitField?: "max_tokens" | "max_completion_tokens";
+  /** Context windows in tokens by model ID, for custom OpenAI base URLs. */
+  openaiContextWindows?: Record<string, number>;
   // Override the OpenAI provider's base URL to target an OpenAI-compatible
   // endpoint (self-hosted gateway, private deployment, or any vendor that
   // speaks the OpenAI API without a dedicated provider entry).
@@ -502,6 +504,11 @@ export const PROJECT_CONFIG_TEMPLATE = {
     type: "string",
     enum: ["max_tokens", "max_completion_tokens"],
     eg: "max_tokens",
+  },
+  openaiContextWindows: {
+    description: "Context windows in tokens by model ID, for custom OpenAI base URLs. An entry wins over the gateway's /models response.",
+    type: "object",
+    eg: { "your-model": 131072 },
   },
   openaiHeaders: {
     description: "Extra HTTP headers sent with every OpenAI-provider request. Useful for OpenAI-compatible gateways that need custom auth or routing headers.",

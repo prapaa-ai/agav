@@ -8,6 +8,7 @@
  */
 import { PROJECT_CONFIG_TEMPLATE, validateProviderIdleTimeout, type AgavConfig } from "./config.js";
 import { PROVIDERS } from "./startup.js";
+import { parseTokenCount } from "../providers/openai-catalog.js";
 import { findClosest } from "../utils/suggestions.js";
 import { parseMaxTurns, parseOllamaPort } from "../utils/cli-args.js";
 import { isOptimizationMode, type OptimizationMode } from "../agent/optimization.js";
@@ -106,6 +107,15 @@ function checkModelMap(keyPath: string, value: unknown): void {
   }
 }
 
+/** Check `openaiContextWindows`, or one entry of it. */
+function checkContextWindows(value: unknown): void {
+  for (const [model, tokens] of Object.entries(value as Record<string, unknown>)) {
+    if (parseTokenCount(tokens) === undefined) {
+      fail(`-c openaiContextWindows expects a positive number of tokens for ${model}, got ${JSON.stringify(tokens)}.`);
+    }
+  }
+}
+
 /** Coerce a top-level value strictly according to its documented schema. */
 function coerceValue(key: string, spec: KeySpec, raw: string): unknown {
   if (key === "optimizationMode") return parseOptimizationMode(raw, "-c optimizationMode");
@@ -160,6 +170,7 @@ function coerceValue(key: string, spec: KeySpec, raw: string): unknown {
       if (!valid) {
         fail(`-c ${key} expects a JSON ${spec.type}, e.g. -c ${key}='${JSON_EXAMPLES[spec.type]}'.`);
       }
+      if (key === "openaiContextWindows") checkContextWindows(value);
       break;
     }
     case "string | object": {
@@ -255,6 +266,13 @@ export function parseConfigOverride(raw: string | undefined): ConfigOverride {
   if (path.length > 1 && spec.type === "string | object") {
     checkModelMap(top, { [path[1]!]: rawValue });
     return { path, value: rawValue };
+  }
+  if (path.length > 1 && top === "openaiContextWindows") {
+    // Model IDs contain dots, so everything after the key is one ID.
+    const model = path.slice(1).join(".");
+    const tokens = parseTokenCount(rawValue) ?? rawValue;
+    checkContextWindows({ [model]: tokens });
+    return { path: [top, model], value: tokens };
   }
   const value = path.length === 1
     ? coerceValue(top, spec, rawValue)

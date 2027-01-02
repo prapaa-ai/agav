@@ -13,6 +13,7 @@ import {
   supportsNativeEffort,
   supportsOpenAIChatToolEffort,
 } from "./effort.js";
+import { customOpenAIEndpoint } from "./openai-catalog.js";
 
 type ResponseInput = OpenAI.Responses.ResponseInput;
 type ResponseInputItem = OpenAI.Responses.ResponseInputItem;
@@ -23,17 +24,8 @@ export type OpenAIApiMode = "responses" | "chat";
 export type ChatOutputLimitField = "max_tokens" | "max_completion_tokens";
 
 function defaultGatewayOutputLimitField(baseURL: string | undefined): ChatOutputLimitField | undefined {
-  if (!baseURL) return undefined;
-  try {
-    const { hostname, pathname } = new URL(baseURL);
-    if (hostname === "api.openai.com") return undefined;
-    const isAzureOpenAI = hostname.endsWith(".openai.azure.com");
-    const isFoundryOpenAI = hostname.endsWith(".services.ai.azure.com") && /\/openai\/v1\/?$/.test(pathname);
-    const isCognitiveOpenAI = hostname.endsWith(".cognitiveservices.azure.com") && /^\/openai(?:\/|$)/.test(pathname);
-    return isAzureOpenAI || isFoundryOpenAI || isCognitiveOpenAI ? "max_completion_tokens" : "max_tokens";
-  } catch {
-    return undefined;
-  }
+  const endpoint = customOpenAIEndpoint(baseURL);
+  return endpoint && (endpoint === "azure" ? "max_completion_tokens" : "max_tokens");
 }
 
 function rejectsOutputLimitField(error: unknown, field: ChatOutputLimitField): boolean {

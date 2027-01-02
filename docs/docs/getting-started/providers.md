@@ -69,6 +69,26 @@ The base URL applies only to the `openai` provider. When unset, Agav uses OpenAI
 
 For Chat Completions on a custom base URL, Agav sends `max_tokens` by default, except on recognized Azure OpenAI endpoints where it starts with `max_completion_tokens`. If the gateway explicitly rejects the selected field, Agav tries the other field once and remembers the working field for that model for the life of the provider. To select a field without retrying, set `"openaiChatOutputLimitField": "max_tokens"` or `"openaiChatOutputLimitField": "max_completion_tokens"` in Agav's config. This does not change the public OpenAI endpoint or the Responses API.
 
+Agav reads context windows from the gateway's `/models` response, caches them for five minutes, and shows them in the `/model` picker. It understands `context_length`, `context_window`, `max_context_length`, `max_model_len` (vLLM), `top_provider.context_length`, and `input_modalities[].supported_inputs.max_context_length`. If your gateway reports nothing for a model, set the size in tokens by model ID with `openaiContextWindows`:
+
+```json
+{
+  "provider": "openai",
+  "model": "your-model",
+  "openaiBaseURL": "https://my-gateway.example.com/v1",
+  "openaiContextWindows": { "your-model": 131072 }
+}
+```
+
+For one session, use `-c openaiContextWindows.your-model=131072`. Agav uses the first of these that has a value:
+
+1. The model's `openaiContextWindows` entry.
+2. The value from the gateway's `/models` response.
+3. The size Agav knows for the model name, such as `claude-sonnet-5-5`.
+4. Your answer when Agav asks for the context window. It asks only when `/models` was read and has no value. If you skip the question, or in print mode, Agav assumes 200,000 tokens.
+
+If the `/models` request fails, Agav does not ask. It estimates the size from the model name and tries again on the next turn. On Azure OpenAI endpoints, Agav uses `openaiContextWindows` but does not read `/models` for context windows. Nothing changes for the public OpenAI endpoint.
+
 For step-by-step examples with GGUF models in llama.cpp and GGUF or MLX models in LM Studio, see [Run Local Models](/getting-started/local-models).
 
 If your gateway needs extra HTTP headers — a custom auth header, a tenant selector, or routing metadata — set `openaiHeaders` in `~/.agav/config.json`. They are sent with every OpenAI-provider request:

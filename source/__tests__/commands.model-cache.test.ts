@@ -232,6 +232,7 @@ describe("model catalog cache", () => {
   it.each<[string, Partial<AgavConfig>, Partial<AgavConfig>, keyof typeof HOSTS]>([
     ["the OpenAI gateway URL", { openaiBaseURL: "https://gw-a.corp/v1" }, { openaiBaseURL: "https://gw-b.corp/v1" }, "openai"],
     ["the OpenAI gateway headers", { openaiHeaders: { Authorization: "Bearer a" } }, { openaiHeaders: { Authorization: "Bearer b" } }, "openai"],
+    ["the configured context windows", {}, { openaiContextWindows: { "corp-coder": 64_000 } }, "openai"],
     ["the Ollama port", { ollamaPort: 11434 }, { ollamaPort: 11500 }, "ollama"],
     ["the Ollama endpoint", { ollamaEndpoint: "http://box-a:11434" }, { ollamaEndpoint: "http://box-b:11434" }, "ollama"],
   ])("fetches again after a change to %s", async (_name, before, after, provider) => {
