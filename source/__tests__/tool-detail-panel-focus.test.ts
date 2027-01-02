@@ -78,3 +78,28 @@ describe("tool detail panel focused on one tool result", () => {
     expect(frame).not.toContain("more lines");
   });
 });
+
+describe("expansion control on previewed tool results", () => {
+  it("offers the omitted lines of a truncated preview", async () => {
+    const frame = await renderPanel([toolMessage("long", 150)], null);
+    expect(frame).toContain("long line 30");
+    expect(frame).not.toContain("long line 31");
+    expect(frame).toContain("Show 120 more lines");
+  });
+
+  it("uses the singular for one omitted line", async () => {
+    const frame = await renderPanel([toolMessage("long", 31)], null);
+    expect(frame).toMatch(/Show 1 more line(?!s)/);
+  });
+
+  it("shows no control on short, diff or focused results", async () => {
+    const recent = await renderPanel([toolMessage("short", 30), diffMessage(60)], null);
+    expect(recent).toContain("short line 30");
+    expect(recent).toContain("line 60");
+    expect(recent).not.toMatch(/Show \d+ more/);
+
+    const focused = await renderPanel([toolMessage("long", 150)], "long");
+    expect(focused).toContain("long line 150");
+    expect(focused).not.toMatch(/Show \d+ more/);
+  });
+});

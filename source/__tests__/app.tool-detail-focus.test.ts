@@ -1,5 +1,6 @@
 import { EventEmitter } from "node:events";
 import { createElement as h, useState } from "react";
+import chalk from "chalk";
 import stringWidth from "string-width";
 import { describe, expect, it, vi } from "vitest";
 import render from "../ink/render.js";
@@ -66,17 +67,19 @@ async function mount(messages: DisplayMessage[]) {
   };
   const frame = () => stripAnsi(chunks.filter(text => /[a-z]/i.test(stripAnsi(text))).at(-1) ?? "");
   const key = async (text: string) => { stdin.emit("data", Buffer.from(text)); await settle(); };
-  const click = async (label: string) => {
+  const locate = (label: string) => {
     const lines = frame().split("\n");
     const row = lines.findIndex(line => line.includes(label));
     expect(row, `visible position of ${label}`).toBeGreaterThanOrEqual(0);
-    const column = stringWidth(lines[row]!.slice(0, lines[row]!.indexOf(label))) + 1;
-    const event = (suffix: string) => `\x1b[<0;${column};${row + 1}${suffix}`;
-    stdin.emit("data", Buffer.from(event("M") + event("m")));
-    await settle();
+    return `${stringWidth(lines[row]!.slice(0, lines[row]!.indexOf(label))) + 1};${row + 1}`;
   };
+  const click = async (label: string) => {
+    const at = locate(label);
+    await key(`\x1b[<0;${at}M\x1b[<0;${at}m`);
+  };
+  const hover = async (label: string) => key(`\x1b[<35;${locate(label)}M`);
   await settle();
-  return { instance, chunks, frame, key, click };
+  return { instance, chunks, frame, key, click, hover };
 }
 
 function toolMessages(): DisplayMessage[] {
@@ -126,4 +129,35 @@ describe("tool detail panel in App", () => {
       ui.instance.unmount();
     }
   });
+
+  it("expands the clicked one of two shell results from the recent view and closes with the shortcut", async () => {
+    const shell = (id: string, count: number): DisplayMessage => ({
+      id, role: "tool", toolName: "run_command", toolInput: { command: "make" },
+      content: Array.from({ length: count }, (_, index) => `${id} line ${index + 1}.`).join("\n"),
+    });
+    const previousLevel = chalk.level;
+    chalk.level = 1;
+    const ui = await mount([shell("first", 42), shell("second", 35)]);
+    try {
+      await ui.key("\x0b"); await ui.key("\x05");
+      expect(ui.frame()).toContain("Show 5 more lines");
+      for (let i = 0; i < 40 && !ui.frame().includes("Show 12 more lines"); i++) await ui.key("\x1b[1;5A");
+
+      const beforeHover = ui.chunks.length;
+      await ui.hover("Show 12 more lines");
+      expect(ui.chunks.slice(beforeHover).join("")).toMatch(/\x1b\[7m[^\n]*Show 12 more lines/);
+
+      await ui.click("Show 12 more lines");
+      expect(ui.frame()).toContain("first line 42.");
+      expect(ui.frame()).not.toContain("second line 30.");
+      expect(ui.frame()).not.toMatch(/Show \d+ more/);
+
+      await ui.key("\x0b"); await ui.key("\x05");
+      expect(ui.frame()).not.toContain("first line 42.");
+      expect(ui.frame()).not.toContain("Tool Output Details");
+    } finally {
+      ui.instance.unmount();
+      chalk.level = previousLevel;
+    }
+  }, 15000);
 });
