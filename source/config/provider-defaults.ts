@@ -1,4 +1,5 @@
 import type { AgavConfig } from "./config.js";
+import { defaultBedrockModel } from "./bedrock.js";
 
 /**
  * Provider identifiers and their default models.
@@ -18,6 +19,7 @@ export const PROVIDERS: readonly ProviderName[] = [
   "deepseek",
   "gemini",
   "vertex-ai",
+  "bedrock",
   "ollama",
 ];
 
@@ -29,6 +31,7 @@ const DEFAULT_MODELS: Record<ProviderName, string> = {
   deepseek: "deepseek-v4-pro",
   gemini: "gemini-3.5-flash-lite",
   "vertex-ai": "vertex/gemini-3.5-flash",
+  get bedrock() { return defaultBedrockModel(); },
   ollama: "",
 };
 

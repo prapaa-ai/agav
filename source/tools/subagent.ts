@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { bedrockDiscoveryEnabled, bedrockRoute } from "../config/bedrock.js";
 import { realpath, stat } from "node:fs/promises";
 import { extname, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -355,17 +356,24 @@ export function createSubagentTool(deps: SubagentToolDeps): ToolDefinition & { c
           geminiApiKey: providerConfig.geminiApiKey,
           vertexAICredentialsPath: providerConfig.vertexAICredentialsPath,
           vertexAILocation: providerConfig.vertexAILocation,
+          bedrock: bedrockDiscoveryEnabled(providerConfig) ? bedrockRoute(providerConfig.bedrockProfile) : undefined,
+          policy: [providerConfig.orgManagedProvider, providerConfig.orgManagedModel,
+            providerConfig.orgAllowedProviders, providerConfig.orgAllowedModels],
           ollamaEndpoint: providerConfig.ollamaEndpoint,
           ollamaHost: providerConfig.ollamaHost,
           ollamaPort: providerConfig.ollamaPort,
         });
         const catalogKey = createHash("sha256").update(catalogConfig).digest("hex");
         if (modelCatalogCache?.key !== catalogKey) {
-          const models = fetchAvailableModels(providerConfig).then(({ models }) => models);
-          modelCatalogCache = { key: catalogKey, models };
-          void models.catch(() => {
+          const invalidate = () => {
             if (modelCatalogCache?.models === models) modelCatalogCache = undefined;
+          };
+          const models = fetchAvailableModels(providerConfig).then(result => {
+            if (result.incomplete) invalidate();
+            return result.models;
           });
+          modelCatalogCache = { key: catalogKey, models };
+          void models.catch(invalidate);
         }
         const models = await modelCatalogCache.models;
         const matches = findMatchingModels(models, requestedModel);

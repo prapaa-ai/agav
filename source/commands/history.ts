@@ -2,6 +2,7 @@ import type { SlashCommand, CommandResult, CommandContext } from "./types.js";
 import { listSessions, type SessionRecord } from "../config/history.js";
 import { listResumableSessions, loadResumableSession } from "../sessions/history.js";
 import { isProviderName } from "../config/startup.js";
+import { BEDROCK_ROUTE_ERROR, bedrockRoute, sameBedrockRoute } from "../config/bedrock.js";
 import { pickSession, START_NEW_SESSION } from "../utils/session-picker.js";
 import { clearCommand } from "./clear.js";
 import { openResourceManager } from "./resource-manager.js";
@@ -96,7 +97,10 @@ export const historyCommand: SlashCommand = {
 };
 
 /** Load a session into the active conversation and restore its model/provider. */
-export function applySession(loaded: SessionRecord, context: CommandContext): CommandResult {
+export function applySession(loaded: SessionRecord, context: CommandContext, successPrefix = ""): CommandResult {
+  if (loaded.provider === "bedrock" && !sameBedrockRoute(loaded.bedrock, bedrockRoute(context.config.bedrockProfile))) {
+    return { type: "message", text: BEDROCK_ROUTE_ERROR };
+  }
   context.loadSession(loaded);
   context.setModel(loaded.model || context.config.model);
   if (isProviderName(loaded.provider)) {
@@ -105,9 +109,9 @@ export function applySession(loaded: SessionRecord, context: CommandContext): Co
   return {
     type: "message",
     preservePaths: true,
-    text: loaded.runtime
+    text: successPrefix + (loaded.runtime
       ? `Attached session: ${loaded.title} · ${loaded.runtime.status} · ${loaded.runtime.pendingCount} pending approval(s)\nWorking directory: ${loaded.runtime.cwd}`
-      : `Loaded session: ${loaded.title} (${loaded.messages.length} messages)`,
+      : `Loaded session: ${loaded.title} (${loaded.messages.length} messages)`),
   };
 }
 

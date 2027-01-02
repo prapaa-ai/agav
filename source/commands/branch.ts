@@ -2,6 +2,7 @@ import type { SlashCommand, CommandResult, CommandContext } from "./types.js";
 import { listSessions, saveSession, type SessionRecord } from "../config/history.js";
 import { loadResumableSession } from "../sessions/history.js";
 import { applySession, formatSessionTitle } from "./history.js";
+import { sessionBedrockRoute } from "../config/bedrock.js";
 
 /**
  * Return a session's top-level chat, following parent links defensively.
@@ -101,10 +102,7 @@ export const branchCommand: SlashCommand = {
       // active session id, name, plan and runtime attachment. Calling
       // activateSession afterwards would overwrite the name with the title,
       // save the outgoing draft into this branch, and detach a live runtime.
-      const result = applySession(loaded, context);
-      return result.type === "message"
-        ? { ...result, text: `Checked out branch ${loaded.id.slice(0, 8)}.\n${result.text}` }
-        : result;
+      return applySession(loaded, context, `Checked out branch ${loaded.id.slice(0, 8)}.\n`);
     }
     const name = trimmed;
     if (!name) return listBranches(context);
@@ -134,7 +132,7 @@ export const branchCommand: SlashCommand = {
       true,
       // The branch inherits the totals, so it inherits their attribution too.
       debug.usageAttribution,
-      exportContext,
+      { ...exportContext, bedrock: sessionBedrockRoute(context.config) },
     );
     context.activateSession(branchId, name);
     context.conversation.setMessages(messages, compacted, exportContext);

@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("../providers/vertex-ai.js", () => ({
   fetchVertexAIModels: vi.fn(),
 }));
+vi.mock("../providers/bedrock.js", () => ({ fetchBedrockModels: vi.fn() }));
+const { fetchBedrockModels } = await import("../providers/bedrock.js");
 vi.mock("../ink/termio/clipboard.js", () => ({ writeClipboard: vi.fn() }));
 // Keep these tests away from the home directory; commands.model-recent.test.ts covers the list.
 vi.mock("../config/recent-models.js", () => ({ loadRecentModels: async () => [], recordRecentModel: async () => {} }));
@@ -84,6 +86,10 @@ async function openPicker(anthropicModels = ["claude-demo"], rows = 24) {
     provider: "anthropic", model: "claude-demo",
     anthropicApiKey: "test-anthropic", openrouterApiKey: "test-openrouter",
   });
+  return openContextPicker(context, rows);
+}
+
+async function openContextPicker(context: CommandContext, rows = 24) {
   const stdin = Object.assign(new EventEmitter(), {
     isRaw: false, setRawMode: vi.fn(), resume: vi.fn(), pause: vi.fn(),
   });
@@ -107,6 +113,7 @@ beforeEach(() => {
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
+  vi.unstubAllEnvs();
   clearModelCatalogCache();
   vi.useRealTimers();
   vi.restoreAllMocks();
@@ -134,6 +141,46 @@ async function openSharedIdPicker(provider: AgavConfig["provider"], model: strin
     finish: () => stdin.emit("data", Buffer.from("\x1b")),
   };
 }
+
+describe("Bedrock picker opt-in", () => {
+  it("switches away and back using a configured profile and checks the proposed pair", async () => {
+    vi.stubEnv("AWS_REGION", "us-east-1");
+    stubFetch(["claude-demo"]);
+    const id = "us.anthropic.claude-sonnet-4-6";
+    vi.mocked(fetchBedrockModels).mockResolvedValue([{ id, contextWindow: 1000000 }]);
+    const context = createContext({ provider: "bedrock", model: id, bedrockProfile: "work", anthropicApiKey: "test" });
+    context.setProvider = provider => { context.config.provider = provider; return null; };
+    context.setModel = model => { context.config.model = model; return null; };
+    await modelCommand.execute("claude-demo", context);
+    expect(context.config.provider).toBe("anthropic");
+    const allowed = await fetchAvailableModels({ ...context.config, orgAllowedModels: [id] });
+    expect(allowed.models).toContainEqual(expect.objectContaining({ provider: "bedrock", id }));
+    const picker = await openContextPicker(context);
+    picker.send(id);
+    expect(picker.stdout.write.mock.lastCall?.[0]).toContain(`❯ ${id}`);
+    picker.send("\r");
+    expect(messageText(await picker.result)).toContain("switched to bedrock");
+    expect(context.config).toMatchObject({ provider: "bedrock", model: id });
+    expect(fetchBedrockModels).toHaveBeenLastCalledWith("work");
+    vi.mocked(fetchBedrockModels).mockClear();
+    await fetchAvailableModels({ ...context.config, provider: "anthropic", orgAllowedProviders: ["anthropic"] });
+    expect(fetchBedrockModels).not.toHaveBeenCalled();
+  });
+
+  it("remembers a CLI opt-in without a named profile but ignores ambient AWS settings alone", async () => {
+    vi.stubEnv("AWS_REGION", "us-east-1");
+    vi.stubEnv("AWS_PROFILE", "ambient");
+    stubFetch();
+    const { resolveStartupSelection } = await import("../config/startup.js");
+    const base = createContext({ provider: "anthropic", model: "claude-demo" }).config;
+    vi.mocked(fetchBedrockModels).mockReset().mockResolvedValue([]);
+    await fetchAvailableModels(base);
+    expect(fetchBedrockModels).not.toHaveBeenCalled();
+    const selected = await resolveStartupSelection(base, { cliProvider: "bedrock" });
+    await fetchAvailableModels({ ...selected, provider: "anthropic", model: "claude-demo" });
+    expect(fetchBedrockModels).toHaveBeenCalledOnce();
+  });
+});
 
 describe("model picker active row", () => {
   it("marks and highlights only the current provider's row when two providers share a model ID", async () => {

@@ -42,6 +42,27 @@ function baseConfig(overrides: Partial<AgavConfig> = {}): AgavConfig {
 }
 
 describe("org-config: applyOrgConfig", () => {
+  it("pairs a singleton Bedrock provider with regional defaults and keeps deliberate choices", async () => {
+    const { providerConfigurationError, resolveStartupSelection } = await import("../config/startup.js");
+    const policy = { allowedProviders: ["bedrock" as const] };
+    try {
+      vi.stubEnv("AWS_REGION", "us-east-1");
+      vi.stubEnv("AWS_PROFILE", "work");
+      expect(applyOrgConfig(baseConfig(), policy)).toMatchObject({
+        provider: "bedrock", model: "us.anthropic.claude-sonnet-4-6",
+      });
+      vi.stubEnv("AWS_REGION", "eu-west-1");
+      const regional = applyOrgConfig(baseConfig(), policy);
+      expect(providerConfigurationError(regional)).toMatch(/--model/);
+      expect((await resolveStartupSelection(regional, { cliModel: "eu.custom" })).model).toBe("eu.custom");
+      expect(applyOrgConfig(baseConfig({ provider: "bedrock", model: "chosen" }), policy).model).toBe("chosen");
+      expect(applyOrgConfig(baseConfig(), { ...policy, model: "pinned" }).model).toBe("pinned");
+      expect(applyOrgConfig(baseConfig(), { ...policy, allowedModels: ["allowed"] }).model).toBe("allowed");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("returns config unchanged when there is no org policy", () => {
     const cfg = baseConfig();
     const result = applyOrgConfig(cfg, undefined);

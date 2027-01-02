@@ -60,7 +60,7 @@ Registered overrides also propagate privately to interactive session workers, us
 
 | Option | Description |
 | --- | --- |
-| `--provider`, `-p` | `anthropic`, `openai`, `openrouter`, `nvidia`, `deepseek`, `gemini`, `vertex-ai`, or `ollama` |
+| `--provider`, `-p` | `anthropic`, `openai`, `openrouter`, `nvidia`, `deepseek`, `gemini`, `vertex-ai`, `bedrock`, or `ollama` |
 | `--model`, `-m` | Provider model identifier |
 | `--effort` | `minimal`, `low`, `medium`, `high`, or `max` |
 | `--cost-efficient` | Enable cost-efficient (Lean) mode for this invocation. Also accepted as `-c optimizationMode=lean`. Never saved. |
@@ -132,6 +132,8 @@ When you start a plain `agav` session, the provider and model are resolved in th
 | `GEMINI_API_KEY` | Gemini credential |
 | `VERTEX_AI_CREDENTIALS_PATH` | Path to a Google Cloud service-account JSON file; enables Vertex AI |
 | `VERTEX_AI_LOCATION` | Vertex AI region, or `global` for the multi-region endpoint (default `global`) |
+| `AWS_REGION` | [Bedrock source region](/getting-started/providers#amazon-bedrock). Falls back to `AWS_DEFAULT_REGION` |
+| `AWS_PROFILE` | Optional AWS profile when `bedrockProfile` is unset |
 | `OLLAMA_ENDPOINT` | Complete Ollama endpoint |
 | `OLLAMA_HOST` / `OLLAMA_PORT` | Ollama address components |
 | `OLLAMA_API_KEY` | Ollama bearer token |

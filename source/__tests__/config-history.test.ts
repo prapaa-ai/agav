@@ -545,6 +545,26 @@ describe("branch checkout", () => {
     return context;
   };
 
+  it("preserves a session-only Bedrock profile on a fork and blocks checkout from another profile", async () => {
+    vi.stubEnv("AWS_REGION", "us-east-1");
+    vi.stubEnv("AWS_PROFILE", "other");
+    try {
+      await saveSession(messages, "model-a", "openai", "root1111");
+      const context = checkoutContext("root1111");
+      context.conversation.addUserMessage("hello");
+      await branchCommand.execute("fork", { ...context, config: { provider: "bedrock", model: "mock", bedrockProfile: "work" },
+        getDebugState: () => ({ tokenUsage: tokens }) } as unknown as CommandContext);
+      const id = context.activateSession.mock.calls[0]![0];
+      expect((await loadResumableSession(id))?.bedrock).toEqual({ region: "us-east-1", profile: "work" });
+      const result = await branchCommand.execute(`checkout ${id}`, context as unknown as CommandContext);
+      expect(result).toMatchObject({ text: expect.stringContaining("--provider bedrock") });
+      expect(result).not.toMatchObject({ text: expect.stringContaining("Checked out") });
+      expect(context.loadSession).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("checks out a unique branch prefix and restores its model and provider", async () => {
     await saveSession(messages, "model-a", "openai", "root1111");
     await saveSession(messages, "model-b", "anthropic", "child222", tokens, false, "experiment", "root1111", undefined, true);

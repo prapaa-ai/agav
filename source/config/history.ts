@@ -8,6 +8,8 @@ import type { ContentBlock, Message, ToolSchema } from "../providers/types.js";
 import { LIST_CONCURRENCY, SessionRuntimeStore, assertSessionRuntimeId, type SessionRuntimeRecord, type SessionRuntimeStatus } from "../sessions/store.js";
 import type { PermissionMode } from "./config.js";
 import { getAgavDir } from "./config.js";
+import { isProviderName } from "./provider-defaults.js";
+import { bedrockRoute, type BedrockRoute } from "./bedrock.js";
 import { isInternalUserMessage } from "../agent/internal-prompts.js";
 import { ensureDir } from "../utils/fs.js";
 import { writeAtomic } from "../background-jobs/storage/atomic-file.js";
@@ -28,6 +30,8 @@ export interface SessionRecord extends SessionExportContext, TranscriptCheckpoin
   createdAt: string;
   model: string;
   provider: string;
+  /** The last Bedrock route, for comparison on resume only. */
+  bedrock?: BedrockRoute;
   title: string;
   name?: string;
   parentId?: string;
@@ -38,7 +42,11 @@ export interface SessionRecord extends SessionExportContext, TranscriptCheckpoin
   /** `/usage` estimates paired with `tokenUsage`; numbers only, never prompt or tool-result text. */
   usageAttribution?: UsageAttribution;
   compacted?: boolean;
-  runtime?: { generation: string; status: SessionRuntimeStatus; pendingCount: number; cwd: string };
+  runtime?: {
+    generation: string; status: SessionRuntimeStatus; pendingCount: number; cwd: string;
+    /** In-memory confirmation from this launch, scoped to one generation. */
+    confirmedBedrockRoute?: BedrockRoute;
+  };
   /**
    * Last activity time for saved sessions and runtime snapshots. Legacy history
    * may omit this field, so consumers fall back to `createdAt`. Surfaced by
@@ -320,7 +328,7 @@ export async function saveSession(
   permissionMode?: PermissionMode,
   branchMarkers?: true,
   usageAttribution?: UsageAttribution,
-  exportContext?: SessionExportContext,
+  exportContext?: SessionExportContext & { bedrock?: BedrockRoute },
   draft?: string | null,
 ): Promise<string> {
   const id = existingId ?? generateId();
@@ -336,6 +344,9 @@ export async function saveSession(
     const effectivePermissionMode = permissionMode ?? runtime?.permissionMode ?? existing?.permissionMode;
     const effectiveSystemPrompt = exportContext?.systemPrompt ?? runtime?.systemPrompt ?? existing?.systemPrompt;
     const effectiveTools = exportContext?.tools ?? runtime?.tools ?? existing?.tools;
+    const bedrock = provider === "bedrock"
+      ? exportContext?.bedrock ?? (runtime ? runtime.connection?.bedrock : existing ? existing.bedrock : bedrockRoute())
+      : undefined;
     const effectiveDraft = draft === undefined ? sanitizeDraft(existing?.draft) : sanitizeDraft(draft);
     let transcript = await checkpointTranscript(id, exportContext);
     // A metadata-only save may omit the export view. Reuse the checkpoint
@@ -351,6 +362,7 @@ export async function saveSession(
     const now = new Date().toISOString();
     const record: SessionRecord = {
       id, createdAt: existing?.createdAt ?? existing?.updatedAt ?? runtime?.createdAt ?? now, updatedAt: now, model, provider,
+      bedrock,
       title: sessionName ?? extractTitle(messages),
       ...(sessionName ? { name: sessionName } : {}),
       ...(branchParentId ? { parentId: branchParentId } : {}),
@@ -372,8 +384,9 @@ export async function saveSession(
         current.tokenUsage = tokenUsage;
         current.usageAttribution = usageAttribution;
         current.model = model;
-        if (["anthropic", "openai", "openrouter", "nvidia", "deepseek", "ollama", "gemini", "vertex-ai"].includes(provider)) {
-          current.provider = provider as typeof current.provider;
+        if (isProviderName(provider)) {
+          current.provider = provider;
+          if (bedrock || current.connection?.bedrock) current.connection = { ...current.connection, bedrock };
         }
         current.title = record.title;
         current.name = sessionName;
@@ -452,6 +465,7 @@ export async function saveSessionRuntime(record: SessionRuntimeRecord, store = n
       // overwrite the session's true creation date (it would wrongly jump the
       // session to the top of a sort-by-created view).
       id: record.id, createdAt: existing?.createdAt ?? existing?.updatedAt ?? record.createdAt, updatedAt: record.updatedAt, model: record.model, provider: record.provider,
+      bedrock: record.connection?.bedrock,
       title: name ?? extractTitle(record.messages),
       ...(name ? { name } : {}),
       transcriptHead: record.transcriptHead, transcriptTailStart: record.transcriptTailStart, transcriptComplete: record.transcriptComplete,

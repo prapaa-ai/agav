@@ -15,11 +15,18 @@ import { SessionRuntimeStore } from "./store.js";
 import { sessionConfigOverrideEnvironment } from "./config-overrides.js";
 
 /** Values use the supervisor's private channel, never persisted launch descriptors. */
-export function sessionWorkerEnvironmentNames(): string[] {
+export function sessionWorkerEnvironmentNames(provider?: AgavConfig["provider"]): string[] {
   return ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS",
     "OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_ORG_ID", "OPENAI_PROJECT_ID", "OPENROUTER_API_KEY",
     "NVIDIA_API_KEY", "DEEPSEEK_API_KEY", "GEMINI_API_KEY", "OLLAMA_API_KEY", "OLLAMA_ENDPOINT", "OLLAMA_HOST", "OLLAMA_PORT",
     "VERTEX_AI_CREDENTIALS_PATH", "VERTEX_AI_LOCATION", "GOOGLE_APPLICATION_CREDENTIALS",
+    ...(provider === "bedrock" ? [
+      "AWS_REGION", "AWS_DEFAULT_REGION", "AWS_PROFILE", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE",
+      "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_EC2_METADATA_DISABLED",
+      "AWS_ROLE_ARN", "AWS_ROLE_SESSION_NAME", "AWS_WEB_IDENTITY_TOKEN_FILE",
+      "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+      "AWS_CONTAINER_AUTHORIZATION_TOKEN", "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
+    ] : []),
     "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy",
     "NODE_USE_ENV_PROXY", "NODE_EXTRA_CA_CERTS", "NODE_USE_SYSTEM_CA", "SSL_CERT_FILE", "SSL_CERT_DIR",
     "AGAV_ORG_CONFIG", "ProgramData", "AGAV_NO_SANDBOX"].filter(name => process.env[name] !== undefined);
@@ -28,6 +35,7 @@ export function sessionWorkerEnvironmentNames(): string[] {
 /** Start execution in its permanent owner before tools or model streaming begin. */
 export async function startInteractiveSessionWorker(config: AgavConfig, conversation: ConversationState,
   options: { id?: string; previousGeneration?: string; permissionMode: AgavConfig["permissionMode"]; iterationsBudget: { remaining: number; total: number }; signal: AbortSignal; onCreated?: (record: import("./store.js").SessionRuntimeRecord) => void | Promise<void>;
+    confirmedBedrockRoute?: import("../config/bedrock.js").BedrockRoute;
     /** Snapshot already captured by the submitter before planning. */
     optimizationPolicy?: OptimizationPolicy;
     /** Component spans of `config.systemPrompt`, for `/usage`. */
@@ -43,11 +51,11 @@ export async function startInteractiveSessionWorker(config: AgavConfig, conversa
   const persisted = await loadConfig();
   const credentialKey = { anthropic: "anthropicApiKey", openai: "openaiApiKey", openrouter: "openrouterApiKey",
     nvidia: "nvidiaApiKey", deepseek: "deepseekApiKey", gemini: "geminiApiKey", ollama: "ollamaApiKey",
-    "vertex-ai": "vertexAICredentialsPath" }[config.provider] as keyof AgavConfig;
+    "vertex-ai": "vertexAICredentialsPath", bedrock: undefined }[config.provider] as keyof AgavConfig | undefined;
   // Registered -c keys are transferred privately using their effective values,
   // including a higher-precedence dedicated flag. Other transient keys still fail closed.
   const transfersCredential = getSessionConfigOverridePaths().some(path => path[0] === credentialKey);
-  if (!transfersCredential && config[credentialKey] !== persisted[credentialKey]) {
+  if (credentialKey && !transfersCredential && config[credentialKey] !== persisted[credentialKey]) {
     throw new Error("Background execution cannot reload this transient credential override. Configure the credential in the environment or saved config before starting the session.");
   }
   const store = new SessionRuntimeStore();
@@ -64,7 +72,7 @@ export async function startInteractiveSessionWorker(config: AgavConfig, conversa
     await options.onCreated?.(record);
     options.signal.throwIfAborted();
     cliPath = await realpath(resolve(process.argv[1] ?? "")).catch(() => resolve(process.argv[1] ?? ""));
-    names = [...sessionWorkerEnvironmentNames(), ...Object.keys(inheritedEnv)];
+    names = [...sessionWorkerEnvironmentNames(config.provider), ...Object.keys(inheritedEnv)];
     coordinator = await getSharedCoordinator();
     const request = sessionWorkerStartRequest(record, cliPath, names);
     const adapter = await getPlatformAdapter();

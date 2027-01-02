@@ -1,6 +1,6 @@
 ---
 title: Connect a Provider
-description: Connect Agav to OpenAI, OpenRouter, NVIDIA NIM, Anthropic, Gemini, Vertex AI, or Ollama
+description: Connect Agav to OpenAI, OpenRouter, NVIDIA NIM, Anthropic, Gemini, Vertex AI, Amazon Bedrock, or Ollama
 order: 3
 ---
 
@@ -219,6 +219,66 @@ The service account's `project_id`, `client_email`, `private_key`, and optional 
 
 **Protect the key file.** The service-account JSON holds an unencrypted private key that can act as that service account against your entire Google Cloud project. Unlike the API keys Agav encrypts into `config.json`, this file is yours to secure: keep it outside the repository, `chmod 600` it (on Windows, use file properties to restrict access to your user account), and grant the service account only the `roles/aiplatform.user` role it actually needs.
 
+## Amazon Bedrock
+
+Use `--provider bedrock` to stream agent turns with the AWS SDK and IAM. Set
+the source region in the terminal that starts Agav. The following example
+uses a named IAM Identity Center profile. Replace `work` with your profile.
+
+```bash
+aws sso login --profile work
+export AWS_REGION=us-east-1
+agav --provider bedrock -c bedrockProfile=work --model us.anthropic.claude-sonnet-4-6 --deny-writes -P "Reply only PONG"
+```
+
+The final command sends a billable request. Your principal needs
+`bedrock:InvokeModelWithResponseStream` for the selected model and its
+profile destinations. Sign in again outside Agav when an SSO session expires.
+
+Agav uses `-c bedrockProfile=...`, then `bedrockProfile` in your user config,
+then `AWS_PROFILE`. A named profile must work on its own. Without one, the
+SDK uses the normal AWS credential chain, including environment credentials,
+the default profile and container or instance roles. For temporary keys
+in the environment, set `AWS_SESSION_TOKEN` alongside the access key and
+secret. Agav checks for a missing token before listing or calling models.
+Keep keys out of Agav config. AWS variables alone do not enable Bedrock.
+Existing OpenAI-compatible endpoints still use the OpenAI provider.
+
+In `us-east-1`, `us-east-2` and `us-west-2`, the default is the US
+cross-region profile `us.anthropic.claude-sonnet-4-6`. Elsewhere, pass
+`--model` explicitly. Choose a profile whose destination regions meet your
+data requirements. Agav sends the ID or ARN exactly as entered.
+
+Agav saves the source region and profile name with a Bedrock conversation.
+It reloads credentials from your current AWS settings. If the route changed
+or an older session has no route, restore the original settings or confirm
+the current route with `agav --resume <id> --provider bedrock`. Repeat
+`-c bedrockProfile=work` if you used a session-only profile. Add `--model`
+when the new region has no default. Plain startup only reuses a recent
+Bedrock model when the region and profile match.
+
+Selecting Bedrock or setting `bedrockProfile` keeps it available in
+`/model` after you switch providers. The picker lists regional Claude 4.6,
+Haiku 4.5 and Nova Lite candidates. Listing requires
+`bedrock:ListFoundationModels` and `bedrock:ListInferenceProfiles`, and
+does not guarantee invoke access. With invoke-only permissions, use
+`--provider bedrock --model <id>`. Other IDs require ConverseStream and
+tool support. Image inputs depend on the model. After renewing SSO, retry
+the model selection or subagent request to refresh an incomplete listing.
+
+Agav checks the whole streamed tool request before running any tool.
+MCP tools can declare JSON Schema Draft-07, 2019-09 or 2020-12.
+Calls keep their original order even when their arguments arrive
+interleaved. If a tool produces no output, Agav sends `(empty result)`
+with the original call ID so the model can continue.
+
+Sonnet and Opus 4.6 use adaptive thinking with native effort. `minimal`
+maps to `low`. Other models use Agav's prompt guidance and reject `max`.
+The Nova Lite output limit is 10,000 tokens. For Claude system inference
+profile IDs and ARNs, `/fast` and `/deep` keep the active geographic or
+global scope.
+For custom IDs, set `fastModel.bedrock` and `deepModel.bedrock` explicitly.
+
 ## Ollama
 
 Start Ollama and make sure at least one model is installed:
@@ -251,6 +311,7 @@ Every provider has a preset for `/fast` (lightweight, quick answers) and `/deep`
 | DeepSeek | `deepseek-flash` | `deepseek-v4-pro` |
 | Gemini | `gemini-3.8-flash` | `gemini-3.1-pro-preview` |
 | Vertex AI | `vertex/gemini-3.8-flash` | `vertex/claude-opus-5-5` |
+| Amazon Bedrock (US Claude profile) | `us.anthropic.claude-haiku-4-5-20251001-v1:0` | `us.anthropic.claude-opus-4-6-v1` |
 | Ollama | `gemma4:e4b` | `qwen3.8:27b` |
 
 To use other models, set `fastModel` and `deepModel` in your config file. Each takes a map from provider to model ID, and a provider without an entry keeps its preset:

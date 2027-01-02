@@ -62,7 +62,7 @@ Because the key fields are removed from project config, a value like `openaiApiK
 
 | Field | Values or behavior |
 | --- | --- |
-| `provider` | `anthropic`, `openai`, `openrouter`, `nvidia`, `deepseek`, `gemini`, `vertex-ai`, or `ollama` |
+| `provider` | `anthropic`, `openai`, `openrouter`, `nvidia`, `deepseek`, `gemini`, `vertex-ai`, `bedrock`, or `ollama` |
 | `model` | Provider-specific model identifier |
 | `fastModel`, `deepModel` | Models for `/fast` and `/deep`: a model identifier, or a map from provider to model identifier such as `{ "ollama": "llama3.2:3b" }`. Without a value for the active provider, the command uses its [preset](/getting-started/providers#fast-and-deep-models). |
 | `anthropicApiKey` | Anthropic API key. Global config only — encrypted at rest. Prefer `ANTHROPIC_API_KEY`. |
@@ -76,6 +76,7 @@ Because the key fields are removed from project config, a value like `openaiApiK
 | `openaiHeaders` | Extra HTTP headers sent with every `openai`-provider request. Useful for OpenAI-compatible gateways that need custom auth or routing headers. Global config only. |
 | `vertexAICredentialsPath` | Path to a Google Cloud service-account JSON file used by Vertex AI; setting it enables the provider. Supports a leading `~`. Prefer `VERTEX_AI_CREDENTIALS_PATH`. |
 | `vertexAILocation` | Vertex AI region, or `global` for the multi-region endpoint (default `global`). Can also be set with `VERTEX_AI_LOCATION`. |
+| `bedrockProfile` | Optional named AWS profile for Bedrock. Set it in user config or with `-c`. It takes precedence over `AWS_PROFILE`. |
 | `ollamaEndpoint` | Complete Ollama API base URL; overrides `ollamaHost` and `ollamaPort`. Global config only. Prefer `OLLAMA_ENDPOINT`. |
 | `ollamaHost` | Ollama server hostname, used when `ollamaEndpoint` is unset. Global config only. Prefer `OLLAMA_HOST`. |
 | `ollamaPort` | Ollama server port, used when `ollamaEndpoint` is unset. Global config only. Prefer `OLLAMA_PORT`. |
@@ -138,7 +139,7 @@ Project `allowedTools` entries are added to global entries rather than replacing
 
 ### Provider credentials
 
-Each provider reads its credential from one of two places: the matching environment variable, or the `*ApiKey` field in **global** config (`~/.agav/config.json`). The environment variable always wins when both are set.
+API-key providers use the matching environment variable or the `*ApiKey` field in **global** config (`~/.agav/config.json`). The environment variable wins when both are set.
 
 | Config field | Environment variable | Notes |
 | --- | --- | --- |
@@ -153,7 +154,11 @@ Each provider reads its credential from one of two places: the matching environm
 
 When a key is saved to global config (for example through the setup flow), Agav encrypts it with AES-256-GCM before writing the file, so `config.json` never stores a plaintext secret. Keys are decrypted in memory only when a session starts. Environment-variable keys are used as provided and are never written to disk.
 
-Vertex AI is the exception: it authenticates with a service-account JSON file referenced by `vertexAICredentialsPath` (or `VERTEX_AI_CREDENTIALS_PATH`), not an API key, and that file is **never** encrypted into `config.json`. Protect it yourself — see [Connect a Provider](/getting-started/providers).
+Vertex AI authenticates with a service-account JSON file referenced by `vertexAICredentialsPath` (or `VERTEX_AI_CREDENTIALS_PATH`). Protect that file separately.
+
+[Amazon Bedrock](/getting-started/providers#amazon-bedrock) uses AWS credentials outside Agav. Set `AWS_REGION` and select the provider on the command line or in your user config. A project cannot opt you into Bedrock or choose a named profile through `bedrockProfile`.
+
+When your organization allows only Bedrock, Agav uses the regional Bedrock default unless you or the organization select a model. Outside the supported US regions, choose a model with `--model`.
 
 Prefer environment variables on shared machines. Values in `config.json` are convenient but tied to a single account and easier to leak into backups or version control.
 

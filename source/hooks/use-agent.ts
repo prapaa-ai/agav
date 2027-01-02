@@ -12,6 +12,7 @@ import { AttemptLedger, type AttemptHandle, type AttemptPhase } from "../agent/a
 import { runAgentLoop, type AgentEvent } from "../agent/loop.js";
 import { clampPermissionMode } from "../config/org-config.js";
 import { isAuthFailure, rejectedKeyHint } from "../config/startup.js";
+import { sessionBedrockRoute } from "../config/bedrock.js";
 import { isInternalUserMessage } from "../agent/internal-prompts.js";
 import { createToolRegistry } from "../tools/registry-factory.js";
 import type { ToolRegistry } from "../tools/registry.js";
@@ -1228,7 +1229,7 @@ export function useAgent(
         getEffectivePermissionMode(),
         undefined,
         usageAttributionRef.current,
-        conversationRef.current.getExportContext(),
+        { ...conversationRef.current.getExportContext(), bedrock: sessionBedrockRoute(config) },
       ).then((id) => {
         sessionIdRef.current = id;
         setSessionId(id);
@@ -1236,7 +1237,7 @@ export function useAgent(
       }).catch(() => { });
       return merged;
     });
-  }, [config.model, config.provider, attachment.attached]);
+  }, [config.model, config.provider, config.bedrockProfile, attachment.attached]);
   saveNowRef.current = saveNow;
 
   const saveDraft = useCallback(async (draft: string | null) => {
@@ -1792,6 +1793,8 @@ export function useAgent(
               const record = await startInteractiveSessionWorker({ ...config, systemPrompt: effectiveSystemPrompt }, turnConversation, {
                 id: sessionIdRef.current ?? undefined,
                 previousGeneration: previousExecutionRef.current,
+                confirmedBedrockRoute: resumeRuntime?.generation === previousExecutionRef.current
+                  ? resumeRuntime?.confirmedBedrockRoute : undefined,
                 permissionMode: getEffectivePermissionMode(), iterationsBudget, systemPromptSegments, optimizationPolicy,
                 // The session's usage so far, including requests made here before launch
                 // (planning), as a pair; the worker adds its own requests to it.
@@ -2093,7 +2096,7 @@ export function useAgent(
                     getEffectivePermissionMode(),
                     undefined,
                     usageAttributionRef.current,
-                    turnConversation.getExportContext(),
+                    { ...turnConversation.getExportContext(), bedrock: sessionBedrockRoute(config) },
                   ).then((id) => {
                     if (abortController.signal.aborted || requestEpoch !== requestEpochRef.current) return;
                     sessionIdRef.current = id;

@@ -4,7 +4,7 @@
 
 **SOTA coding agent. Zero vendor lock-in. Half the token bill.**
 
-An open-source, single-binary terminal coding agent that runs across Anthropic, OpenAI, Gemini, Vertex AI, OpenRouter, NVIDIA NIM, and local models—built to stop wasting tokens without sacrificing frontier performance.
+An open-source, single-binary terminal coding agent that runs across Anthropic, OpenAI, Gemini, Vertex AI, Amazon Bedrock, OpenRouter, NVIDIA NIM, and local models—built to stop wasting tokens without sacrificing frontier performance.
 
 [![Version](https://img.shields.io/github/package-json/v/prapaa-ai/agav?label=version&color=blueviolet)](https://github.com/prapaa-ai/agav/releases/latest)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
@@ -27,7 +27,7 @@ Agav separates **your coding harness** from **your model vendor**—so you keep 
 
 | Capability | Agav | Claude Code | Codex CLI |
 | :--- | :--- | :--- | :--- |
-| **Providers** | Anthropic, OpenAI, Gemini, Vertex AI, OpenRouter, NVIDIA NIM, Ollama, `llama.cpp` | Anthropic only | OpenAI-first |
+| **Providers** | Anthropic, OpenAI, Gemini, Vertex AI, Amazon Bedrock, OpenRouter, NVIDIA NIM, Ollama, `llama.cpp` | Anthropic only | OpenAI-first |
 | **Mid-session model switching** | `/model`, `/fast`, `/deep` in the same session | Locked to Claude family | Locked to OpenAI family |
 | **Local / air-gapped models** | Native Ollama + OpenAI-compatible (`llama.cpp`, LM Studio, MLX) | No | Limited / BYO proxy |
 | **Unified cost & spend control** | Single harness across cheap, local & frontier models | Single-vendor billing | Single-vendor billing |

@@ -2,6 +2,7 @@ import { type AgavConfig, type PermissionMode } from "./config.js";
 import type { SessionRecord } from "./history.js";
 import { agavHomePath, examplePath, setEnvHint } from "../utils/shell-hints.js";
 import { findLatestSession } from "./history.js";
+import { BEDROCK_ROUTE_ERROR, bedrockConfigurationError, bedrockRoute, sameBedrockRoute } from "./bedrock.js";
 import { clampPermissionMode, managedPinError } from "./org-config.js";
 import {
   PROVIDERS,
@@ -28,8 +29,9 @@ export function resolveResumePermissionMode(
 
 interface StartupSelectionOptions {
   cliProvider?: ProviderName;
+  providerFromPolicy?: boolean;
   cliModel?: string;
-  session?: Pick<SessionRecord, "provider" | "model">;
+  session?: Pick<SessionRecord, "provider" | "model" | "bedrock">;
 }
 
 /** Resolve provider/model precedence before validating any provider credentials. */
@@ -45,6 +47,11 @@ export async function resolveStartupSelection(
   const sessionProvider = isProviderName(options.session?.provider)
     ? options.session.provider
     : undefined;
+  const routeChanged = sessionProvider === "bedrock" &&
+    !sameBedrockRoute(options.session?.bedrock, bedrockRoute(config.bedrockProfile));
+  if (routeChanged && (!options.cliProvider || options.providerFromPolicy)) {
+    throw new Error(BEDROCK_ROUTE_ERROR);
+  }
 
   if (options.session && !sessionProvider && !options.cliProvider) {
     throw new Error(
@@ -64,6 +71,9 @@ export async function resolveStartupSelection(
 
     if (options.cliModel !== undefined) {
       result.model = options.cliModel;
+    } else if (routeChanged && options.cliProvider === "bedrock") {
+      // Explicitly choosing a new route does not opt into the old regional model.
+      if (providerChanged) result.model = defaultModelForProvider("bedrock");
     } else if (options.session) {
       // Reuse the saved model only when it belongs to the selected provider.
       result.model = sessionProvider === options.cliProvider
@@ -90,7 +100,9 @@ export async function resolveStartupSelection(
         && lastSession.provider !== result.orgManagedProvider;
       const conflictsWithModelPin = result.orgManagedModel !== undefined
         && lastSession.model !== result.orgManagedModel;
-      if (!conflictsWithProviderPin && !conflictsWithModelPin) {
+      const incompatibleRoute = lastSession.provider === "bedrock" &&
+        !sameBedrockRoute(lastSession.bedrock, bedrockRoute(config.bedrockProfile));
+      if (!conflictsWithProviderPin && !conflictsWithModelPin && !incompatibleRoute) {
         result.provider = lastSession.provider;
         result.model = lastSession.model;
         modelSourceProvider = lastSession.provider;
@@ -133,6 +145,7 @@ export async function resolveStartupSelection(
     result.model = result.orgManagedModel;
   }
 
+  if (result.provider === "bedrock" || configuredProvider === "bedrock") result.bedrockOptedIn = true;
   return result;
 }
 
@@ -147,6 +160,9 @@ export function hasProviderConfiguration(config: AgavConfig, provider: ProviderN
     case "deepseek": return Boolean(config.deepseekApiKey);
     case "gemini": return Boolean(config.geminiApiKey);
     case "vertex-ai": return Boolean(config.vertexAICredentialsPath);
+    // Ambient AWS variables alone are not consent to use Bedrock. An explicit
+    // selection reports its own IAM/region errors instead of changing vendors.
+    case "bedrock": return config.provider === "bedrock" || config.bedrockProfile !== undefined;
     case "ollama": return true;
   }
 }
@@ -193,6 +209,7 @@ export function providerSetupHints(): string {
     `    ${setEnvHint(PROVIDER_KEY_SETTINGS["gemini"].envVar, "...")}`,
     `    ${setEnvHint(PROVIDER_KEY_SETTINGS["vertex-ai"].envVar, examplePath("path", "to", "service-account.json"))}`,
     "  Or start Ollama: agav --provider ollama",
+    "  Or configure AWS credentials and AWS_REGION, then run agav --provider bedrock",
   ].join("\n");
 }
 
@@ -234,7 +251,7 @@ export function orgPolicyError(config: AgavConfig): string | null {
  * Shared by the missing-key startup errors and the rejected-key hint so both
  * name the same settings.
  */
-const PROVIDER_KEY_SETTINGS: Record<ProviderName, { envVar: string; configKey: keyof AgavConfig }> = {
+const PROVIDER_KEY_SETTINGS: Record<Exclude<ProviderName, "bedrock">, { envVar: string; configKey: keyof AgavConfig }> = {
   anthropic: { envVar: "ANTHROPIC_API_KEY", configKey: "anthropicApiKey" },
   openai: { envVar: "OPENAI_API_KEY", configKey: "openaiApiKey" },
   openrouter: { envVar: "OPENROUTER_API_KEY", configKey: "openrouterApiKey" },
@@ -265,6 +282,7 @@ export function isAuthFailure(error: unknown): boolean {
  */
 export function rejectedKeyHint(config: Pick<AgavConfig, "provider" | "openaiGatewayAuth">): string {
   const { provider } = config;
+  if (provider === "bedrock") return "Check AWS_PROFILE, your SSO session and bedrock:InvokeModelWithResponseStream access";
   // An org gateway token, not a personal key, authenticates these requests.
   if (provider === "openai" && config.openaiGatewayAuth) {
     return "Your organization's gateway token was rejected; it may have expired or been revoked. Run /login --auth-code (or /login --device on a headless machine) to re-enroll";
@@ -278,6 +296,7 @@ export function providerConfigurationError(config: AgavConfig): string | null {
   if (policyError) return policyError;
 
   switch (config.provider) {
+    case "bedrock": return bedrockConfigurationError(config.model, config.bedrockProfile);
     case "anthropic":
       return config.anthropicApiKey ? null
         : `Anthropic API key not found. Run ${setEnvHint(PROVIDER_KEY_SETTINGS["anthropic"].envVar, "sk-ant-...")} or add it to ${agavHomePath("config.json")}`;

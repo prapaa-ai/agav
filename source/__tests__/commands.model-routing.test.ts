@@ -12,7 +12,7 @@ vi.mock("../config/recent-models.js", () => ({ recordRecentModel: async () => {}
 
 const createContext = (provider: AgavConfig["provider"]): CommandContext => ({
   conversation: {} as any,
-  config: { provider } as any,
+  config: { provider, model: provider === "bedrock" ? "us.anthropic.claude-sonnet-4-6" : undefined } as any,
   setModel: vi.fn(),
   setProvider: vi.fn(),
   setEffort: vi.fn(),
@@ -54,6 +54,7 @@ describe("commands/model-routing", () => {
     await expect(route(fastCommand, "deepseek")).resolves.toBe("deepseek-flash");
     await expect(route(fastCommand, "gemini")).resolves.toBe("gemini-3.8-flash");
     await expect(route(fastCommand, "vertex-ai")).resolves.toBe("vertex/gemini-3.8-flash");
+    await expect(route(fastCommand, "bedrock")).resolves.toBe("us.anthropic.claude-haiku-4-5-20251001-v1:0");
     await expect(route(fastCommand, "ollama")).resolves.toBe("gemma4:e4b");
   });
 
@@ -65,6 +66,7 @@ describe("commands/model-routing", () => {
     await expect(route(deepCommand, "deepseek")).resolves.toBe("deepseek-v4-pro");
     await expect(route(deepCommand, "gemini")).resolves.toBe("gemini-3.1-pro-preview");
     await expect(route(deepCommand, "vertex-ai")).resolves.toBe("vertex/claude-opus-5-5");
+    await expect(route(deepCommand, "bedrock")).resolves.toBe("us.anthropic.claude-opus-4-6-v1");
     await expect(route(deepCommand, "ollama")).resolves.toBe("qwen3.8:27b");
   });
 
@@ -74,6 +76,32 @@ describe("commands/model-routing", () => {
       await expect(route(fastCommand, provider)).resolves.not.toMatch(/^gpt-/);
       await expect(route(deepCommand, provider)).resolves.not.toMatch(/^gpt-/);
     }
+  });
+
+  it("keeps the selected Bedrock geography and does not guess for custom IDs", async () => {
+    const context = createContext("bedrock");
+    context.config.model = "eu.anthropic.claude-sonnet-4-6";
+    await deepCommand.execute("", context);
+    expect(context.setModel).toHaveBeenCalledWith("eu.anthropic.claude-opus-4-6-v1");
+    context.config.model = "my-profile";
+    expect(await fastCommand.execute("", context)).toMatchObject({ text: expect.stringContaining("fastModel.bedrock") });
+    expect(context.setModel).toHaveBeenCalledOnce();
+  });
+
+  it("keeps system profile ARN scope, but requires mappings for application profiles", async () => {
+    const context = createContext("bedrock");
+    const prefix = "arn:aws:bedrock:us-east-1:123456789012:";
+    context.config.model = prefix + "inference-profile/us.anthropic.claude-sonnet-4-6";
+    await fastCommand.execute("", context);
+    await deepCommand.execute("", context);
+    expect(context.setModel).toHaveBeenNthCalledWith(1, "us.anthropic.claude-haiku-4-5-20251001-v1:0");
+    expect(context.setModel).toHaveBeenNthCalledWith(2, "us.anthropic.claude-opus-4-6-v1");
+    context.config.model = prefix + "application-inference-profile/us.anthropic.claude-sonnet-4-6";
+    expect(await deepCommand.execute("", context)).toMatchObject({ text: expect.stringContaining("deepModel.bedrock") });
+    expect(context.setModel).toHaveBeenCalledTimes(2);
+    context.config.fastModel = { bedrock: "custom-fast" };
+    await fastCommand.execute("", context);
+    expect(context.setModel).toHaveBeenLastCalledWith("custom-fast");
   });
 
   it("addresses Vertex AI models with the vertex/ prefix the provider expects", async () => {

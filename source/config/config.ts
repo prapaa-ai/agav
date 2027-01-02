@@ -52,7 +52,7 @@ export interface AgavHooks {
 export type ModelChoice = string | Partial<Record<AgavConfig["provider"], string>>;
 
 export interface AgavConfig {
-  provider: "anthropic" | "openai" | "openrouter" | "nvidia" | "deepseek" | "ollama" | "gemini" | "vertex-ai";
+  provider: "anthropic" | "openai" | "openrouter" | "nvidia" | "deepseek" | "ollama" | "gemini" | "vertex-ai" | "bedrock";
   model: string;
   /** Model that `/fast` switches to instead of the provider's built-in default. */
   fastModel?: ModelChoice;
@@ -76,6 +76,10 @@ export interface AgavConfig {
   geminiApiKey?: string;
   vertexAICredentialsPath?: string;
   vertexAILocation?: string;
+  /** A trusted named AWS profile, never a key or path supplied by a project. */
+  bedrockProfile?: string;
+  /** Session-only consent to keep listing Bedrock after switching providers. */
+  bedrockOptedIn?: boolean;
   ollamaEndpoint?: string;  // e.g. "http://192.168.1.5:11434" — takes precedence over host+port
   ollamaHost?: string;
   ollamaPort?: number;
@@ -348,7 +352,7 @@ export function expandHome(path: string): string {
 export const PROJECT_CONFIG_TEMPLATE = {
   provider: {
     description: "LLM provider used for new sessions.",
-    enum: ["openai", "openrouter", "nvidia", "deepseek", "ollama", "anthropic", "gemini", "vertex-ai"],
+    enum: ["openai", "openrouter", "nvidia", "deepseek", "ollama", "anthropic", "gemini", "vertex-ai", "bedrock"],
     type: "string",
     eg: "openai",
   },
@@ -666,6 +670,7 @@ const PROJECT_CONFIG_DENY = new Set<string>([
   "nvidiaApiKey",
   "deepseekApiKey",
   "geminiApiKey",
+  "bedrockProfile",
   "permissionMode",
   // A workspace cannot choose a spending policy or claim a trusted source.
   "optimizationMode",
@@ -883,12 +888,20 @@ export async function loadConfig({ writeTemplate = true } = {}): Promise<AgavCon
   for (const key of PROJECT_CONFIG_DENY) {
     delete (projectConfig as Record<string, unknown>)[key];
   }
+  // A checkout must not opt the user into spending their ambient AWS credentials.
+  if (projectConfig.provider === "bedrock" && globalConfig.provider !== "bedrock") {
+    delete projectConfig.provider;
+    delete projectConfig.model;
+  }
 
   const merged = deepMerge(
     deepMerge({ ...DEFAULT_CONFIG } as unknown as Record<string, unknown>, globalConfig as unknown as Record<string, unknown>),
     projectConfig as unknown as Record<string, unknown>,
   ) as unknown as AgavConfig;
 
+  if (merged.provider === "bedrock" && projectConfig.model === undefined && globalConfig.model === undefined) {
+    merged.model = defaultModelForProvider("bedrock");
+  }
   applyUserOptimizationMode(merged, globalConfig);
   sanitizeConfig(merged);
 
@@ -971,6 +984,8 @@ export async function loadConfig({ writeTemplate = true } = {}): Promise<AgavCon
   // user can tighten (e.g. a stricter permissionMode) but never loosen it.
   const org = await loadOrgPolicy();
   applyOrgConfig(merged, org.config);
+  // Never trust an opt-in flag read from a file, especially a project config.
+  merged.bedrockOptedIn = globalConfig.provider === "bedrock" || merged.provider === "bedrock";
   // openaiGatewayAuth is a trusted marker that must originate ONLY from an
   // authenticated enrollment. Reset any file-supplied value before the overlay so
   // neither project nor global config can forge it; applyGatewayToken re-sets it
@@ -1040,6 +1055,7 @@ export async function saveConfig(config: AgavConfig): Promise<string | undefined
   return withConfigLock(async () => {
     const { anthropicApiKey, openaiApiKey, openrouterApiKey, nvidiaApiKey, deepseekApiKey, geminiApiKey, ollamaApiKey, ...safe } = config;
     const out: Record<string, unknown> = { ...safe };
+    delete out.bedrockOptedIn;
 
     // Session `-c` values must never reach disk: restore each overridden path's
     // stored value (and drop it entirely when the path is absent on disk), so a

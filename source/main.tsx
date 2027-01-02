@@ -1119,7 +1119,7 @@ export async function main() {
     $ cat file | agav -P "explain this"
 
   Options
-    --provider, -p       LLM provider: anthropic, openai, openrouter, nvidia, deepseek, gemini, vertex-ai, or ollama (default: anthropic)
+    --provider, -p       LLM provider: anthropic, openai, openrouter, nvidia, deepseek, gemini, vertex-ai, bedrock, or ollama (default: anthropic)
     --model, -m          Model name (default: claude-sonnet-4-20250514 / gpt-4o / llama3.2)
     --name <title>       Set initial name for the session
     --cwd <dir>          Set the working directory for the session
@@ -1207,6 +1207,7 @@ export async function main() {
     $ agav --provider openai --model gpt-4o
     $ agav -c effort=low -c maxIterations=200
     $ agav --provider vertex-ai --model vertex/gemini-3.5-flash
+    $ agav --provider bedrock --model us.anthropic.claude-sonnet-4-6
     $ agav run "review the code in src/"
     $ agav run --permission '{"bash":"deny"}' "check for security issues"
     $ agav -P "what does this project do?"
@@ -1498,7 +1499,7 @@ export async function main() {
   if (typeof flags.provider === "string") {
     const p = flags.provider;
     if (!isProviderName(p)) {
-      console.error(`Unknown provider: ${p}. Use "anthropic", "openai", "openrouter", "gemini", "vertex-ai", or "ollama".`);
+      console.error(`Unknown provider: ${p}. Use "anthropic", "openai", "openrouter", "nvidia", "deepseek", "gemini", "vertex-ai", "bedrock", or "ollama".`);
       process.exit(1);
     }
     cliProvider = p;
@@ -1510,8 +1511,9 @@ export async function main() {
   // name one, treat that provider as the selection. This keeps the single allowed
   // provider authoritative through startup routing, so an in-policy --model does
   // not get re-routed to a disallowed provider by the model catalog.
-  if (!cliProvider && config.orgAllowedProviders?.length === 1) {
-    cliProvider = config.orgAllowedProviders[0];
+  const providerFromPolicy = !cliProvider && config.orgAllowedProviders?.length === 1;
+  if (providerFromPolicy) {
+    cliProvider = config.orgAllowedProviders?.[0];
   }
 
   // Apply explicit CLI connection overrides last so they win over config and environment defaults.
@@ -1677,9 +1679,14 @@ export async function main() {
 
   Object.assign(config, await resolveStartupSelection(config, {
     cliProvider,
+    providerFromPolicy,
     cliModel: typeof flags.model === "string" ? flags.model : configOverrideModel,
     session: resumeSelection,
   }));
+  if (resumeRuntime && cliProvider === "bedrock" && !providerFromPolicy) {
+    const { bedrockRoute } = await import("./config/bedrock.js");
+    resumeRuntime = { ...resumeRuntime, confirmedBedrockRoute: bedrockRoute(config.bedrockProfile) };
+  }
 
   // An explicit provider and a provider-qualified model remain authoritative.
   // Otherwise, reuse the /model catalog to route an explicit model to the

@@ -7,7 +7,10 @@ import * as configModule from "../config/config.js";
 import type { AgavConfig } from "../config/config.js";
 import type { LLMProvider, StreamEvent } from "../providers/types.js";
 import { ConversationState } from "../agent/conversation.js";
-import { loadSession } from "../config/history.js";
+import { loadSession, saveSession, saveSessionRuntime } from "../config/history.js";
+import { loadResumableSession } from "../sessions/history.js";
+import { applyConfigOverrides, parseConfigOverride } from "../config/cli-overrides.js";
+import { resolveStartupSelection } from "../config/startup.js";
 import { SessionApprovalBroker } from "../sessions/approvals.js";
 import { createSessionExecution, prepareSessionTools, sessionExecutionConfig, startSessionExecution, type SessionExecutionHandle } from "../sessions/runner.js";
 import { SessionRuntimeStore } from "../sessions/store.js";
@@ -139,6 +142,81 @@ describe("reviewed worker delegation", () => {
     expect(result).toMatchObject({ streamingText: "", thinkingText: "", toolCalls: [], subagentStates: [] });
     expect(await loadSession(record.id)).toMatchObject({ messages: JSON.parse(JSON.stringify(result.messages)) });
   });
+});
+
+it("checks the previous Bedrock route before replacing a completed generation", async () => {
+  vi.stubEnv("AWS_REGION", "us-east-1");
+  vi.stubEnv("AWS_PROFILE", "work");
+  const settings: AgavConfig = { ...config, provider: "bedrock" };
+  const first = await runtime(settings);
+  const completed = await store.update(first.id, first.generation, record => { record.status = "completed"; });
+  const resume = () => createSessionExecution(store, settings, {
+    id: first.id, previousGeneration: first.generation, conversation: new ConversationState(),
+  });
+  vi.stubEnv("AWS_PROFILE", "other");
+  await expect(resume()).rejects.toThrow(/profile changed/);
+  expect(await store.read(first.id)).toEqual(completed);
+  vi.stubEnv("AWS_PROFILE", "work");
+  vi.stubEnv("AWS_REGION", "us-west-2");
+  await expect(resume()).rejects.toThrow(/region/);
+  expect(await store.read(first.id)).toEqual(completed);
+  vi.stubEnv("AWS_REGION", "us-east-1");
+  const next = await resume();
+  expect(next.generation).not.toBe(first.generation);
+  expect(next.connection?.bedrock).toEqual({ region: "us-east-1", profile: "work" });
+});
+
+it("checks saved-only profile overrides without using history to select credentials", async () => {
+  vi.stubEnv("AWS_REGION", "us-east-1");
+  vi.stubEnv("AWS_PROFILE", "other");
+  vi.stubEnv("AWS_SECRET_ACCESS_KEY", "never-save-this");
+  const settings: AgavConfig = { ...config, provider: "bedrock" };
+  applyConfigOverrides(settings, [parseConfigOverride("bedrockProfile=work")]);
+  const first = await runtime(settings);
+  await saveSessionRuntime(first, store);
+  const session = (await loadResumableSession(first.id))!;
+  expect(session.runtime).toBeUndefined();
+  expect(session.bedrock).toEqual({ region: "us-east-1", profile: "work" });
+  expect(JSON.stringify(session)).not.toContain("never-save-this");
+  await expect(resolveStartupSelection(config, { session })).rejects.toThrow(/profile changed/);
+  await expect(resolveStartupSelection(config, { session, cliProvider: "bedrock", providerFromPolicy: true }))
+    .rejects.toThrow(/profile changed/);
+  await expect(resolveStartupSelection(settings, { session })).resolves.toMatchObject({ bedrockProfile: "work" });
+  const selected = await resolveStartupSelection(config, { session, cliProvider: "bedrock" });
+  expect(selected.bedrockProfile).toBeUndefined();
+  expect(selected.model).toBe("us.anthropic.claude-sonnet-4-6");
+  await expect(resolveStartupSelection(settings, { session: { ...session, bedrock: undefined } }))
+    .rejects.toThrow(/--provider bedrock/);
+  await saveSession(session.messages, session.model, session.provider, session.id);
+  expect((await loadSession(session.id))?.bedrock).toEqual(session.bedrock);
+});
+
+it("restores the runtime route and binds explicit confirmation to the chosen route", async () => {
+  vi.stubEnv("AWS_REGION", "us-east-1");
+  store = new SessionRuntimeStore();
+  const first = await runtime({ ...config, provider: "bedrock", bedrockProfile: "work" });
+  await store.update(first.id, first.generation, record => { record.status = "completed"; });
+  const session = (await loadResumableSession(first.id))!;
+  expect(session.bedrock).toEqual({ region: "us-east-1", profile: "work" });
+  const input = { id: first.id, previousGeneration: first.generation, conversation: new ConversationState(),
+    confirmedBedrockRoute: { region: "us-east-1", profile: "other" } };
+  const settings: AgavConfig = { ...config, provider: "bedrock", bedrockProfile: "other" };
+  await expect(createSessionExecution(store, { ...settings, bedrockProfile: "third" }, input)).rejects.toThrow(/profile changed/);
+  await expect(createSessionExecution(store, settings, input)).resolves.toMatchObject({
+    connection: { bedrock: input.confirmedBedrockRoute },
+  });
+});
+
+it("refuses to resume Bedrock with a changed region or profile", async () => {
+  vi.stubEnv("AWS_REGION", "us-east-1");
+  vi.stubEnv("AWS_PROFILE", "selected");
+  const record = await runtime({ ...config, provider: "bedrock" });
+  expect(sessionExecutionConfig(record, config).provider).toBe("bedrock");
+  vi.stubEnv("AWS_PROFILE", "changed");
+  expect(() => sessionExecutionConfig(record, config)).toThrow(/profile changed/);
+  vi.stubEnv("AWS_PROFILE", "selected");
+  vi.stubEnv("AWS_REGION", "us-west-2");
+  expect(() => sessionExecutionConfig(record, config)).toThrow(/region/);
 });
 
 describe("Ollama credential routing", () => {

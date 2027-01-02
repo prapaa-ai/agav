@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { appendFile } from "node:fs/promises";
 import type { AgavConfig } from "../config/config.js";
 import { loadConfig } from "../config/config.js";
+import { BEDROCK_ROUTE_ERROR, bedrockRoute, sameBedrockRoute, sessionBedrockRoute, type BedrockRoute } from "../config/bedrock.js";
 import { clampPermissionMode } from "../config/org-config.js";
 import { isProviderName, orgPolicyError } from "../config/startup.js";
 import type { LLMProvider } from "../providers/types.js";
@@ -75,6 +76,7 @@ export interface SessionToolContext {
 /** Capture policy/settings at the execution boundary; never persist provider credentials. */
 export async function createSessionExecution(store: SessionRuntimeStore, config: AgavConfig,
   input: { id?: string; previousGeneration?: string; cwd?: string; conversation: ConversationState; permissionMode?: AgavConfig["permissionMode"]; iterationsBudget?: { remaining: number; total: number };
+    confirmedBedrockRoute?: BedrockRoute;
     /** Component spans of `config.systemPrompt`, for `/usage`. */
     systemPromptSegments?: PromptSegment[];
     /** The session's usage so far, as a pair; the worker adds its requests to it. */
@@ -89,7 +91,8 @@ export async function createSessionExecution(store: SessionRuntimeStore, config:
     connection: { openaiApi: config.openaiApi, openaiBaseURL: config.openaiBaseURL ?? (config.provider === "openai" ? process.env["OPENAI_BASE_URL"] : undefined),
       openaiChatOutputLimitField: config.openaiChatOutputLimitField,
       ollamaEndpoint: config.ollamaEndpoint, ollamaHost: config.ollamaHost, ollamaPort: config.ollamaPort,
-      vertexAILocation: config.vertexAILocation },
+      vertexAILocation: config.vertexAILocation,
+      bedrock: sessionBedrockRoute(config) },
     // This is a new request. Restored prompt metadata describes the last request only.
     systemPrompt: config.systemPrompt, systemPromptSegments: input.systemPromptSegments,
     permissionMode: clampPermissionMode(input.permissionMode ?? config.permissionMode, config.orgPermissionFloor),
@@ -100,7 +103,7 @@ export async function createSessionExecution(store: SessionRuntimeStore, config:
     messages, compacted,
     iterationsBudget: { ...(input.iterationsBudget ?? { remaining: config.maxIterations, total: config.maxIterations }) },
     ...(input.tokenUsage ? { tokenUsage: input.tokenUsage, usageAttribution: input.usageAttribution } : {}),
-  }, input.previousGeneration);
+  }, input.previousGeneration, input.confirmedBedrockRoute);
 }
 
 /** Stored selection wins over local defaults, but a newly tightened organization policy still wins. */
@@ -108,6 +111,9 @@ export function sessionExecutionConfig(record: SessionRuntimeRecord, local: Agav
   if (!isProviderName(record.provider)) throw new Error(`Unsupported session provider: ${record.provider}`);
   // Credentials and org gateway headers come from the current trusted configuration.
   // Never redirect them to a previously selected endpoint after routing policy changes.
+  if (record.provider === "bedrock" && !sameBedrockRoute(record.connection?.bedrock, bedrockRoute(local.bedrockProfile))) {
+    throw new Error(BEDROCK_ROUTE_ERROR);
+  }
   if (record.provider === "openai" && record.connection &&
       record.connection.openaiBaseURL !== (local.openaiBaseURL ?? process.env["OPENAI_BASE_URL"])) {
     throw new Error("Session endpoint routing changed; refusing to send current credentials to the stored endpoint.");
