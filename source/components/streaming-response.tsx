@@ -67,19 +67,20 @@ export default function StreamingResponse({ text, thinkingText, isLoading, showT
     return renderReply(terminalRelativePaths(text));
   }, [text, columns, renderReply]);
 
+  const isThinking = isLoading && thinkingText && !text;
+  const previewText = isThinking && showThinking ? thinkingText : "";
   const renderedThinking = useMemo(() => {
-    if (!thinkingText) return "";
-    const truncated = thinkingText.length > 500
-      ? thinkingText.slice(-500).trimStart()
-      : thinkingText;
+    if (!previewText) return "";
+    const truncated = previewText.length > 500
+      ? previewText.slice(-500).trimStart()
+      : previewText;
     return renderMarkdown(terminalRelativePaths(truncated));
-  }, [thinkingText, columns]);
+  }, [previewText, columns]);
 
   if (!isLoading && !text && !thinkingText) {
     return null;
   }
 
-  const isThinking = isLoading && thinkingText && !text;
   const thinkingSuffix = thinkingShortcut ? ` · ${thinkingShortcut} to ${showThinking ? "hide" : "show"}` : "...";
 
   return (

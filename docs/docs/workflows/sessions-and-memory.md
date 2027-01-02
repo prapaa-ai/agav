@@ -22,7 +22,7 @@ order: 3
 | `/history [list]` | Browse saved sessions; use `list` for plain text. |
 | `/history list --limit <count>` | Show the most recent saved sessions in a plain-text list. |
 | `/history list --full-ids` | Show complete session IDs instead of the first eight characters. Combines with `--limit`, `--provider` and `--model`. |
-| `/search <query>` | Find saved sessions that match `<query>`. |
+| `/search [--limit N] [--titles-only] [--] <query>` | Find saved sessions that match `<query>`. With `--titles-only`, match only saved names and titles (no transcript snippets or message-match counts; limits apply after filtering). Use `--` to start a literal query. |
 | `/name <name>` | Give the active session a recognizable name. |
 | `/clear` or `/new` | Start a clean chat while keeping saved sessions. |
 | `/export [json\|jsonl\|openai\|--full] [sanitize\|--sanitize] [--branch-only] [--dir <directory>]` | Export the conversation as Markdown, JSON, or tool-calling JSONL, optionally limited to the active branch, saved to a directory, or redacted. |
@@ -42,7 +42,7 @@ Note: resuming a session created with `--max-turns` keeps the session's own hist
 
 A session also remembers its permission mode. If you changed the mode mid-session with [`/permission`](/reference/slash-commands) (for example escalating to `auto-accept` or tightening to `deny-writes`), resuming restores that saved mode rather than the configured launch default. An explicit `-c permissionMode=...` (or `--config permissionMode=...`) at startup overrides the saved mode. Dedicated `--auto-accept` (`-y`) or `--deny-writes` flags take precedence over `-c`, regardless of argument order, and an organization minimum is always enforced. See [Security → Changing the mode during a session](/reference/security#changing-the-mode-during-a-session).
 
-`/resume` opens the same interactive picker in newest-first order. If a prefix matches multiple sessions, `/resume <prefix>` lists up to 10 full IDs and titles so you can choose one without loading a session. `/search` performs a case-insensitive substring search across saved message text and string tool results, returns up to 10 matching sessions, and shows up to 3 snippets per session. To reopen a result directly, use its ID prefix with `agav --resume <id-prefix>`.
+`/resume` opens the same interactive picker in newest-first order. If a prefix matches multiple sessions, `/resume <prefix>` lists up to 10 full IDs and titles so you can choose one without loading a session. `/search` performs a case-insensitive substring search across saved message text, tool results, names, and titles, returns up to 10 matching sessions by default, and shows up to 3 snippets per session. Pass `--titles-only` to match only saved session names and titles without transcript snippets or message-match counts, with `--limit` (1–100) applied after filtering, and use `--` to treat the remainder as a literal query — for example `/search --titles-only release`, `/search --titles-only --limit 5 release`, `/search-history --limit=20 --titles-only deployment`, or `/search -- --titles-only`. To reopen a result directly, use its ID prefix with `agav --resume <id-prefix>`.
 
 ## Export a conversation
 
