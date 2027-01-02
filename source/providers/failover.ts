@@ -34,11 +34,37 @@ function readHeader(headers: unknown, name: string): string | undefined {
   return typeof value === "string" ? value.trim() : undefined;
 }
 
+const GOOGLE_RPC_STATUS_CODES: Record<string, number> = {
+  unavailable: 503,
+  resource_exhausted: 429,
+  deadline_exceeded: 408,
+  internal: 500,
+  unknown: 500,
+  data_loss: 500,
+  unimplemented: 501,
+  unauthenticated: 401,
+  permission_denied: 403,
+  invalid_argument: 400,
+  failed_precondition: 400,
+  out_of_range: 400,
+  not_found: 404,
+  already_exists: 409,
+  aborted: 409,
+};
+
+function normalizeSymbolicStatus(value: string): number | undefined {
+  return GOOGLE_RPC_STATUS_CODES[value.trim().toLowerCase().replace(/[\s-]+/g, "_")];
+}
+
 function errorStatus(error: object): number | undefined {
   for (const key of ["status", "statusCode"] as const) {
     const value = (error as Record<string, unknown>)[key];
     if (typeof value === "number" && Number.isFinite(value)) return value;
     if (typeof value === "string" && /^\d{3}$/.test(value)) return Number(value);
+    if (typeof value === "string") {
+      const mapped = normalizeSymbolicStatus(value);
+      if (mapped !== undefined) return mapped;
+    }
   }
   return undefined;
 }
@@ -51,7 +77,7 @@ const OVERLOAD_CODES = new Set([
 ]);
 const OUTAGE_CODES = new Set([
   "service_unavailable", "internal_server_error", "bad_gateway", "gateway_timeout",
-  "upstream_error", "unavailable",
+  "upstream_error", "unavailable", "server_error",
 ]);
 const PERMANENT_CODES = new Set([
   "authentication_error", "invalid_api_key", "unauthorized", "permission_denied",
@@ -64,6 +90,40 @@ export function normalizeProviderErrorCode(code: string): string {
   if (OVERLOAD_CODES.has(normalized)) return "overloaded";
   if (OUTAGE_CODES.has(normalized)) return "outage";
   return normalized;
+}
+
+function normalizeNumericCode(value: number): string | undefined {
+  if (!Number.isFinite(value)) return undefined;
+  const code = Math.trunc(value);
+  switch (code) {
+    case 400: return "bad_request";
+    case 401: return "unauthorized";
+    case 403: return "forbidden";
+    case 404: return "not_found";
+    case 408: return "timeout";
+    case 409: return "conflict";
+    case 422: return "validation_error";
+    case 429: return "rate_limit";
+    case 529: return "overloaded";
+    default: return code >= 500 && code < 600 ? "outage" : undefined;
+  }
+}
+
+function normalizeUpstreamCode(value: unknown): string | undefined {
+  if (typeof value === "string") return normalizeProviderErrorCode(value);
+  if (typeof value === "number") return normalizeNumericCode(value);
+  return undefined;
+}
+
+function numericCodeToStatus(value: number): number | undefined {
+  return Number.isFinite(value) && value >= 400 && value < 600 ? Math.trunc(value) : undefined;
+}
+
+/** A definitive `x-should-retry: false` veto, distinct from an unrecognized error. */
+export function hasRetryVeto(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const hint = "headers" in error ? readHeader((error as { headers?: unknown }).headers, "x-should-retry") : undefined;
+  return hint?.toLowerCase() === "false";
 }
 
 function classifyNetworkCause(error: unknown, depth: number): FailoverReason | null {
@@ -83,10 +143,9 @@ function classifyNetworkCause(error: unknown, depth: number): FailoverReason | n
  * turn a validation failure into a provider switch.
  */
 export function classifyStructuredFailoverError(error: unknown): FailoverReason | null {
-  if (!error || typeof error !== "object") return null;
+  if (!error || typeof error !== "object" || hasRetryVeto(error)) return null;
   const source = error as Record<string, unknown>;
   const hint = "headers" in source ? readHeader(source.headers, "x-should-retry") : undefined;
-  if (hint === "false") return null;
 
   const status = errorStatus(source);
   if (status !== undefined) {
@@ -97,9 +156,11 @@ export function classifyStructuredFailoverError(error: unknown): FailoverReason 
     return null;
   }
 
-  if (typeof source.code === "string") {
-    const code = normalizeProviderErrorCode(source.code);
-    if (PERMANENT_CODES.has(code)) return null;
+  const codes = (["code", "type"] as const)
+    .map(key => normalizeUpstreamCode(source[key]))
+    .filter((code): code is string => code !== undefined);
+  if (codes.some(code => PERMANENT_CODES.has(code))) return null;
+  for (const code of codes) {
     if (code === "rate_limit" || RATE_LIMIT_CODES.has(code)) return "rate_limit";
     if (code === "overloaded" || OVERLOAD_CODES.has(code)) return "overloaded";
     if (code === "outage" || OUTAGE_CODES.has(code)) return "outage";
@@ -116,12 +177,14 @@ export function classifyStructuredFailoverError(error: unknown): FailoverReason 
  * qualify; authentication, validation, and "do not retry" responses do not.
  */
 export function classifyFailoverError(error: unknown): FailoverReason | null {
+  if (hasRetryVeto(error)) return null;
   const structured = classifyStructuredFailoverError(error);
   if (structured) return structured;
   if (!error || typeof error !== "object") return null;
-  const code = "code" in error && typeof (error as { code?: unknown }).code === "string"
-    ? normalizeProviderErrorCode((error as { code: string }).code) : "";
-  if (errorStatus(error) !== undefined || PERMANENT_CODES.has(code)) return null;
+  const codes = (["code", "type"] as const)
+    .map(key => normalizeUpstreamCode((error as Record<string, unknown>)[key]))
+    .filter((code): code is string => code !== undefined);
+  if (errorStatus(error) !== undefined || codes.some(code => PERMANENT_CODES.has(code))) return null;
 
   if (error instanceof Error) {
     const message = error.message;
@@ -131,6 +194,8 @@ export function classifyFailoverError(error: unknown): FailoverReason | null {
       || /\b(?:rate.?limit|too many requests)\b/i.test(message)) return "rate_limit";
     if (/\b(?:http|status|api error)\s*[:=]?\s*529\b/i.test(message)
       || /\boverloaded\b/i.test(message)) return "overloaded";
+    if (/\b(?:http|status|api error)\s*[:=]?\s*408\b/i.test(message)
+      || /\b408\s+(?:request timeout|timeout)\b/i.test(message)) return "network";
     if (/\b(?:api error|http|status)\s*[:=]?\s*5\d\d\b/i.test(message)
       || /\b(?:500|502|503|504)\b.*(?:error|unavailable|gateway|timeout|internal)/i.test(message)
       || /service unavailable|bad gateway|gateway timeout|internal server error/i.test(message)) {
@@ -149,9 +214,11 @@ export function providerStreamError(prefix: string, detail: string, upstream?: u
   const error = new Error(prefix ? `${prefix}: ${detail}` : detail);
   if (!upstream || typeof upstream !== "object") return error;
   const source = upstream as Record<string, unknown>;
-  const code = typeof source.code === "string" ? normalizeProviderErrorCode(source.code) : undefined;
-  const status = errorStatus(source);
-  const type = typeof source.type === "string" ? source.type : undefined;
+  const status = errorStatus(source)
+    ?? (typeof source.code === "number" ? numericCodeToStatus(source.code) : undefined);
+  const code = normalizeUpstreamCode(source.code)
+    ?? (typeof source.status === "string" ? normalizeProviderErrorCode(source.status) : undefined);
+  const type = typeof source.type === "string" ? normalizeProviderErrorCode(source.type) : undefined;
   const headers = source.headers;
   const fields: Record<string, unknown> = {
     ...(code ? { code } : {}),
@@ -200,49 +267,40 @@ function markThinkingRoute(block: ContentBlock, route: string): ContentBlock {
 }
 
 function activeToolRoundStart(messages: Message[]): number | undefined {
-  let start: number | undefined;
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i]!;
-    if (message.role !== "assistant") continue;
-    if (!message.content.some(block => !isThinkingBlock(block))) continue;
-    if (message.content.some(block => block.type === "tool_use")) break;
-    start = i;
+    if (message.role === "assistant" && message.content.some(block => block.type === "tool_use")) return i;
   }
-  return start;
+  return undefined;
 }
 
 /**
- * Rebuild request messages for a different signed-thinking prefix. Completed
- * tool results stay in the transcript as historical text; no tool is run here.
+ * Project request messages for a different signed-thinking prefix without
+ * mutating the shared conversation. Only the active tool round is rewritten as
+ * historical text; completed rounds stay in the transcript as recorded. Authoritative
+ * state changes belong to `ConversationState.prepareThinkingPrefix()`.
  */
 export function reconcileMessagesForPrefix(messages: Message[], prefix: string, route: string): Message[] {
-  const reconciled = messages.map(message => {
-    const content = message.content.filter(block => !isThinkingBlock(block) || thinkingRoute(block) === route);
+  const isStale = (message: Message, block: ContentBlock): boolean => isThinkingBlock(block)
+    && (thinkingRoute(block) !== route
+      || (message.thinkingPrefix !== undefined && message.thinkingPrefix !== prefix));
+  const stale = messages.some(message => message.content.some(block => isStale(message, block)));
+  const projected = messages.map(message => {
+    const content = message.content.filter(block => !isStale(message, block));
     return { ...message, content, ...(content.some(isThinkingBlock) ? { thinkingPrefix: prefix } : {}) };
   });
-  const stale = messages.some(message => message.content.some(block => isThinkingBlock(block)
-    && thinkingRoute(block) !== route));
-  if (!stale) {
-    for (let i = 0; i < reconciled.length; i++) {
-      const next = reconciled[i]!;
-      const original = messages[i];
-      if (original && next.thinkingPrefix !== undefined && original.thinkingPrefix !== next.thinkingPrefix) {
-        original.thinkingPrefix = next.thinkingPrefix;
-      }
-    }
-    return messages;
-  }
+  if (!stale) return projected;
 
-  let rewroteToolRound = false;
-  const rewritten = reconciled.map((message) => {
+  const roundStart = activeToolRoundStart(messages);
+  if (roundStart === undefined) return projected;
+  const rewritten = projected.map((message, index) => {
+    if (index < roundStart) return message;
     return { ...message, content: message.content.flatMap((block): ContentBlock[] => {
       if (block.type === "tool_use") {
-        rewroteToolRound = true;
         return [{ type: "text", text:
           `[Previous tool call ${block.toolCallId}: ${block.toolName}] ${JSON.stringify(block.toolInput ?? {})}` }];
       }
       if (block.type === "tool_result") {
-        rewroteToolRound = true;
         return [{ type: "text", text:
           `[Previous tool result ${block.toolCallId}${block.isError ? " (error)" : ""}] ${block.toolResult ?? ""}` },
         ...(block.toolResultContent ?? [])];
@@ -250,22 +308,9 @@ export function reconcileMessagesForPrefix(messages: Message[], prefix: string, 
       return [block];
     }) };
   });
-  if (rewroteToolRound) {
-    rewritten.push({ role: "user", internal: true, content: [{ type: "text", text:
-      "[Request prefix changed. The previous tool round is now historical context, not pending tool calls. Continue using the recorded results; do not repeat completed actions.]" }] });
-  }
-  // Messages come from `conversation.getMessages()`; update the shared objects
-  // so the conversation's own prefix bookkeeping stays in sync.
-  for (let i = 0; i < rewritten.length; i++) {
-    const next = rewritten[i]!;
-    const original = messages[i];
-    if (original) {
-      original.content = next.content;
-      if (next.thinkingPrefix !== undefined) original.thinkingPrefix = next.thinkingPrefix;
-    }
-  }
-  for (let i = messages.length; i < rewritten.length; i++) messages.push(rewritten[i]!);
-  return messages;
+  rewritten.push({ role: "user", internal: true, content: [{ type: "text", text:
+    "[Request prefix changed. The previous tool round is now historical context, not pending tool calls. Continue using the recorded results; do not repeat completed actions.]" }] });
+  return rewritten;
 }
 
 /** Prepare the request the target adapter will actually receive. */
@@ -357,11 +402,6 @@ export class FailoverProvider implements LLMProvider {
   private thinkingPrefix(params: StreamParams): string {
     const route = this.routeFor(params.model);
     const projected = route.model === params.model ? params : { ...params, model: route.model };
-    // Thinking emitted by the active route keeps the prefix it was recorded
-    // with, even if the loop stamped it before the route switch.
-    const recorded = params.messages.find(message => message.thinkingPrefix
-      && message.content.some(block => thinkingRoute(block) === `${route.provider.name}/${route.model}`))?.thinkingPrefix;
-    if (recorded) return recorded;
     const inner = route.provider.getThinkingPrefix;
     if (inner) return inner.call(route.provider, projected);
     return createHash("sha256")

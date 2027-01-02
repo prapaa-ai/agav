@@ -7,15 +7,17 @@ import { createProvider } from "../providers/registry.js";
 import { RetryProvider } from "../providers/retry.js";
 import {
   classifyFailoverError,
+  classifyStructuredFailoverError,
   FailoverProvider,
   failoverNotice,
+  hasRetryVeto,
   prepareFailoverRequest,
   providerStreamError,
 } from "../providers/failover.js";
 import { OpenAIProvider } from "../providers/openai.js";
 import { parseInteractionStream } from "../providers/gemini-interactions.js";
 import { VertexAIProvider } from "../providers/vertex-ai.js";
-import type { ContentBlock, LLMProvider, Message, StreamEvent, StreamParams } from "../providers/types.js";
+import type { ContentBlock, LLMProvider, Message, StreamEvent, StreamParams, ToolSchema } from "../providers/types.js";
 import { ToolRegistry } from "../tools/registry.js";
 import type { AgavConfig } from "../config/config.js";
 
@@ -107,6 +109,24 @@ describe("classifyFailoverError", () => {
     expect(classifyFailoverError(new Error("HTTP 529: overloaded"))).toBe("overloaded");
     expect(classifyFailoverError(new Error("Provider overloaded, try later"))).toBe("overloaded");
     expect(classifyFailoverError(new Error("429 token budget"))).toBeNull();
+  });
+
+  it("honors a statusless x-should-retry: false veto before failover and retry heuristics", () => {
+    const veto = Object.assign(new Error("service unavailable"), { headers: { "x-should-retry": "false" } });
+    expect(hasRetryVeto(veto)).toBe(true);
+    expect(classifyStructuredFailoverError(veto)).toBeNull();
+    expect(classifyFailoverError(veto)).toBeNull();
+    expect(classifyFailoverError(Object.assign(new Error("overloaded"), {
+      headers: new Headers({ "x-should-retry": "false" }),
+    }))).toBeNull();
+    expect(hasRetryVeto(new Error("service unavailable"))).toBe(false);
+  });
+
+  it("classifies explicit HTTP 408 message text without a numeric status", () => {
+    expect(classifyFailoverError(new Error("HTTP 408: Request Timeout"))).toBe("network");
+    expect(classifyFailoverError(new Error("408 Request Timeout"))).toBe("network");
+    expect(classifyFailoverError(new Error("Invalid input: expected 408 tokens"))).toBeNull();
+    expect(classifyFailoverError(new Error("408 token budget"))).toBeNull();
   });
 
   it("uses structured provider codes before message heuristics", () => {
@@ -654,7 +674,7 @@ describe("failover request preparation", () => {
     };
     const messages: Message[] = [
       { role: "user", content: [{ type: "text", text: "continue" }] },
-      { role: "assistant", thinkingPrefix: "anthropic:claude-sonnet-5-5", content: [
+      { role: "assistant", thinkingPrefix: "openai:gpt-5.4-mini", content: [
         marked, { type: "tool_use", toolCallId: "call_2", toolName: "read_file", toolInput: {} },
       ] },
     ];
@@ -867,5 +887,349 @@ describe("adapter error boundaries through retry and failover", () => {
     expect(events.some(event => event.type === "failover")).toBe(false);
     expect(calls).toBe(1);
     expect(fallback.fn).not.toHaveBeenCalled();
+  });
+
+  it("OpenAI Responses server_error recovers after two primary retries without a synthetic status", async () => {
+    let calls = 0;
+    const provider = new OpenAIProvider("sk-test");
+    Object.assign(provider, { client: { responses: { create: async () => {
+      calls++;
+      const failure = {
+        type: "response.failed",
+        response: { status: "failed", error: { code: "server_error", message: "capacity" } },
+      };
+      const success = [
+        { type: "response.output_text.delta", delta: "RECOVERED" },
+        { type: "response.completed", response: { status: "completed" } },
+      ];
+      return (async function* () {
+        for (const event of (calls < 3 ? [failure] : success)) yield event;
+      })();
+    } } } });
+
+    const { events, fallbackCalls } = await runThroughWrappers(provider);
+    expect(calls).toBe(3);
+    expect(events.filter(event => event.type === "retry")).toHaveLength(2);
+    expect(events.some(event => event.type === "failover")).toBe(false);
+    expect(events).toContainEqual({ type: "text_delta", text: "RECOVERED" });
+    expect(fallbackCalls).toBe(0);
+  });
+
+  it("OpenAI Responses server_error fails over after retry exhaustion", async () => {
+    let calls = 0;
+    const provider = new OpenAIProvider("sk-test");
+    Object.assign(provider, { client: { responses: { create: async () => {
+      calls++;
+      return (async function* () {
+        yield {
+          type: "response.failed",
+          response: { status: "failed", error: { code: "server_error", message: "capacity" } },
+        };
+      })();
+    } } } });
+
+    const { events, fallbackCalls } = await runThroughWrappers(provider);
+    expect(calls).toBe(3);
+    expect(events.filter(event => event.type === "retry")).toHaveLength(2);
+    expect(events.filter(event => event.type === "failover")).toHaveLength(1);
+    expect(fallbackCalls).toBe(1);
+    expect(events).toContainEqual({ type: "text_delta", text: "RECOVERED" });
+  });
+
+  it("OpenAI Responses permanent error in response.failed does not retry or fail over", async () => {
+    let calls = 0;
+    const provider = new OpenAIProvider("sk-test");
+    Object.assign(provider, { client: { responses: { create: async () => {
+      calls++;
+      return (async function* () {
+        yield {
+          type: "response.failed",
+          response: { status: "failed", error: { code: "invalid_api_key", message: "bad key" } },
+        };
+      })();
+    } } } });
+
+    const { events, fallbackCalls } = await runThroughWrappers(provider);
+    expect(calls).toBe(1);
+    expect(events.filter(event => event.type === "error")).toEqual([expect.objectContaining({
+      type: "error", error: expect.objectContaining({ code: "invalid_api_key" }),
+    })]);
+    expect(events.some(event => event.type === "retry")).toBe(false);
+    expect(fallbackCalls).toBe(0);
+  });
+
+  it.each(["thrown", "streamed"] as const)("gives a statusless %s overload three primary calls before failover", async (mode) => {
+    let calls = 0;
+    const inner = mockProvider("anthropic", async function* () {
+      calls++;
+      const error = Object.assign(new Error("Overloaded"), { type: "overloaded_error" });
+      if (mode === "thrown") throw error;
+      yield { type: "error", error };
+    });
+
+    const { events, fallbackCalls } = await runThroughWrappers(inner.provider, "claude-sonnet-5-5");
+    expect(calls).toBe(3);
+    expect(events.filter(event => event.type === "retry")).toHaveLength(2);
+    expect(events.filter(event => event.type === "failover")).toHaveLength(1);
+    expect(fallbackCalls).toBe(1);
+    expect(events).toContainEqual({ type: "text_delta", text: "RECOVERED" });
+  });
+
+  it("never replays a statusless overload after content", async () => {
+    let calls = 0;
+    const inner = mockProvider("anthropic", async function* () {
+      calls++;
+      yield { type: "text_delta", text: "partial" };
+      throw Object.assign(new Error("Overloaded"), { type: "overloaded_error" });
+    });
+    const fallback = mockProvider("openai", async function* () {
+      yield { type: "text_delta", text: "must not run" };
+    });
+    const provider = new FailoverProvider({
+      primary: new RetryProvider(inner.provider, 2), fallback: fallback.provider, fallbackModel: "gpt-5.4-mini",
+    });
+    await expect(collect(provider.stream({ ...params, model: "claude-sonnet-5-5" }))).rejects.toThrow("Overloaded");
+    expect(calls).toBe(1);
+    expect(fallback.fn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { code: 503, status: "UNAVAILABLE", message: "capacity" },
+    { code: 429, status: "RESOURCE_EXHAUSTED", message: "capacity" },
+  ])("Vertex SSE normalizes numeric code and symbolic status %j", async (error) => {
+    let calls = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(sse(++calls < 3
+      ? [{ error }]
+      : [{ choices: [{ index: 0, delta: { content: "RECOVERED" } }] }, "[DONE]"]), {
+      status: 200, headers: { "content-type": "text/event-stream" },
+    }));
+    const provider = new VertexAIProvider("/tmp/agav-missing-vertex-credentials.json", "us-central1");
+    Object.assign(provider, { auth: { getProjectId: async () => "project", getAccessToken: async () => "token" } });
+
+    const { events, fallbackCalls } = await runThroughWrappers(provider, "gemini-2.5-flash");
+    expect(calls).toBe(3);
+    expect(events.filter(event => event.type === "retry")).toHaveLength(2);
+    expect(events.some(event => event.type === "failover")).toBe(false);
+    expect(events).toContainEqual({ type: "text_delta", text: "RECOVERED" });
+    expect(fallbackCalls).toBe(0);
+  });
+
+  it("Vertex SSE actual payloads fail over after retry exhaustion", async () => {
+    let calls = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      calls++;
+      return new Response(sse([{
+        error: { code: 503, status: "UNAVAILABLE", message: "capacity" },
+      }]), { status: 200, headers: { "content-type": "text/event-stream" } });
+    });
+    const provider = new VertexAIProvider("/tmp/agav-missing-vertex-credentials.json", "us-central1");
+    Object.assign(provider, { auth: { getProjectId: async () => "project", getAccessToken: async () => "token" } });
+
+    const { events, fallbackCalls } = await runThroughWrappers(provider, "gemini-2.5-flash");
+    expect(calls).toBe(3);
+    expect(events.filter(event => event.type === "retry")).toHaveLength(2);
+    expect(events.filter(event => event.type === "failover")).toHaveLength(1);
+    expect(fallbackCalls).toBe(1);
+  });
+
+  it("Interaction SSE normalizes numeric code and symbolic status", async () => {
+    let calls = 0;
+    const gemini: LLMProvider = { name: "gemini", async *stream() {
+      calls++;
+      yield* parseInteractionStream(sse(calls < 3
+        ? [{ event_type: "error", error: { code: 503, status: "UNAVAILABLE", message: "capacity" } }]
+        : [{ event_type: "step.start", index: 0, step: { type: "model_output", content: [{ type: "text", text: "RECOVERED" }] } },
+          { event_type: "interaction.completed", interaction: { status: "completed" } }]), {
+        mintCallId: () => "call_gemini", errorPrefix: "Gemini API error",
+      });
+    } };
+
+    const { events, fallbackCalls } = await runThroughWrappers(gemini);
+    expect(calls).toBe(3);
+    expect(events.filter(event => event.type === "retry")).toHaveLength(2);
+    expect(events.some(event => event.type === "failover")).toBe(false);
+    expect(events).toContainEqual({ type: "text_delta", text: "RECOVERED" });
+    expect(fallbackCalls).toBe(0);
+  });
+
+  it.each([
+    { code: 401, status: "UNAUTHENTICATED", message: "invalid credentials" },
+    { code: 400, status: "INVALID_ARGUMENT", message: "invalid request" },
+  ])("never retries or fails over a Vertex 4xx control %j", async (error) => {
+    let calls = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      calls++;
+      return new Response(sse([{ error }]), { status: 200, headers: { "content-type": "text/event-stream" } });
+    });
+    const provider = new VertexAIProvider("/tmp/agav-missing-vertex-credentials.json", "us-central1");
+    Object.assign(provider, { auth: { getProjectId: async () => "project", getAccessToken: async () => "token" } });
+
+    const { events, fallbackCalls } = await runThroughWrappers(provider, "gemini-2.5-flash");
+    expect(calls).toBe(1);
+    expect(events.filter(event => event.type === "retry")).toEqual([]);
+    expect(events.some(event => event.type === "failover")).toBe(false);
+    expect(fallbackCalls).toBe(0);
+  });
+});
+
+describe("two-turn failover prefix reconciliation", () => {
+  const signedBlock: ContentBlock = { type: "thinking", thinking: "signed", signature: "sig" };
+  const toolA: ToolSchema = { name: "tool_a", description: "first tool", inputSchema: { type: "object" } };
+  const toolB: ToolSchema = { name: "tool_b", description: "second tool", inputSchema: { type: "object" } };
+
+  function prefixByPromptAndTools(request: StreamParams): string {
+    return `openai:${request.model}:${request.systemPrompt ?? ""}:${(request.tools ?? []).map(t => t.name).join(",")}`;
+  }
+
+  function failoverFixture() {
+    const requests: StreamParams[] = [];
+    const primary = mockProvider("anthropic", async function* () {
+      throw httpError(429, "Rate limited");
+    }).provider;
+    const fallback = mockProvider("openai", async function* (request) {
+      requests.push(structuredClone({ ...request, signal: undefined }));
+      yield { type: "thinking_block", block: structuredClone(signedBlock) };
+      yield { type: "text_delta", text: "RECOVERED" };
+      yield { type: "message_end", stopReason: "end_turn" };
+    }, { getThinkingPrefix: prefixByPromptAndTools }).provider;
+    return {
+      provider: new FailoverProvider({ primary, fallback, fallbackModel: "gpt-5.4-mini" }),
+      requests,
+    };
+  }
+
+  async function runTurn(options: {
+    provider: FailoverProvider;
+    conversation: ConversationState;
+    systemPrompt?: string;
+    tools?: ToolSchema[];
+  }) {
+    const registry = new ToolRegistry();
+    for (const schema of options.tools ?? []) {
+      registry.register({ schema, execute: async () => ({ output: "ok", isError: false }) });
+    }
+    const events: AgentEvent[] = [];
+    for await (const event of runAgentLoop({
+      provider: options.provider,
+      conversation: options.conversation,
+      toolRegistry: registry,
+      model: "claude-sonnet-5-5",
+      systemPrompt: options.systemPrompt,
+      maxTokens: 100,
+      iterationsBudget: { remaining: 1, total: 1 },
+    })) events.push(event);
+    return events;
+  }
+
+  it("drops incompatible thinking when the system prompt changes on the next fallback turn", async () => {
+    const { provider, requests } = failoverFixture();
+    const conversation = new ConversationState(true);
+    conversation.addUserMessage("turn one");
+    await runTurn({ provider, conversation, systemPrompt: "original", tools: [toolA] });
+    expect(requests[0]!.systemPrompt).toBe("original");
+
+    conversation.addUserMessage("turn two");
+    await runTurn({ provider, conversation, systemPrompt: "revised", tools: [toolA] });
+
+    expect(requests).toHaveLength(2);
+    expect(requests[1]!.systemPrompt).toBe("revised");
+    expect(requests[1]!.messages.flatMap(message => message.content).some(block => block.type === "thinking")).toBe(false);
+    expect(requests[1]!.messages.flatMap(message => message.content).some(block => block.text === "RECOVERED")).toBe(true);
+  });
+
+  it("drops incompatible thinking when the tools change on the next fallback turn", async () => {
+    const { provider, requests } = failoverFixture();
+    const conversation = new ConversationState(true);
+    conversation.addUserMessage("turn one");
+    await runTurn({ provider, conversation, systemPrompt: "original", tools: [toolA] });
+
+    conversation.addUserMessage("turn two");
+    await runTurn({ provider, conversation, systemPrompt: "original", tools: [toolB] });
+
+    expect(requests).toHaveLength(2);
+    expect(requests[1]!.messages.flatMap(message => message.content).some(block => block.type === "thinking")).toBe(false);
+  });
+
+  it("keeps signed thinking when the prefix inputs are unchanged", async () => {
+    const { provider, requests } = failoverFixture();
+    const conversation = new ConversationState(true);
+    conversation.addUserMessage("turn one");
+    await runTurn({ provider, conversation, systemPrompt: "original", tools: [toolA] });
+
+    conversation.addUserMessage("turn two");
+    await runTurn({ provider, conversation, systemPrompt: "original", tools: [toolA] });
+
+    expect(requests).toHaveLength(2);
+    expect(requests[1]!.messages.flatMap(message => message.content).some(block => block.type === "thinking")).toBe(true);
+  });
+});
+
+describe("failover projection immutability", () => {
+  const signedBlock: ContentBlock = { type: "thinking", thinking: "signed", signature: "sig" };
+  const fallback = mockProvider("openai", async function* () {}, {
+    getThinkingPrefix: () => "openai:gpt-5.4-mini",
+  }).provider;
+
+  it("keeps completed tool rounds and conversation accounting intact while projecting only the active round", async () => {
+    const execute = vi.fn(async () => ({ output: "b contents", isError: false }));
+    const primary = mockProvider("anthropic", async function* () {
+      throw httpError(429, "Rate limited");
+    }).provider;
+    const backup = mockProvider("openai", async function* () {
+      yield { type: "text_delta", text: "DONE" };
+      yield { type: "message_end", stopReason: "end_turn" };
+    }).provider;
+    const tools = new ToolRegistry();
+    tools.register({
+      schema: { name: "read_file", description: "read a file", inputSchema: { type: "object" } },
+      execute,
+    });
+    const conversation = new ConversationState(true);
+    conversation.addUserMessage("Read a.txt");
+    conversation.prepareThinkingPrefix("anthropic:claude-sonnet-5-5");
+    conversation.addAssistantMessage([structuredClone(signedBlock), {
+      type: "tool_use", toolCallId: "call_1", toolName: "read_file", toolInput: { path: "a.txt" },
+    }]);
+    conversation.addToolResults([{ type: "tool_result", toolCallId: "call_1", toolResult: "file contents" }]);
+    conversation.addAssistantMessage([{ type: "text", text: "completed first round" }]);
+    conversation.addUserMessage("Read b.txt");
+    conversation.addAssistantMessage([structuredClone(signedBlock), {
+      type: "tool_use", toolCallId: "call_2", toolName: "read_file", toolInput: { path: "b.txt" },
+    }]);
+    conversation.addToolResults([{ type: "tool_result", toolCallId: "call_2", toolResult: "b contents" }]);
+    conversation.addUserMessage("continue");
+
+    const beforeMessages = structuredClone(conversation.getMessages());
+    const beforeTranscript = structuredClone(conversation.getTranscript());
+    const beforeTokens = conversation.tokenCount;
+
+    const prepared = prepareFailoverRequest(fallback, {
+      model: "claude-sonnet-5-5", messages: conversation.getMessages(), systemPrompt: "original",
+    }, "gpt-5.4-mini");
+
+    expect(conversation.getMessages()).toEqual(beforeMessages);
+    expect(conversation.getTranscript()).toEqual(beforeTranscript);
+    expect(conversation.tokenCount).toBe(beforeTokens);
+    expect(prepared.params.messages.flatMap(message => message.content).some(block => block.type === "thinking")).toBe(false);
+    expect(prepared.params.messages.some(message => message.content.some(block => block.type === "tool_use" && block.toolCallId === "call_1"))).toBe(true);
+    expect(prepared.params.messages.some(message => message.content.some(block => block.type === "tool_result" && block.toolCallId === "call_1"))).toBe(true);
+    expect(prepared.params.messages.some(message => message.content.some(block => block.type === "tool_use" && block.toolCallId === "call_2"))).toBe(false);
+    expect(prepared.params.messages.some(message => message.content.some(block => block.type === "tool_result" && block.toolCallId === "call_2"))).toBe(false);
+    expect(prepared.params.messages.some(message => message.content.some(block => block.text?.includes("b contents")))).toBe(true);
+
+    const provider = new FailoverProvider({ primary, fallback: backup, fallbackModel: "gpt-5.4-mini" });
+    const events: AgentEvent[] = [];
+    for await (const event of runAgentLoop({
+      provider, conversation, toolRegistry: tools,
+      model: "claude-sonnet-5-5", iterationsBudget: { remaining: 1, total: 1 },
+    })) events.push(event);
+
+    expect(execute).not.toHaveBeenCalled();
+    expect(conversation.getTranscript().slice(0, beforeTranscript.length)).toEqual(beforeTranscript);
+    expect(conversation.getMessages().some(message => message.content.some(block => block.type === "tool_use" && block.toolCallId === "call_1"))).toBe(true);
+    const fresh = new ConversationState();
+    fresh.setMessages(conversation.getMessages());
+    expect(conversation.tokenCount).toBe(fresh.tokenCount);
+    expect(events).toContainEqual({ type: "assistant_message_complete", text: "DONE" });
   });
 });

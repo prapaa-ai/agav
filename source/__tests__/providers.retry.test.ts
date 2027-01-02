@@ -190,4 +190,42 @@ describe("RetryProvider stream and error retries", () => {
 
     expect(attempts).toBe(1);
   });
+
+  it("treats a statusless x-should-retry: false error as a definitive veto", async () => {
+    let attempts = 0;
+    const inner = createMockProvider({
+      stream: vi.fn(async function* (): AsyncGenerator<StreamEvent> {
+        attempts++;
+        throw Object.assign(new Error("service unavailable"), { headers: { "x-should-retry": "false" } });
+      }),
+    });
+    const retry = new RetryProvider(inner, 2);
+    await expect(async () => {
+      for await (const _ of retry.stream(dummyParams)) {
+        // drain
+      }
+    }).rejects.toThrow("service unavailable");
+    expect(attempts).toBe(1);
+  });
+
+  it("retries a statusless overload reported through provider error type", async () => {
+    let attempts = 0;
+    const inner = createMockProvider({
+      stream: vi.fn(async function* (): AsyncGenerator<StreamEvent> {
+        attempts++;
+        if (attempts < 3) {
+          throw Object.assign(new Error("Overloaded"), {
+            type: "overloaded_error", headers: { "retry-after-ms": "1" },
+          });
+        }
+        yield { type: "text_delta", text: "recovered" };
+      }),
+    });
+    const events: StreamEvent[] = [];
+    for await (const event of new RetryProvider(inner, 2).stream(dummyParams)) events.push(event);
+    expect(attempts).toBe(3);
+    expect(events.filter(event => event.type === "retry")).toHaveLength(2);
+    expect(events.some(event => event.type === "error")).toBe(false);
+    expect(events).toContainEqual({ type: "text_delta", text: "recovered" });
+  });
 });

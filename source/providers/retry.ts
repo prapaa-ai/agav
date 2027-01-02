@@ -2,7 +2,7 @@ import type { LLMProvider, StreamParams, StreamEvent } from "./types.js";
 import { setTimeout as delayWithSignal } from "node:timers/promises";
 import { APIConnectionError as AnthropicConnectionError } from "@anthropic-ai/sdk/core/error";
 import { APIConnectionError as OpenAIConnectionError } from "openai/core/error";
-import { classifyStructuredFailoverError } from "./failover.js";
+import { classifyStructuredFailoverError, hasRetryVeto } from "./failover.js";
 
 const DEFAULT_MAX_RETRIES = 5;
 const MAX_RETRY_AFTER_MS = 120_000;
@@ -42,7 +42,7 @@ function getRetryDelay(attempt: number, err: unknown): number | undefined {
 }
 
 function isRetryable(err: unknown): boolean {
-  if (!err || typeof err !== "object") return false;
+  if (!err || typeof err !== "object" || hasRetryVeto(err)) return false;
 
   // Keep the SDKs' HTTP policy without stacking their retries on top of ours.
   if ("status" in err && typeof err.status === "number") {
