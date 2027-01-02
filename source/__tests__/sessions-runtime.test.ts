@@ -8,8 +8,14 @@ import type { LLMProvider, StreamEvent } from "../providers/types.js";
 import { ConversationState } from "../agent/conversation.js";
 import { LIST_CONCURRENCY, SessionRuntimeStore } from "../sessions/store.js";
 import { SessionApprovalBroker, decideSessionApproval, listPendingApprovals, type SessionApprovalRequest } from "../sessions/approvals.js";
-import { createSessionExecution, sessionExecutionConfig, startSessionExecution, type SessionExecutionHandle } from "../sessions/runner.js";
+import { createSessionExecution, runSessionRunner, sessionExecutionConfig, startSessionExecution, type SessionExecutionHandle } from "../sessions/runner.js";
 import { ToolRegistry } from "../tools/registry.js";
+import * as registryModule from "../providers/registry.js";
+
+vi.mock("../providers/registry.js", async importOriginal => ({
+  ...await importOriginal<typeof import("../providers/registry.js")>(),
+  createProvider: vi.fn(),
+}));
 
 let root: string;
 let store: SessionRuntimeStore;
@@ -238,6 +244,67 @@ describe("session execution worker", () => {
     const local = { ...config, provider: "openai" as const, openaiBaseURL: "https://current.example/v1", openaiApiKey: "fresh-key" };
     expect(() => sessionExecutionConfig(record, local)).toThrow(/endpoint|routing/i);
     expect(sessionExecutionConfig(record, { ...local, openaiBaseURL: "https://old.example/v1" }).openaiBaseURL).toBe("https://old.example/v1");
+  });
+
+  it("keeps the current trusted OpenAI endpoint when the stored connection has none", async () => {
+    const previous = process.env["OPENAI_BASE_URL"];
+    try {
+      delete process.env["OPENAI_BASE_URL"];
+      const absent = await runtime();
+      await store.update(absent.id, absent.generation, record => { record.connection = { openaiApi: "responses" }; });
+      const record = (await store.read(absent.id))!;
+      const local = { ...config, openaiBaseURL: "https://current.example.invalid/v1", openaiGatewayAuth: true,
+        openaiHeaders: { Authorization: "Bearer sk-or-v1-test" } };
+      // absent stored URL -> configured trusted endpoint, for both primary and fallback routes
+      expect(sessionExecutionConfig(record, { ...local, provider: "openai" }).openaiBaseURL)
+        .toBe("https://current.example.invalid/v1");
+      expect(sessionExecutionConfig(record, { ...local, fallbackModel: "openai:gpt-demo" }).openaiBaseURL)
+        .toBe("https://current.example.invalid/v1");
+      // configured stored URL -> absent trusted endpoint must reject (primary and fallback)
+      const configured = await runtime({ provider: "openai", openaiBaseURL: "https://old.example.invalid/v1" });
+      expect(() => sessionExecutionConfig(configured, { ...config, provider: "openai", openaiGatewayAuth: true }))
+        .toThrow(/endpoint|routing/i);
+      const configuredFallback = await runtime({ fallbackModel: "openai:gpt-demo", openaiBaseURL: "https://old.example.invalid/v1" });
+      expect(() => sessionExecutionConfig(configuredFallback, { ...config, fallbackModel: "openai:gpt-demo", openaiGatewayAuth: true }))
+        .toThrow(/endpoint|routing/i);
+      // environment-default endpoint is snapshotted when the stored URL is absent
+      process.env["OPENAI_BASE_URL"] = "https://env.example.invalid/v1";
+      const envLocal = { ...config, openaiGatewayAuth: true };
+      expect(sessionExecutionConfig(record, { ...envLocal, provider: "openai" }).openaiBaseURL)
+        .toBe("https://env.example.invalid/v1");
+      expect(sessionExecutionConfig(record, { ...envLocal, fallbackModel: "openai:gpt-demo" }).openaiBaseURL)
+        .toBe("https://env.example.invalid/v1");
+      expect(() => sessionExecutionConfig(configured, { ...envLocal, provider: "openai" })).toThrow(/endpoint|routing/i);
+      expect(() => sessionExecutionConfig(configuredFallback, { ...envLocal, fallbackModel: "openai:gpt-demo" })).toThrow(/endpoint|routing/i);
+      expect(sessionExecutionConfig(configured, { ...envLocal, openaiBaseURL: "https://old.example.invalid/v1" }).openaiBaseURL)
+        .toBe("https://old.example.invalid/v1");
+    } finally {
+      if (previous === undefined) delete process.env["OPENAI_BASE_URL"];
+      else process.env["OPENAI_BASE_URL"] = previous;
+    }
+  });
+
+  it("resolves the fallback against the stored primary provider and rejects a stale endpoint before client creation", async () => {
+    const previous = process.env["OPENAI_BASE_URL"];
+    try {
+      process.env["OPENAI_BASE_URL"] = "https://current.example.invalid/v1";
+      const local = { ...config, provider: "openrouter" as const, fallbackModel: "openai/gpt-demo", backgroundJobsEnabled: true };
+      const runnerStore = new SessionRuntimeStore();
+      const conversation = new ConversationState();
+      conversation.addUserMessage("hello");
+      const record = await createSessionExecution(runnerStore,
+        { ...config, provider: "anthropic", fallbackModel: "openai/gpt-demo", openaiBaseURL: "https://stale.example.invalid/v1" },
+        { conversation });
+      expect(() => sessionExecutionConfig(record, local)).toThrow(/endpoint|routing/i);
+      vi.spyOn(configModule, "loadConfig").mockResolvedValue(local);
+      await expect(runSessionRunner(record.id, record.generation)).rejects.toThrow(/endpoint|routing/i);
+      expect(registryModule.createProvider).not.toHaveBeenCalled();
+      expect(sessionExecutionConfig(record, { ...local, openaiBaseURL: "https://stale.example.invalid/v1" }))
+        .toMatchObject({ provider: "anthropic", model: "mock", fallbackModel: "openai/gpt-demo" });
+    } finally {
+      if (previous === undefined) delete process.env["OPENAI_BASE_URL"];
+      else process.env["OPENAI_BASE_URL"] = previous;
+    }
   });
 
   it.each(["yes", "no"] as const)("pauses the actual loop until durable %s, then persists completion", async choice => {

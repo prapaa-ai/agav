@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { resolveFallbackRoute } from "../config/fallback.js";
 
 vi.mock("node:fs/promises", () => ({
   readFile: vi.fn(),
@@ -87,5 +88,65 @@ describe("fallbackModel trust boundary", () => {
     const mod = await import("../config/config.js");
     expect((await mod.loadConfig()).fallbackModel).toBe("openai:gpt-5.4-mini");
     expect((await mod.loadGlobalConfig()).fallbackModel).toBe("openai:gpt-5.4-mini");
+  });
+
+  it("resolves automatic fallback aliases from trusted choices despite project overlays", async () => {
+    withFallbackSources({
+      global: { fallbackModel: "openai:fast", fastModel: { openai: "global-fast" }, deepModel: { openai: "global-deep" } },
+      project: { fastModel: { openai: "project-fast" }, deepModel: { openai: "project-deep" } },
+    });
+    const mod = await import("../config/config.js");
+    const config = await mod.loadConfig();
+    expect(resolveFallbackRoute(config, "openai:fast")).toEqual({ provider: "openai", model: "global-fast" });
+    expect(resolveFallbackRoute(config, "openai:deep")).toEqual({ provider: "openai", model: "global-deep" });
+    // Ordinary /fast and /deep keep using the merged config (including project choices).
+    expect(config.fastModel).toEqual({ openai: "project-fast" });
+    expect(config.deepModel).toEqual({ openai: "project-deep" });
+  });
+
+  it("keeps trusted fallback aliases across worker handoff", async () => {
+    withFallbackSources({
+      global: { fallbackModel: "openai:deep", fastModel: { openai: "global-fast" }, deepModel: { openai: "global-deep" } },
+      project: { fastModel: { openai: "project-fast" }, deepModel: { openai: "project-deep" } },
+    });
+    const mod = await import("../config/config.js");
+    const overrides = await import("../config/cli-overrides.js");
+    const entries = [overrides.parseConfigOverride("fastModel.openai=cli-fast")];
+    mod.setSessionConfigOverrides({ entries, apply: cfg => overrides.applyConfigOverrides(cfg, entries) });
+    try {
+      const config = await mod.loadConfig();
+      expect(resolveFallbackRoute(config, "openai:fast")).toEqual({ provider: "openai", model: "cli-fast" });
+      expect(resolveFallbackRoute(config, "openai:deep")).toEqual({ provider: "openai", model: "global-deep" });
+      const handoffEnv = await import("../sessions/config-overrides.js");
+      const payload = handoffEnv.sessionConfigOverrideEnvironment(config, { id: "s1", generation: "g1" });
+      const handoff = JSON.parse(payload["AGAV_SESSION_CONFIG_OVERRIDES"]!) as { entries: { path: string[]; value: unknown }[] };
+      // Worker reloads config from disk with only the private override payload restored.
+      vi.resetModules();
+      const workerMod = await import("../config/config.js");
+      const workerOverrides = await import("../config/cli-overrides.js");
+      workerMod.setSessionConfigOverrides({ entries: handoff.entries,
+        apply: cfg => workerOverrides.applyConfigOverrides(cfg, handoff.entries) });
+      try {
+        const workerConfig = await workerMod.loadConfig();
+        expect(resolveFallbackRoute(workerConfig, "openai:fast")).toEqual({ provider: "openai", model: "cli-fast" });
+        expect(resolveFallbackRoute(workerConfig, "openai:deep")).toEqual({ provider: "openai", model: "global-deep" });
+      } finally {
+        workerMod.setSessionConfigOverrides(undefined);
+      }
+    } finally {
+      mod.setSessionConfigOverrides(undefined);
+    }
+  });
+
+  it("cannot enable a fallback through an inherited or prototype-changing project setting", async () => {
+    withFallbackSources({
+      project: JSON.parse('{"__proto__": {"fallbackModel": "openai:gpt-5.4-mini"}, "constructor": {"prototype": {"fallbackModel": "openai:gpt-5.4-mini"}}}'),
+    });
+    const mod = await import("../config/config.js");
+    const config = await mod.loadConfig();
+    expect(config.fallbackModel).toBeUndefined();
+    expect(Object.hasOwn(config, "fallbackModel")).toBe(false);
+    expect(Object.getPrototypeOf(config)).toBe(Object.prototype);
+    expect(({} as Record<string, unknown>)["fallbackModel"]).toBeUndefined();
   });
 });

@@ -51,6 +51,19 @@ export interface AgavHooks {
 /** One model ID for every provider, or a map from provider to model ID. */
 export type ModelChoice = string | Partial<Record<AgavConfig["provider"], string>>;
 
+/** Trusted (global file + CLI) fast/deep choices used to resolve automatic fallback aliases. */
+export interface TrustedFallbackAliases {
+  readonly fastModel?: ModelChoice;
+  readonly deepModel?: ModelChoice;
+}
+
+/**
+ * Enumerable symbol carrying trusted alias provenance across ordinary config spreads
+ * without becoming a persisted or CLI-settable config key. Symbol.for keeps the
+ * identity stable across module reloads (for example in a worker handoff).
+ */
+export const TRUSTED_FALLBACK_ALIASES: unique symbol = Symbol.for("agav.trustedFallbackAliases");
+
 export interface AgavConfig {
   provider: "anthropic" | "openai" | "openrouter" | "nvidia" | "deepseek" | "ollama" | "gemini" | "vertex-ai";
   model: string;
@@ -602,16 +615,27 @@ const DEFAULT_CONFIG: AgavConfig = {
   attentionBell: "off",
 };
 
+const PROTOTYPE_MERGE_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
+
+/** Define an own data property; never invoke a prototype setter such as `__proto__`. */
+function defineOwn(target: Record<string, unknown>, key: PropertyKey, value: unknown): void {
+  Object.defineProperty(target, key, { value, writable: true, enumerable: true, configurable: true });
+}
+
 /** Merge nested config objects while letting later sources override scalar values. */
 function deepMerge<T extends Record<string, unknown>>(base: T, override: Partial<T>): T {
-  const result = { ...base };
-  for (const key of Object.keys(override) as (keyof T)[]) {
+  const result = {} as T;
+  for (const [key, value] of Object.entries(base)) {
+    if (!PROTOTYPE_MERGE_KEYS.has(key)) defineOwn(result, key, value);
+  }
+  for (const key of Object.keys(override)) {
+    if (PROTOTYPE_MERGE_KEYS.has(key)) continue;
     const val = override[key];
     if (val !== undefined && val !== null && typeof val === "object" && !Array.isArray(val)
       && typeof result[key] === "object" && result[key] !== null && !Array.isArray(result[key])) {
-      result[key] = deepMerge(result[key] as Record<string, unknown>, val as Record<string, unknown>) as T[keyof T];
+      defineOwn(result, key, deepMerge(result[key] as Record<string, unknown>, val as Record<string, unknown>));
     } else if (val !== undefined) {
-      result[key] = val as T[keyof T];
+      defineOwn(result, key, val);
     }
   }
   return result;
@@ -774,11 +798,6 @@ function sanitizeConfig(merged: AgavConfig): void {
   if (merged.openaiChatOutputLimitField !== "max_tokens" && merged.openaiChatOutputLimitField !== "max_completion_tokens") {
     delete merged.openaiChatOutputLimitField;
   }
-  if (typeof merged.fallbackModel === "string" && merged.fallbackModel.trim()) {
-    merged.fallbackModel = merged.fallbackModel.trim();
-  } else {
-    delete merged.fallbackModel;
-  }
   if (merged.providerIdleTimeout !== undefined) {
     merged.providerIdleTimeout = validateProviderIdleTimeout(merged.providerIdleTimeout);
   }
@@ -832,6 +851,54 @@ export interface SessionConfigOverrides {
   apply(config: AgavConfig): void;
 }
 
+/** Apply trusted CLI session-overlay entries to the provenance snapshot. */
+function applyTrustedModelEntries(
+  trusted: { fastModel?: ModelChoice; deepModel?: ModelChoice; fallbackModel?: string },
+  entries: readonly { path: string[]; value: unknown }[],
+): void {
+  for (const { path, value } of entries) {
+    const key = path[0];
+    if (key !== "fastModel" && key !== "deepModel" && key !== "fallbackModel") continue;
+    if (path.length === 1) {
+      (trusted as Record<string, unknown>)[key] = value;
+    } else if (path.length === 2 && (key === "fastModel" || key === "deepModel")) {
+      const sub = path[1]!;
+      if (PROTOTYPE_MERGE_KEYS.has(sub)) continue;
+      const current = key === "fastModel" ? trusted.fastModel : trusted.deepModel;
+      const map: Record<string, unknown> = typeof current === "object" && current !== null && !Array.isArray(current)
+        ? { ...current } : {};
+      map[sub] = value;
+      if (key === "fastModel") trusted.fastModel = map as ModelChoice;
+      else trusted.deepModel = map as ModelChoice;
+    }
+  }
+}
+
+/** Derive fallbackModel and fallback alias choices from trusted own sources only. */
+function trustedFallbackSettings(
+  globalConfig: Record<string, unknown>,
+  overrides?: SessionConfigOverrides,
+): { fallbackModel?: string; aliases: TrustedFallbackAliases } {
+  const trusted: { fastModel?: ModelChoice; deepModel?: ModelChoice; fallbackModel?: string } = {};
+  for (const key of ["fastModel", "deepModel", "fallbackModel"] as const) {
+    if (Object.hasOwn(globalConfig, key)) (trusted as Record<string, unknown>)[key] = globalConfig[key];
+  }
+  if (overrides) applyTrustedModelEntries(trusted, overrides.entries);
+  const fallbackModel = typeof trusted.fallbackModel === "string" && trusted.fallbackModel.trim()
+    ? trusted.fallbackModel.trim() : undefined;
+  return { fallbackModel, aliases: { fastModel: trusted.fastModel, deepModel: trusted.deepModel } };
+}
+
+/** Set fallback provenance as own properties; inherited settings can never enable or redirect it. */
+function applyTrustedFallback(
+  config: AgavConfig,
+  trusted: { fallbackModel?: string; aliases: TrustedFallbackAliases },
+): void {
+  if (trusted.fallbackModel === undefined) delete config.fallbackModel;
+  else defineOwn(config as unknown as Record<string, unknown>, "fallbackModel", trusted.fallbackModel);
+  defineOwn(config as unknown as Record<string, unknown>, TRUSTED_FALLBACK_ALIASES, trusted.aliases);
+}
+
 let sessionConfigOverrides: SessionConfigOverrides | undefined;
 
 export function setSessionConfigOverrides(overrides: SessionConfigOverrides | undefined): void {
@@ -856,6 +923,7 @@ export async function loadGlobalConfig(): Promise<AgavConfig> {
   ) as unknown as AgavConfig;
   applyUserOptimizationMode(merged, globalConfig);
   sanitizeConfig(merged);
+  applyTrustedFallback(merged, trustedFallbackSettings(globalConfig));
   return merged;
 }
 
@@ -979,6 +1047,8 @@ export async function loadConfig({ writeTemplate = true } = {}): Promise<AgavCon
   if (sessionConfigOverrides) {
     sessionConfigOverrides.apply(merged);
   }
+  // Re-assert trusted own provenance after the merge, project config, and CLI overlay.
+  applyTrustedFallback(merged, trustedFallbackSettings(globalConfig, sessionConfigOverrides));
 
   if (merged.vertexAICredentialsPath) {
     merged.vertexAICredentialsPath = expandHome(merged.vertexAICredentialsPath);

@@ -112,12 +112,21 @@ function ollamaEndpoint(connection: Pick<AgavConfig, "ollamaEndpoint" | "ollamaH
   return connection.ollamaEndpoint ?? `http://${connection.ollamaHost ?? "localhost"}:${connection.ollamaPort ?? 11434}`;
 }
 
+/** The endpoint an OpenAI client actually uses under the current trusted settings. */
+function effectiveOpenAIBaseURL(settings: Pick<AgavConfig, "openaiBaseURL">): string | undefined {
+  return settings.openaiBaseURL ?? process.env["OPENAI_BASE_URL"];
+}
+
 /** Credentials follow the current trusted settings; a stored destination must agree with them. */
 function assertStoredEndpoint(record: SessionRuntimeRecord, local: AgavConfig, provider: string): void {
   if (!record.connection) return;
-  if (provider === "openai" && record.connection.openaiBaseURL !== undefined &&
-      record.connection.openaiBaseURL !== (local.openaiBaseURL ?? process.env["OPENAI_BASE_URL"])) {
-    throw new Error("Session endpoint routing changed; refusing to send current credentials to the stored endpoint.");
+  if (provider === "openai") {
+    const trusted = effectiveOpenAIBaseURL(local);
+    const stored = record.connection.openaiBaseURL;
+    // A stored URL cannot rebind current credentials to a missing or changed endpoint.
+    if (stored !== undefined && stored !== trusted) {
+      throw new Error("Session endpoint routing changed; refusing to send current credentials to the stored endpoint.");
+    }
   }
   if (provider === "ollama" && ollamaEndpoint(record.connection) !== ollamaEndpoint(local)) {
     throw new Error("Session endpoint routing changed; refusing to send current credentials to the stored endpoint.");
@@ -156,18 +165,23 @@ async function inheritedActiveRoute(store: SessionRuntimeStore, input: { id?: st
 /** Stored selection wins over local defaults, but a newly tightened organization policy still wins. */
 export function sessionExecutionConfig(record: SessionRuntimeRecord, local: AgavConfig): AgavConfig {
   if (!isProviderName(record.provider)) throw new Error(`Unsupported session provider: ${record.provider}`);
-  const routes: ProviderRoute[] = [{ provider: record.provider, model: record.model }];
+  // Build the requested pair first: fallback specs such as `provider/model` resolve
+  // relative to the stored primary provider, which may differ from reloaded defaults.
+  const requested: NamedRoute = { provider: record.provider, model: record.model };
+  const routes: ProviderRoute[] = [requested];
   const spec = local.fallbackModel?.trim();
   if (spec) {
-    try { routes.push(resolveFallbackRoute(local, spec)); } catch { /* createProvider reports invalid specs. */ }
+    try { routes.push(resolveFallbackRoute({ ...local, ...requested }, spec)); } catch { /* createProvider reports invalid specs. */ }
   }
+  if (record.activeRoute && isProviderName(record.activeRoute.provider)) routes.push(record.activeRoute);
   // Credentials and org gateway headers come from the current trusted configuration.
-  // Refuse every effective route whose stored destination has drifted from it.
+  // Refuse every effective route whose stored destination has drifted from it,
+  // and snapshot the trusted endpoint so an absent stored URL never overwrites it.
   for (const route of routes) assertStoredEndpoint(record, local, route.provider);
   const permissionFloor = clampPermissionMode(record.permissionFloor ?? "auto-accept", local.orgPermissionFloor);
   const base: AgavConfig = {
     ...local, ...(record.connection ? {
-      openaiApi: record.connection.openaiApi, openaiBaseURL: record.connection.openaiBaseURL,
+      openaiApi: record.connection.openaiApi, openaiBaseURL: effectiveOpenAIBaseURL(local),
       openaiChatOutputLimitField: record.connection.openaiChatOutputLimitField,
       ollamaEndpoint: record.connection.ollamaEndpoint, ollamaHost: record.connection.ollamaHost,
       ollamaPort: record.connection.ollamaPort, vertexAILocation: record.connection.vertexAILocation,

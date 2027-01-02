@@ -1,6 +1,10 @@
-import type { AgavConfig } from "./config.js";
+import { TRUSTED_FALLBACK_ALIASES, type AgavConfig, type TrustedFallbackAliases } from "./config.js";
 import { isProviderName, resolveModelAlias, type ProviderName } from "./provider-defaults.js";
 import { providerConfigurationError } from "./startup.js";
+
+type FallbackConfig = Pick<AgavConfig, "provider" | "fastModel" | "deepModel"> & {
+  [TRUSTED_FALLBACK_ALIASES]?: TrustedFallbackAliases;
+};
 
 export interface FallbackRoute {
   provider: ProviderName;
@@ -65,17 +69,20 @@ function splitProviderQualified(
  * Accepted forms: a model ID on the active provider, `fast` / `deep` aliases,
  * or a provider-qualified `provider:model` (also `provider/model` outside OpenRouter).
  */
-export function resolveFallbackRoute(
-  config: Pick<AgavConfig, "provider" | "fastModel" | "deepModel">,
-  spec: string,
-): FallbackRoute {
+export function resolveFallbackRoute(config: FallbackConfig, spec: string): FallbackRoute {
   const trimmed = typeof spec === "string" ? spec.trim() : "";
   if (!trimmed) {
     throw new Error("Fallback model must be a non-empty model name, alias, or provider-qualified model.");
   }
   const { provider, model: rawModel } = splitProviderQualified(trimmed, config.provider);
   const targetProvider = provider ?? config.provider;
-  const model = resolveModelAlias(rawModel, targetProvider, config) ?? rawModel;
+  // Workspace-overlaid fastModel/deepModel may drive /fast and /deep, but automatic
+  // fallback aliases must come from trusted user/CLI values (or built-in defaults).
+  const trusted = config[TRUSTED_FALLBACK_ALIASES];
+  const aliasConfig = trusted
+    ? { fastModel: trusted.fastModel, deepModel: trusted.deepModel }
+    : config;
+  const model = resolveModelAlias(rawModel, targetProvider, aliasConfig) ?? rawModel;
   return { provider: targetProvider, model };
 }
 
