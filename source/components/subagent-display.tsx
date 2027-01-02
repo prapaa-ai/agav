@@ -67,13 +67,17 @@ function CompactView({ progress, elapsed, totalTools, prefix, active }: {
   }
 
   if (progress.status === "error") {
+    const errorTokenSummary = tokenSummary || (cacheReadTokens > 0 ? ` · ${formatTokens(cacheReadTokens)} ⇢` : "");
     return (
-      <Box>
-        <Text dimColor>{"  "}{prefix}</Text>
-        <Text color="red">{"✗ "}</Text>
-        <Text bold color="cyan" inverse={active}>{progress.title}</Text>
-        <Text dimColor> ({elapsed}{totalTools > 0 ? ` · ${totalTools} tool${totalTools !== 1 ? "s" : ""}` : ""})</Text>
-        <Text dimColor> — {terminalRelativePaths(progress.error ?? "error")}</Text>
+      <Box flexShrink={1} minWidth={0}>
+        <Text wrap="wrap">
+          <Text dimColor>{"  "}{prefix}</Text>
+          <Text color="red">{"✗ "}</Text>
+          <Text bold color="cyan" inverse={active}>{progress.title}</Text>
+          {progress.model && <Text dimColor> · {progress.model}</Text>}
+          <Text dimColor> ({elapsed}{totalTools > 0 ? ` · ${totalTools} tool${totalTools !== 1 ? "s" : ""}` : ""}{errorTokenSummary})</Text>
+          <Text dimColor> — {terminalRelativePaths(progress.error ?? "error")}</Text>
+        </Text>
       </Box>
     );
   }
