@@ -143,9 +143,11 @@ export function parseArgs(argv: string[]) {
   let i = 0;
   let subcommandSeen = false;
   let dashDashSeen = false;
+  const consumedOptions: string[] = [];
 
   while (i < argv.length) {
     const arg = argv[i]!;
+    const positionalCount = flags._.length;
     if (dashDashSeen) {
       flags._.push(arg);
       i++;
@@ -411,12 +413,23 @@ export function parseArgs(argv: string[]) {
     } else {
       flags._.push(arg);
     }
+    // Options passed through to a subcommand are validated there.
+    if (arg.startsWith("-") && flags._.length === positionalCount) consumedOptions.push(arg.split("=", 1)[0]!);
     i++;
   }
 
   if (flags.outputSchema !== undefined && !flags.print && !flags.help && !flags.version) {
     process.stderr.write("Error: --output-schema is only supported with --print (-P).\n");
     process.exit(1);
+  }
+
+  // Agent options have no effect on a rename. Reject them instead of saving a name next to a flag that was dropped.
+  if (flags.sessions && flags._[0] === "rename" && !flags.help && !flags.version) {
+    const unsupported = consumedOptions.find((option) => option !== "--cwd");
+    if (unsupported) {
+      process.stderr.write(`Error: ${unsupported} is not supported with "agav sessions rename".\n`);
+      process.exit(1);
+    }
   }
 
   const nonInteractive = Boolean(flags.print || flags.run);
@@ -1108,6 +1121,7 @@ export async function main() {
     $ agav sessions list [--json] [-n N]  List saved sessions, most recent first
     $ agav sessions show <id-or-prefix> [--json]  Show saved session metadata
     $ agav sessions export <id|--all> [-o path] [--sanitize] [--format jsonl|openai]  Export training JSONL
+    $ agav sessions rename <id-or-prefix> <name>  Rename a saved session
     $ agav sessions delete <id> [--dry-run]  Delete a saved session (alias: rm)
     $ agav mcp list [--json]       List configured MCP servers without connecting
     $ agav mcp auth <name>         Sign in to an OAuth-protected MCP server
