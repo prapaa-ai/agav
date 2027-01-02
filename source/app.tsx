@@ -28,8 +28,8 @@ import { makeAgentProgressTracker } from "./agent/subagent-progress.js";
 import type { SubagentProgress } from "./agent/subagent-types.js";
 import type { AgavConfig } from "./config/config.js";
 import { saveSessionDraft } from "./config/history.js";
-import { orgPolicyError, resolveResumePermissionMode } from "./config/startup.js";
-import { fallbackConfigurationError } from "./config/fallback.js";
+import { resolveResumePermissionMode } from "./config/startup.js";
+import { validateModelSelection } from "./commands/model.js";
 import type { LLMProvider } from "./providers/types.js";
 import { createProvider } from "./providers/registry.js";
 import type { ContentBlock, InvocationReason } from "./providers/types.js";
@@ -171,8 +171,20 @@ function unrestoredTileNotice(ids: number[]): string {
 /** Render the interactive terminal UI and coordinate command, tool, and subagent views. */
 /** Validate a proposed /model selection as one route, including its resolved fallback. */
 export function modelSelectionError(config: AgavConfig, change: Partial<Pick<AgavConfig, "model" | "provider">>): string | null {
-  const proposed = { ...config, ...change };
-  return orgPolicyError(proposed) ?? fallbackConfigurationError(proposed);
+  return validateModelSelection(config, change);
+}
+
+/** Config fields that determine the provider instance built by createProvider(). */
+export function providerMemoDependencies(config: AgavConfig): unknown[] {
+  return [
+    config.provider, config.model, config.anthropicApiKey, config.openaiApiKey,
+    config.openaiGatewayAuth, config.openaiApi, config.openaiBaseURL,
+    config.openaiChatOutputLimitField, config.openaiHeaders, config.openrouterApiKey,
+    config.nvidiaApiKey, config.deepseekApiKey, config.geminiApiKey,
+    config.vertexAICredentialsPath, config.vertexAILocation, config.ollamaEndpoint,
+    config.ollamaHost, config.ollamaPort, config.ollamaApiKey, config.errorRetries,
+    config.fallbackModel, config.fastModel, config.deepModel,
+  ];
 }
 
 export default function App({ config: initialConfig, keybindings, resumeMessages, resumeSessionId, resumeTokenUsage, resumeUsageAttribution, resumeCompacted, resumeExportContext, resumeSessionName, resumePermissionMode, resumeDraft, resumeRuntime, repoBranch, enhancedKeyboard = false, showChangelogOnLaunch = false, startupWarning, shutdownRef, detachedSessionRef, exitSummaryRef, terminalTitle, terminalBell }: Props) {
@@ -248,10 +260,10 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
   const modelSelectionVersion = useRef(0);
   const activeProvider = useMemo<LLMProvider | null>(() => {
     try { return createProvider(config); } catch { return null; }
-  }, [config.provider, config.anthropicApiKey, config.openaiApiKey, config.openaiChatOutputLimitField, config.openrouterApiKey, config.geminiApiKey, config.vertexAICredentialsPath, config.vertexAILocation, config.ollamaEndpoint, config.ollamaHost, config.ollamaPort, config.ollamaApiKey, config.errorRetries, config.fallbackModel, config.fastModel, config.deepModel]);
+  }, providerMemoDependencies(config));
   const activeSideProvider = useMemo<LLMProvider | null>(() => {
     try { return createProvider(config); } catch { return null; }
-  }, [config.provider, config.anthropicApiKey, config.openaiApiKey, config.openaiChatOutputLimitField, config.openrouterApiKey, config.geminiApiKey, config.vertexAICredentialsPath, config.vertexAILocation, config.ollamaEndpoint, config.ollamaHost, config.ollamaPort, config.ollamaApiKey, config.errorRetries, config.fallbackModel, config.fastModel, config.deepModel]);
+  }, providerMemoDependencies(config));
   const [showToolDetail, setShowToolDetail] = useState(false);
   // Set when a transcript tool row is clicked; null means "the most recent results".
   const [focusedToolId, setFocusedToolId] = useState<string | null>(null);
@@ -1941,6 +1953,16 @@ export default function App({ config: initialConfig, keybindings, resumeMessages
               if (error) return error;
               modelSelectionVersion.current++;
               setConfig((prev) => ({ ...prev, provider }));
+              return null;
+            },
+            setModelSelection: (provider, model) => {
+              // Validate the full pair (primary compatibility, credentials, org
+              // policy and resolved fallback) before committing either field, so
+              // a rejected /model selection leaves config and recents untouched.
+              const error = modelSelectionError(config, { provider, model });
+              if (error) return error;
+              modelSelectionVersion.current++;
+              setConfig((prev) => ({ ...prev, provider, model }));
               return null;
             },
             optimization: optimizationRef.current,

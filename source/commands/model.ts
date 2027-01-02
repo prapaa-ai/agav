@@ -5,7 +5,8 @@ import sliceAnsi from "slice-ansi";
 import { visualLen } from "../utils/wrap-text.js";
 import type { SlashCommand, CommandResult, CommandContext } from "./types.js"
 import { type AgavConfig } from "../config/config.js";
-import { providerSetupHints, orgPolicyError } from "../config/startup.js";
+import { providerSetupHints, providerConfigurationError, orgPolicyError } from "../config/startup.js";
+import { fallbackConfigurationError } from "../config/fallback.js";
 import { fetchVertexAIModels } from "../providers/vertex-ai.js";
 import { contextWindowSwitchWarning } from "./context-usage.js";
 import { loadRecentModels, recordRecentModel } from "../config/recent-models.js";
@@ -751,6 +752,35 @@ function pickModel(
   });
 }
 
+/**
+ * Validate a proposed primary provider/model pair together with its resolved
+ * fallback: org policy, provider compatibility, credentials, and fallback route.
+ */
+export function validateModelSelection(
+  config: AgavConfig,
+  change: Partial<Pick<AgavConfig, "provider" | "model">>,
+): string | null {
+  const proposed = { ...config, ...change };
+  return providerConfigurationError(proposed) ?? fallbackConfigurationError(proposed);
+}
+
+/** Commit a provider/model pair as one atomic step; never record a partial selection. */
+async function commitModelSelection(
+  context: CommandContext,
+  provider: AgavConfig["provider"],
+  model: string,
+): Promise<string | null> {
+  if (context.setModelSelection) return context.setModelSelection(provider, model);
+  const proposed = { ...context.config, provider, model };
+  const error = orgPolicyError(proposed) ?? fallbackConfigurationError(proposed);
+  if (error) return error;
+  if (provider !== context.config.provider) {
+    const providerError = context.setProvider(provider);
+    if (providerError) return providerError;
+  }
+  return context.setModel(model);
+}
+
 export const modelCommand: SlashCommand = {
   name: "model",
   description: "View all available models or change current model",
@@ -804,14 +834,10 @@ export const modelCommand: SlashCommand = {
       const nextProvider = switchProvider
         ? (match!.provider as AgavConfig["provider"])
         : context.config.provider;
-      // Validate the full proposed pair before committing either setter: a
-      // rejected model must not leave a changed provider paired with the old
-      // model (a broken mismatch). The org-policy check is the only rejection
-      // reason, so pre-checking the pair keeps the update atomic.
-      const pairError = orgPolicyError({ ...context.config, provider: nextProvider, model: selectedModel });
-      if (pairError) return { type: "message", text: `${pairError}${warningSuffix(warnings)}` };
-      if (switchProvider) context.setProvider(nextProvider);
-      context.setModel(selectedModel);
+      // Validate and commit the full proposed pair and its resolved fallback as
+      // one step. A rejection must leave the original pair and recents intact.
+      const commitError = await commitModelSelection(context, nextProvider, selectedModel);
+      if (commitError) return { type: "message", text: `${commitError}${warningSuffix(warnings)}` };
       await recordRecentModel(nextProvider, match?.provider === nextProvider ? match.id : selectedModel);
       const contextWarning = warningSuffix([await contextWindowSwitchWarning(context, selectedModel, {
         knownWindow: match?.contextWindow, providerChanged: Boolean(switchProvider),
@@ -875,12 +901,10 @@ export const modelCommand: SlashCommand = {
 
     const switchProvider = picked.provider !== currentProvider && !matchesProviderPrefix(picked.id, currentProvider);
     const nextProvider = switchProvider ? (picked.provider as AgavConfig["provider"]) : currentProvider;
-    // Validate the pair up front so a rejected model never leaves a changed
-    // provider paired with the old model.
-    const pairError = orgPolicyError({ ...context.config, provider: nextProvider, model: picked.id });
-    if (pairError) return { type: "message", text: `${pairError}${warningSuffix(warnings)}` };
-    if (switchProvider) context.setProvider(nextProvider);
-    context.setModel(picked.id);
+    // Validate and commit the full proposed pair and its resolved fallback as
+    // one step. A rejection must leave the original pair and recents intact.
+    const commitError = await commitModelSelection(context, nextProvider, picked.id);
+    if (commitError) return { type: "message", text: `${commitError}${warningSuffix(warnings)}` };
     await recordRecentModel(picked.provider, picked.id);
     const contextWarning = await contextWindowSwitchWarning(context, picked.id, {
       knownWindow: picked.contextWindow, providerChanged: switchProvider,

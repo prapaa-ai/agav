@@ -11,6 +11,8 @@ export interface SubagentProgress {
   streamingText: string;
   result?: string;
   error?: string;
+  /** Visible route-transition notice emitted by a child failover. */
+  notice?: string;
   startedAt: number;
   /** Set when the subagent finishes or fails, so its elapsed time stops growing. */
   endedAt?: number;

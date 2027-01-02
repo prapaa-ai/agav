@@ -86,6 +86,41 @@ export interface SubagentToolDeps {
   getSignal: () => AbortSignal | undefined;
 }
 
+/**
+ * Give a default child its own failover route state. Sharing `deps.provider`
+ * would let a child's failover mutate the parent's sticky route, so the next
+ * parent request would silently switch without a visible failover event.
+ * Providers without dynamic routes (plain adapters, test mocks) stay as-is.
+ */
+function isolateDefaultChildProvider(
+  deps: SubagentToolDeps,
+  config: ReturnType<SubagentToolDeps["getConfig"]>,
+): LLMProvider {
+  const provider = deps.provider;
+  if (typeof provider.projectRoute !== "function") return provider;
+  const providerConfig = deps.getProviderConfig?.();
+  if (!providerConfig) return provider;
+  try {
+    const effective = provider.projectRoute(config.model);
+    if (!isProviderName(effective.provider)) return provider;
+    const spec = providerConfig.fallbackModel?.trim();
+    const fallbackRoute = spec ? resolveFallbackRoute(providerConfig, spec) : undefined;
+    const alreadyOnFallback = fallbackRoute
+      && fallbackRoute.provider === effective.provider && fallbackRoute.model === effective.model;
+    const fallbackModel = !alreadyOnFallback && fallbackRoute
+      ? `${fallbackRoute.provider}:${fallbackRoute.model}`
+      : undefined;
+    return createProvider({
+      ...providerConfig,
+      provider: effective.provider,
+      model: effective.model,
+      fallbackModel,
+    });
+  } catch {
+    return provider;
+  }
+}
+
 /** Build the subagent tool, including progress tracking and optional isolated worktrees. */
 export function createSubagentTool(deps: SubagentToolDeps): ToolDefinition & { cancelSubagent: (id: string) => void } {
   let counter = 0;
@@ -268,7 +303,7 @@ export function createSubagentTool(deps: SubagentToolDeps): ToolDefinition & { c
       }
 
       const id = `sa-${++counter}`;
-      let childProvider = deps.provider;
+      let childProvider = isolateDefaultChildProvider(deps, config);
       let childModel = config.model;
       let contextWindow: number | undefined;
       let clearDuplicate = () => {};
@@ -656,6 +691,12 @@ export function createSubagentTool(deps: SubagentToolDeps): ToolDefinition & { c
               finalText = event.text;
               progress.streamingText = "";
               startNewReasoningSummary = true;
+              broadcastNow();
+              break;
+
+            case "failover":
+              progress.model = event.to.model;
+              progress.notice = event.message;
               broadcastNow();
               break;
 
