@@ -116,6 +116,7 @@ Agents inherit the session's model and effort by default. You can override them 
 
 ```bash
 agav agents list                       # List all agents by origin
+agav agents list --json                # JSON array of name, origin, description, enabled and tool count
 agav agents install <url|path>         # Install from URL or local directory
 agav agents install <url> --destination project  # Install project-local
 agav agents enable <name>              # Enable a disabled agent
