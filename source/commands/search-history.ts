@@ -7,7 +7,7 @@ import { openResourceManager } from "./resource-manager.js"
 const MIN_PREFIX_LENGTH = 8
 const DEFAULT_LIMIT = 10
 const MAX_LIMIT = 100
-const SEARCH_ARGS = `[--limit 1-${MAX_LIMIT}] <query>`
+const SEARCH_ARGS = `[--limit 1-${MAX_LIMIT}] [--titles-only] [--] <query>`
 
 /** Return the shortest ID prefix (at least `minLength`) unique among `allIds`. */
 function uniqueIdPrefix(id: string, allIds: readonly string[], minLength = MIN_PREFIX_LENGTH): string {
@@ -39,28 +39,45 @@ export const searchCommand: SlashCommand = {
   name: "search",
   description: "Search past sessions by keyword, name, or title",
   argumentHint: SEARCH_ARGS,
-  usage: `Usage: /search ${SEARCH_ARGS}\n\n  /search OAuth\n  /search --limit 25 provider bug\n\nSearches saved session messages, names, and titles for the given keyword.\nResults show up to ${DEFAULT_LIMIT} matching sessions by default.`,
+  usage: `Usage: /search ${SEARCH_ARGS}\n\n  /search OAuth\n  /search --limit 25 provider bug\n  /search --titles-only release\n  /search --titles-only --limit 5 release\n  /search-history --limit=20 --titles-only deployment\n  /search -- --titles-only\n\nSearches saved session messages, names, and titles for the given keyword.\nWith --titles-only, matches only saved session names and titles (no snippets or message-match counts; limits apply after filtering).\nUse -- to treat the rest of the input as a literal query.\nResults show up to ${DEFAULT_LIMIT} matching sessions by default.`,
   async execute(args: string, context): Promise<CommandResult> {
     if (!args.trim()) {
       const interactive = openResourceManager("search-history", context);
       if (interactive) return interactive;
     }
     let query = args.trim()
+    if (!query) {
+      return { type: "message", text: "Usage: /search <keyword>" }
+    }
     let limit = DEFAULT_LIMIT
-    if (/^--limit(?:\s|=|$)/.test(query)) {
-      const match = /^--limit(?:\s+|=)(\d+)(?:\s+([\s\S]+))?$/.exec(query)
-      limit = Number(match?.[1])
-      if (!match || limit < 1 || limit > MAX_LIMIT) {
-        return { type: "message", text: `--limit must be a whole number from 1 to ${MAX_LIMIT}.\nUsage: /search ${SEARCH_ARGS}` }
+    let titlesOnly = false
+    let sawLimit = false
+    while (query) {
+      if (/^--(?:\s|$)/.test(query)) {
+        query = query.slice("--".length).trimStart()
+        break
       }
-      if (!match[2]) {
-        return { type: "message", text: `Enter a search query after --limit.\nUsage: /search ${SEARCH_ARGS}` }
+      if (!titlesOnly && /^--titles-only(?:\s|$)/.test(query)) {
+        titlesOnly = true
+        query = query.slice("--titles-only".length).trimStart()
+        continue
       }
-      query = match[2]
+      if (!sawLimit && /^--limit(?:\s|=|$)/.test(query)) {
+        const match = /^--limit(?:\s+|=)(\d+)(?:\s+([\s\S]*))?$/.exec(query)
+        limit = Number(match?.[1])
+        if (!match || limit < 1 || limit > MAX_LIMIT) {
+          return { type: "message", text: `--limit must be a whole number from 1 to ${MAX_LIMIT}.\nUsage: /search ${SEARCH_ARGS}` }
+        }
+        sawLimit = true
+        query = (match[2] ?? "").trimStart()
+        continue
+      }
+      break
     }
     query = query.toLowerCase()
     if (!query) {
-      return { type: "message", text: "Usage: /search <keyword>" }
+      const prompt = sawLimit && !titlesOnly ? "Enter a search query after --limit." : "Enter a search query."
+      return { type: "message", text: `${prompt}\nUsage: /search ${SEARCH_ARGS}` }
     }
 
     const sessions = await listSessions()
@@ -81,22 +98,24 @@ export const searchCommand: SlashCommand = {
       let matchCount = 0
       const snippets: string[] = []
 
-      for (const msg of session.messages) {
-        for (const block of msg.content) {
-          const text = block.text ?? block.toolResult ?? ""
-          const lower = text.toLowerCase()
-          if (!lower.includes(query)) continue
+      if (!titlesOnly) {
+        for (const msg of session.messages) {
+          for (const block of msg.content) {
+            const text = block.text ?? block.toolResult ?? ""
+            const lower = text.toLowerCase()
+            if (!lower.includes(query)) continue
 
-          matchCount++
-          if (snippets.length < 3) {
-            const idx = lower.indexOf(query)
-            const start = Math.max(0, idx - 50)
-            const end = Math.min(text.length, idx + query.length + 50)
-            const rawSnippet =
-              (start > 0 ? "…" : "") +
-              text.slice(start, end).replace(/\n/g, " ") +
-              (end < text.length ? "…" : "")
-            snippets.push(highlightSnippet(rawSnippet, query, useColor))
+            matchCount++
+            if (snippets.length < 3) {
+              const idx = lower.indexOf(query)
+              const start = Math.max(0, idx - 50)
+              const end = Math.min(text.length, idx + query.length + 50)
+              const rawSnippet =
+                (start > 0 ? "…" : "") +
+                text.slice(start, end).replace(/\n/g, " ") +
+                (end < text.length ? "…" : "")
+              snippets.push(highlightSnippet(rawSnippet, query, useColor))
+            }
           }
         }
       }

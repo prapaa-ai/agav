@@ -1,10 +1,11 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { runSessionsCommand } from "../cli/sessions-cli.js";
 import * as history from "../config/history.js";
 
 vi.mock("../config/history.js", () => ({
   listSessions: vi.fn(),
   deleteSession: vi.fn(),
+  renameSession: vi.fn(),
   restoreSessionImages: vi.fn(async (record: unknown) => record),
 }));
 
@@ -18,9 +19,9 @@ describe("sessions-cli", () => {
     consoleErrorMock = vi.spyOn(console, "error").mockImplementation(() => {});
   });
 
-  it.each(["show", "delete", "export"])("narrows %s discovery before loading transcripts", async command => {
+  it.each(["show", "delete", "export", "rename"])("narrows %s discovery before loading transcripts", async command => {
     vi.mocked(history.listSessions).mockResolvedValue([]);
-    expect(await runSessionsCommand(command, ["abc"])).toBe(1);
+    expect(await runSessionsCommand(command, command === "rename" ? ["abc", "New name"] : ["abc"])).toBe(1);
     expect(history.listSessions).toHaveBeenCalledWith("abc");
   });
 
@@ -100,6 +101,17 @@ describe("sessions-cli", () => {
     const exitCode = await runSessionsCommand("delete", ["session-abc"]);
     expect(exitCode).toBe(1);
     expect(consoleErrorMock).toHaveBeenCalledWith(expect.stringContaining("Ambiguous session ID prefix 'session-abc'"));
+  });
+
+  it.each(["delete", "rm"])("%s does not prefer an exact ID that prefixes another ID", async (command) => {
+    vi.mocked(history.listSessions).mockResolvedValue([
+      { id: "abc", title: "Test 1", createdAt: "", model: "", provider: "", messages: [] },
+      { id: "abc-longer", title: "Test 2", createdAt: "", model: "", provider: "", messages: [] },
+    ]);
+
+    expect(await runSessionsCommand(command, ["abc"])).toBe(1);
+    expect(consoleErrorMock).toHaveBeenCalledWith(expect.stringContaining("Ambiguous session ID prefix 'abc' matches 2 sessions"));
+    expect(history.deleteSession).not.toHaveBeenCalled();
   });
 
   it("successfully deletes by exact ID", async () => {
@@ -328,6 +340,118 @@ describe("sessions-cli", () => {
     expect(await runSessionsCommand(command, ["session-abc-123", "--json"])).toBe(1);
     expect(consoleErrorMock).toHaveBeenCalledWith(expect.stringContaining("Unknown option '--json'"));
     expect(history.deleteSession).not.toHaveBeenCalled();
+  });
+
+  describe("rename", () => {
+    const sessions = [
+      { id: "abc", title: "Example", createdAt: "", model: "", provider: "", messages: [] },
+      { id: "abc-longer", title: "Other", createdAt: "", model: "", provider: "", messages: [] },
+      { id: "unique-id", title: "Unique", createdAt: "", model: "", provider: "", messages: [] },
+    ];
+
+    let stdoutMock: any;
+    const output = () => stdoutMock.mock.calls.map(([chunk]: [unknown]) => String(chunk)).join("");
+
+    beforeEach(() => {
+      stdoutMock = vi.spyOn(process.stdout, "write").mockImplementation((_chunk, encodingOrCb, maybeCb) => {
+        const cb = typeof encodingOrCb === "function" ? encodingOrCb : maybeCb;
+        cb?.();
+        return true;
+      });
+      vi.mocked(history.listSessions).mockResolvedValue(sessions);
+      vi.mocked(history.renameSession).mockImplementation(async (id, name) => ({ ...sessions[0]!, id, title: name }));
+    });
+
+    afterEach(() => {
+      stdoutMock.mockRestore();
+    });
+
+    it("renames an exact ID even when it prefixes another ID", async () => {
+      expect(await runSessionsCommand("rename", ["abc", "Fix checkout retries"])).toBe(0);
+      expect(history.renameSession).toHaveBeenCalledTimes(1);
+      expect(history.renameSession).toHaveBeenCalledWith("abc", "Fix checkout retries");
+      expect(output()).toBe("\n✓ Renamed session abc to \"Fix checkout retries\"\n\n");
+    });
+
+    it("resolves a unique prefix and trims the name", async () => {
+      expect(await runSessionsCommand("rename", ["uni", "  New name  "])).toBe(0);
+      expect(history.renameSession).toHaveBeenCalledWith("unique-id", "New name");
+      expect(output()).toContain("Renamed session unique-id to \"New name\"");
+    });
+
+    it("saves and prints the new name without terminal controls", async () => {
+      expect(await runSessionsCommand("rename", ["abc", "Safe\u001b[31m title\nforged"])).toBe(0);
+      expect(history.renameSession).toHaveBeenCalledWith("abc", "Safe title forged");
+      expect(output()).toContain("\"Safe title forged\"");
+      expect(output()).not.toContain("\u001b");
+    });
+
+    it.each([
+      [[], "No session ID provided"],
+      [["  ", "Name"], "No session ID provided"],
+      [["abc"], "non-empty session name"],
+      [["abc", " \t "], "non-empty session name"],
+      [["abc", "\u001b[31m"], "non-empty session name"],
+      [["abc", "Fix", "checkout"], "Unexpected argument 'checkout'"],
+      [["abc", "Name", "--bogus"], "Unknown option '--bogus'"],
+      [["missing", "Name"], "Session 'missing' not found"],
+      [["ab", "Name"], "Ambiguous session ID prefix 'ab' matches 2 sessions"],
+    ])("rejects invalid arguments %j before writing", async (args, message) => {
+      expect(await runSessionsCommand("rename", args)).toBe(1);
+      expect(consoleErrorMock.mock.calls.flat().join("\n")).toContain(message);
+      expect(stdoutMock).not.toHaveBeenCalled();
+      expect(history.renameSession).not.toHaveBeenCalled();
+    });
+
+    it("returns 1 when the session could not be renamed", async () => {
+      vi.mocked(history.renameSession).mockResolvedValue(null);
+      expect(await runSessionsCommand("rename", ["abc", "Name"])).toBe(1);
+      expect(consoleErrorMock).toHaveBeenCalledWith(expect.stringContaining("Failed to rename session 'abc'"));
+      expect(stdoutMock).not.toHaveBeenCalled();
+    });
+
+    it("returns 1 and reports the reason when the write fails", async () => {
+      vi.mocked(history.renameSession).mockRejectedValue(new Error("disk full"));
+      expect(await runSessionsCommand("rename", ["abc", "Name"])).toBe(1);
+      expect(consoleErrorMock).toHaveBeenCalledWith(expect.stringContaining("Failed to rename session 'abc': disk full"));
+      expect(stdoutMock).not.toHaveBeenCalled();
+    });
+
+    it("waits for a backpressured confirmation before resolving", async () => {
+      let release: (() => void) | undefined;
+      stdoutMock.mockImplementation((_chunk: unknown, _encoding: unknown, cb: () => void) => {
+        release = cb;
+        return false;
+      });
+      const name = "x".repeat(100_000);
+      let resolved = false;
+      const result = runSessionsCommand("rename", ["abc", name]).then((code) => {
+        resolved = true;
+        return code;
+      });
+
+      await vi.waitFor(() => expect(release).toBeDefined());
+      await new Promise((r) => setTimeout(r, 20));
+      expect(history.renameSession).toHaveBeenCalledTimes(1);
+      expect(resolved).toBe(false);
+
+      release!();
+      expect(await result).toBe(0);
+      expect(output()).toBe(`\n✓ Renamed session abc to "${name}"\n\n`);
+    });
+
+    it("reports a saved rename whose confirmation could not be written", async () => {
+      stdoutMock.mockImplementation((_chunk: unknown, _encoding: unknown, cb: (error: Error) => void) => {
+        cb(new Error("write EPIPE"));
+        return false;
+      });
+      expect(await runSessionsCommand("rename", ["abc", "Name"])).toBe(1);
+      const errors = consoleErrorMock.mock.calls.flat().join("\n");
+      expect(errors).toContain("Session 'abc' was renamed, but the confirmation could not be written: write EPIPE");
+      expect(errors).not.toContain("Failed to rename");
+      expect(history.renameSession).toHaveBeenCalledTimes(1);
+      await expect(vi.mocked(history.renameSession).mock.results[0]!.value).resolves.toMatchObject({ id: "abc", title: "Name" });
+    });
   });
 
   describe("list", () => {
