@@ -73,6 +73,49 @@ describe("rankProjectFiles", () => {
     expect(rankProjectFiles(withHidden, ".env", 10)).toEqual([".env.example"]);
     expect(rankProjectFiles(files, "s", 2)).toHaveLength(2);
   });
+
+  it("matches the full-sort ordering for a broad query on a 50,000-path index", () => {
+    const paths = Array.from({ length: 50_000 }, (_, index) =>
+      `packages/feature-${index % 37}/status-${String(index).padStart(5, "0")}-${index % 5 === 0 ? "x" : "y"}.ts`,
+    );
+    // Make sure a scan cannot stop after the first `limit` matches: the best result is last.
+    paths[paths.length - 1] = "status.ts";
+    const largeIndex = indexProjectFiles(paths);
+
+    const reference = (limit: number): string[] => {
+      const ranked: Array<{ path: string; tier: number }> = [];
+      for (const file of largeIndex) {
+        const tier = file.name.startsWith("status") ? 0 : file.name.includes("status") ? 1 : -1;
+        if (tier >= 0) ranked.push({ path: file.path, tier });
+      }
+      ranked.sort((a, b) =>
+        a.tier - b.tier
+        || a.path.length - b.path.length
+        || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+      return ranked.slice(0, limit).map((item) => item.path);
+    };
+
+    for (const limit of [10, 20]) {
+      const actual = rankProjectFiles(largeIndex, "status", limit);
+      expect(actual).toEqual(reference(limit));
+      expect(actual).toHaveLength(limit);
+    }
+    expect(rankProjectFiles(largeIndex, "status", 10)[0]).toBe("status.ts");
+  });
+
+  it("keeps the sorted candidate buffer bounded while scanning a 50,000-path index", () => {
+    const largeIndex = indexProjectFiles(
+      Array.from({ length: 50_000 }, (_, index) => `src/status-${String(index).padStart(5, "0")}.ts`),
+    );
+    const sortSpy = vi.spyOn(Array.prototype, "sort");
+    try {
+      expect(rankProjectFiles(largeIndex, "status", 10)).toHaveLength(10);
+      const sortedLengths = sortSpy.mock.contexts.map((context) => (context as unknown[]).length);
+      expect(Math.max(0, ...sortedLengths)).toBeLessThanOrEqual(10);
+    } finally {
+      sortSpy.mockRestore();
+    }
+  });
 });
 
 describe("getProjectFileIndex", () => {
