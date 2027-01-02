@@ -16,6 +16,7 @@ order: 3
 | `agav sessions list [--json] [-n <count>]` | List saved sessions, most recent first, without starting the TUI. |
 | `agav sessions show <id-or-prefix>` | Show saved session metadata without resuming it. |
 | `agav sessions export <id-or-prefix\|--all> [-o <path>] [--sanitize] [--format jsonl\|openai]` | Export saved sessions as distillation JSONL or strict OpenAI SFT JSONL. |
+| `agav sessions rename <id-or-prefix> <name>` | Rename a saved session without opening the TUI. |
 | `agav sessions delete <id>` | Delete a saved session by ID or unique prefix (alias: `rm`). Add `--dry-run` to preview the resolved ID and title without deleting. |
 | `/resume [id]` | List saved sessions, or resume one by ID or prefix match. |
 | `/history [list]` | Browse saved sessions; use `list` for plain text. |
